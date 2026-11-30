@@ -155,6 +155,8 @@ export const MASTER_ROUTES: string[] = [
   "POST /coupons",
   "POST /coupons/bulk",
   "GET /coupons/customers",
+  "GET /coupons/batches/:batchId",
+  "PATCH /coupons/batches/:batchId/status",
   "GET /coupons/:id",
   "PATCH /coupons/:id",
   "PATCH /coupons/:id/status",

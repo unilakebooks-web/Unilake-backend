@@ -709,12 +709,17 @@ model Coupon {
   createdById String // admin user ids, for audit; no foreign key on purpose
   updatedById String
 
+  // The bulk batch this single-use code was created in; every code of one batch
+  // shares it. Null for a coupon created on its own.
+  batchId String?
+
   redemptions CouponRedemption[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([isActive, endsAt])
+  @@index([batchId])
   @@map("coupons")
 }
 

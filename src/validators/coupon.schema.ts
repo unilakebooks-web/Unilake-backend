@@ -225,6 +225,18 @@ export const listCouponsQuerySchema = z.object({
   status: z.enum(["active", "inactive"]).optional(),
   kind: kindEnum.optional(),
   search: z.string().trim().min(1).optional(),
+  // true: each bulk batch comes back as one row with its totals (the admin list).
+  // A query string, so "true"/"false" text; not z.coerce.boolean() ("false" would be true).
+  groupBatches: z
+    .enum(["true", "false"], { message: "groupBatches must be true or false" })
+    .transform((value) => value === "true")
+    .optional(),
+});
+
+// Body of turning every code of a bulk batch on or off. Required here: a whole
+// batch is never flipped blindly.
+export const couponBatchStatusBodySchema = z.object({
+  isActive: z.boolean({ message: "isActive must be true or false" }),
 });
 
 export type CreateCouponInput = z.infer<typeof createCouponSchema>;
@@ -232,6 +244,7 @@ export type CreateBulkCouponsInput = z.infer<typeof createBulkCouponsSchema>;
 export type UpdateCouponInput = z.infer<typeof updateCouponSchema>;
 export type CouponStatusBodyInput = z.infer<typeof couponStatusBodySchema>;
 export type ListCouponsQueryInput = z.infer<typeof listCouponsQuerySchema>;
+export type CouponBatchStatusBodyInput = z.infer<typeof couponBatchStatusBodySchema>;
 
 // Query of the customer search used when a coupon is reserved for one customer.
 export const searchCustomersQuerySchema = z.object({

@@ -297,8 +297,10 @@ import {
   createCouponHandler,
   deleteCouponHandler,
   getAllCouponsHandler,
+  getCouponBatchHandler,
   getCouponHandler,
   searchCouponCustomersHandler,
+  setCouponBatchStatusHandler,
   toggleCouponStatusHandler,
   updateCouponHandler,
 } from "../controllers/coupon.controller.js";
@@ -788,6 +790,8 @@ router.get("/coupons", getAllCouponsHandler);
 router.post("/coupons", validateBody(createCouponSchema), createCouponHandler);
 router.post("/coupons/bulk", validateBody(createBulkCouponsSchema), createBulkCouponsHandler);
 router.get("/coupons/customers", searchCouponCustomersHandler);
+router.get("/coupons/batches/:batchId", getCouponBatchHandler);
+router.patch("/coupons/batches/:batchId/status", setCouponBatchStatusHandler);
 router.get("/coupons/:id", getCouponHandler);
 router.patch(
   "/coupons/:id",
