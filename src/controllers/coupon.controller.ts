@@ -4,6 +4,7 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/response.js";
 import { ValidationError } from "../utils/errors.js";
 import {
+  couponBatchStatusBodySchema,
   couponStatusBodySchema,
   listCouponsQuerySchema,
   searchCustomersQuerySchema,
@@ -13,8 +14,11 @@ import {
   createCoupon,
   deleteCoupon,
   getCoupon,
+  getCouponBatch,
   listCoupons,
+  listCouponsGrouped,
   searchCouponCustomers,
+  setCouponBatchStatus,
   toggleCouponStatus,
   updateCoupon,
 } from "../services/coupon.service.js";
@@ -61,7 +65,37 @@ export const updateCouponHandler = asyncHandler(
 export const getAllCouponsHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const query = parseQueryOrThrow(listCouponsQuerySchema, req.query);
-    const result = await listCoupons(query);
+    // groupBatches folds each bulk batch into one row; without it the list is flat,
+    // as before.
+    const result = query.groupBatches
+      ? await listCouponsGrouped(query)
+      : await listCoupons(query);
+    sendSuccess(res, 200, result);
+  }
+);
+
+export const getCouponBatchHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const { batchId } = req.params;
+    const result = await getCouponBatch(batchId as string);
+    sendSuccess(res, 200, result);
+  }
+);
+
+export const setCouponBatchStatusHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const { batchId } = req.params;
+    const body = couponBatchStatusBodySchema.safeParse(req.body ?? {});
+    if (!body.success) {
+      throw new ValidationError(
+        body.error.issues[0]?.message ?? "Invalid status"
+      );
+    }
+    const result = await setCouponBatchStatus(
+      batchId as string,
+      req.user!.id,
+      body.data.isActive
+    );
     sendSuccess(res, 200, result);
   }
 );

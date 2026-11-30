@@ -334,6 +334,10 @@ export async function createBulkCoupons(
     data.countryCodes
   );
 
+  // One id for every code of this batch, so the admin list can show them as one
+  // row and switch them on or off together.
+  const batchId = randomUUID();
+
   for (let attempt = 1; attempt <= CODE_ATTEMPTS; attempt++) {
     const codes = new Set<string>();
     while (codes.size < data.quantity) {
@@ -369,6 +373,7 @@ export async function createBulkCoupons(
             isActive: data.isActive,
             createdById: adminId,
             updatedById: adminId,
+            batchId,
           })),
         });
         if (comicIds.length > 0) {
@@ -386,7 +391,7 @@ export async function createBulkCoupons(
       }, COUPON_TRANSACTION_OPTIONS);
 
       logger.info(
-        { count: rows.length, createdById: adminId },
+        { count: rows.length, createdById: adminId, batchId },
         "Single-use coupons created in bulk"
       );
       return rows.map((row) => toCouponResponse(row, { redeemed: 0, reserved: 0 }));
@@ -705,6 +710,259 @@ export async function listCoupons(filters: ListCouponsQueryInput) {
       totalPages: Math.ceil(total / filters.pageSize),
     },
   };
+}
+
+// ============================================================
+// BULK BATCHES
+// ============================================================
+
+/** What the totals of a batch need from each code; the list loads only this for the codes. */
+const BATCH_CODE_SELECT = {
+  id: true,
+  batchId: true,
+  code: true,
+  isActive: true,
+  usageLimit: true,
+  endsAt: true,
+} satisfies Prisma.CouponSelect;
+
+type BatchCodeRow = Prisma.CouponGetPayload<{ select: typeof BATCH_CODE_SELECT }>;
+
+/**
+ * The totals of a bulk batch, over all its codes (whatever filter found it), and one
+ * code as a sample: the codes of a batch share their rules, so the sample's discount
+ * and dates describe the batch.
+ */
+function toBatchSummary(
+  rows: BatchCodeRow[],
+  sample: CouponRow,
+  usage: Map<string, Usage>
+) {
+  const now = new Date();
+  let activeCount = 0;
+  let usedUpCount = 0;
+  let expiredCount = 0;
+  let redeemed = 0;
+  let reserved = 0;
+  for (const row of rows) {
+    const used = usage.get(row.id)!;
+    if (row.isActive) activeCount++;
+    const usedUp = row.usageLimit !== null && used.redeemed >= row.usageLimit;
+    if (usedUp) usedUpCount++;
+    // Counted like the batch switch skips them: a code both used up and expired counts as used up.
+    else if (row.endsAt !== null && row.endsAt < now) expiredCount++;
+    redeemed += used.redeemed;
+    reserved += used.reserved;
+  }
+  return {
+    id: sample.batchId!,
+    name: sample.name,
+    kind: sample.kind,
+    createdAt: sample.createdAt,
+    codeCount: rows.length,
+    activeCount,
+    usedUpCount,
+    expiredCount,
+    redeemed,
+    reserved,
+    sample: toCouponResponse(sample, usage.get(sample.id)!),
+  };
+}
+
+/**
+ * The codes of the given batches, by code, with their usage, and the full first code
+ * of each batch as its sample. Only the fields the totals need are loaded for the
+ * codes, so a page of large batches stays light.
+ */
+async function loadBatches(batchIds: string[]) {
+  const rows =
+    batchIds.length === 0
+      ? []
+      : await prisma.coupon.findMany({
+          where: { batchId: { in: batchIds } },
+          select: BATCH_CODE_SELECT,
+          orderBy: { code: "asc" },
+        });
+  const byBatch = new Map<string, BatchCodeRow[]>();
+  for (const row of rows) {
+    const list = byBatch.get(row.batchId!) ?? [];
+    list.push(row);
+    byBatch.set(row.batchId!, list);
+  }
+  const sampleIds = [...byBatch.values()].map((list) => list[0]!.id);
+  const [usage, samples] = await Promise.all([
+    usageFor(rows.map((row) => row.id)),
+    prisma.coupon.findMany({
+      where: { id: { in: sampleIds } },
+      include: COUPON_INCLUDE,
+    }),
+  ]);
+  const sampleByBatch = new Map(samples.map((row) => [row.batchId!, row]));
+  return { byBatch, sampleByBatch, usage };
+}
+
+/**
+ * The admin list with each bulk batch folded into one row. The filters match single
+ * codes; a batch is listed when any of its codes matches, and its totals cover the
+ * whole batch. The order is the flat list's: rows with something switched on first,
+ * then newest first (a batch's codes share one creation time).
+ */
+export async function listCouponsGrouped(filters: ListCouponsQueryInput) {
+  const conditions: Prisma.Sql[] = [];
+  if (filters.status) {
+    conditions.push(Prisma.sql`"isActive" = ${filters.status === "active"}`);
+  }
+  if (filters.kind) {
+    conditions.push(Prisma.sql`"kind" = ${filters.kind}::"CouponKind"`);
+  }
+  if (filters.search) {
+    const pattern = `%${escapeLike(filters.search)}%`;
+    conditions.push(
+      Prisma.sql`("code" ILIKE ${pattern} OR "name" ILIKE ${pattern})`
+    );
+  }
+  const where =
+    conditions.length > 0
+      ? Prisma.sql`WHERE ${Prisma.join(conditions, " AND ")}`
+      : Prisma.empty;
+
+  // One row per single coupon or per batch. A batch id and a coupon id are both
+  // UUIDs, so the two kinds of key cannot collide.
+  const [items, counted] = await prisma.$transaction([
+    prisma.$queryRaw<{ key: string; isBatch: boolean }[]>`
+      SELECT COALESCE("batchId", "id") AS "key",
+             bool_or("batchId" IS NOT NULL) AS "isBatch"
+      FROM "coupons"
+      ${where}
+      GROUP BY COALESCE("batchId", "id")
+      ORDER BY bool_or("isActive") DESC, max("createdAt") DESC, min("id") ASC
+      LIMIT ${filters.pageSize} OFFSET ${(filters.page - 1) * filters.pageSize}`,
+    prisma.$queryRaw<{ total: number }[]>`
+      SELECT COUNT(DISTINCT COALESCE("batchId", "id"))::int AS "total"
+      FROM "coupons"
+      ${where}`,
+  ]);
+  const total = counted[0]?.total ?? 0;
+
+  const singleIds = items.filter((item) => !item.isBatch).map((item) => item.key);
+  const batchIds = items.filter((item) => item.isBatch).map((item) => item.key);
+  const [singles, batches] = await Promise.all([
+    prisma.coupon.findMany({
+      where: { id: { in: singleIds } },
+      include: COUPON_INCLUDE,
+    }),
+    loadBatches(batchIds),
+  ]);
+  const singleUsage = await usageFor(singles.map((row) => row.id));
+  const singleById = new Map(singles.map((row) => [row.id, row]));
+
+  type ListItem =
+    | { type: "batch"; batch: ReturnType<typeof toBatchSummary> }
+    | { type: "coupon"; coupon: ReturnType<typeof toCouponResponse> };
+  const listItems = items.flatMap((item): ListItem[] => {
+    if (item.isBatch) {
+      const rows = batches.byBatch.get(item.key);
+      const sample = batches.sampleByBatch.get(item.key);
+      // Deleted between the two reads: left out rather than shown empty.
+      if (!rows || !sample) return [];
+      // A batch of one code (made with a quantity of 1, or all others deleted) is
+      // shown as the coupon it is.
+      if (rows.length === 1) {
+        return [{ type: "coupon", coupon: toCouponResponse(sample, batches.usage.get(sample.id)!) }];
+      }
+      return [{ type: "batch", batch: toBatchSummary(rows, sample, batches.usage) }];
+    }
+    const row = singleById.get(item.key);
+    return row
+      ? [{ type: "coupon", coupon: toCouponResponse(row, singleUsage.get(row.id)!) }]
+      : [];
+  });
+
+  return {
+    items: listItems,
+    pagination: {
+      page: filters.page,
+      pageSize: filters.pageSize,
+      total,
+      totalPages: Math.ceil(total / filters.pageSize),
+    },
+  };
+}
+
+/** A bulk batch's totals and every one of its codes, by code. */
+export async function getCouponBatch(batchId: string) {
+  const rows = await prisma.coupon.findMany({
+    where: { batchId },
+    include: COUPON_INCLUDE,
+    orderBy: { code: "asc" },
+  });
+  if (rows.length === 0) throw new NotFoundError("Coupon batch not found");
+  const usage = await usageFor(rows.map((row) => row.id));
+  return {
+    batch: toBatchSummary(rows, rows[0]!, usage),
+    coupons: rows.map((row) => toCouponResponse(row, usage.get(row.id)!)),
+  };
+}
+
+/**
+ * Switches every code of a bulk batch off, or on. Codes that are used up (their
+ * paid uses have reached the limit) or past their end date stay off when the batch
+ * is switched on: they cannot be used again, and the sweeps would only switch them
+ * off again.
+ * Takes the same row locks as a single-coupon change, in id order, so it cannot
+ * interleave with a checkout reserving one of the codes.
+ */
+export async function setCouponBatchStatus(
+  batchId: string,
+  adminId: string,
+  isActive: boolean
+) {
+  const result = await prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<{ id: string }[]>`
+      SELECT "id" FROM "coupons" WHERE "batchId" = ${batchId}
+      ORDER BY "id" FOR UPDATE`;
+    if (locked.length === 0) throw new NotFoundError("Coupon batch not found");
+
+    let ids = locked.map((row) => row.id);
+    let skippedUsedUp = 0;
+    let skippedExpired = 0;
+    if (isActive) {
+      const usedUp = await tx.$queryRaw<{ id: string }[]>`
+        SELECT c."id" FROM "coupons" AS c
+        WHERE c."batchId" = ${batchId}
+          AND c."usageLimit" IS NOT NULL
+          AND (
+            SELECT COUNT(*) FROM "coupon_redemptions" AS r
+            WHERE r."couponId" = c."id" AND r."status" = 'REDEEMED'
+          ) >= c."usageLimit"`;
+      const usedUpIds = new Set(usedUp.map((row) => row.id));
+      // The same test as the expiry sweep; a code both used up and expired counts as used up.
+      const expired = await tx.coupon.findMany({
+        where: { batchId, endsAt: { lt: new Date() } },
+        select: { id: true },
+      });
+      const expiredIds = new Set(
+        expired.map((row) => row.id).filter((id) => !usedUpIds.has(id))
+      );
+      skippedUsedUp = usedUpIds.size;
+      skippedExpired = expiredIds.size;
+      ids = ids.filter((id) => !usedUpIds.has(id) && !expiredIds.has(id));
+    }
+
+    const { count } = await tx.coupon.updateMany({
+      where: { id: { in: ids }, isActive: !isActive },
+      data: { isActive, updatedById: adminId },
+    });
+    return { changed: count, skippedUsedUp, skippedExpired };
+  }, COUPON_TRANSACTION_OPTIONS);
+
+  logger.info(
+    { batchId, isActive, ...result },
+    "Coupon batch status changed"
+  );
+  // The counts only: the admin list is reloaded after the change, and a read here
+  // could fail after the change was already saved.
+  return result;
 }
 
 // ============================================================
