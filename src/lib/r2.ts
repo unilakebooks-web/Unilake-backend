@@ -7,6 +7,7 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { config } from "../config/env.js";
+import { SHARE_FIRST_BYTE_TIMEOUT_MS } from "../config/share.js";
 import { logger } from "./logger.js";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import fs from "fs/promises";
@@ -580,3 +581,39 @@ export async function downloadFileToLocalPath(
   const bodyBytes = await response.Body!.transformToByteArray();
   await fs.writeFile(localPath, bodyBytes);
 }
+
+// -- Photo upload checks ------------------------------------------------------------------
+
+/** Size of an object, or null when it does not exist. Any other failure is thrown. */
+export const getObjectInfo = async (
+  bucket: "public" | "private",
+  key: string
+): Promise<{ contentLength: number } | null> => {
+  try {
+    const response = await r2Client.send(
+      new HeadObjectCommand({ Bucket: bucketName(bucket), Key: key }),
+      { abortSignal: AbortSignal.timeout(SHARE_FIRST_BYTE_TIMEOUT_MS) }
+    );
+    return { contentLength: response.ContentLength ?? 0 };
+  } catch (error) {
+    if (isMissingObject(error)) return null;
+    throw error;
+  }
+};
+
+/** The first `bytes` bytes of an object (a ranged read), so a large file is never pulled into memory. */
+export const readObjectHead = async (
+  bucket: "public" | "private",
+  key: string,
+  bytes: number
+): Promise<Buffer> => {
+  const response = await r2Client.send(
+    new GetObjectCommand({
+      Bucket: bucketName(bucket),
+      Key: key,
+      Range: `bytes=0-${bytes - 1}`,
+    }),
+    { abortSignal: AbortSignal.timeout(SHARE_FIRST_BYTE_TIMEOUT_MS) }
+  );
+  return Buffer.from(await response.Body!.transformToByteArray());
+};

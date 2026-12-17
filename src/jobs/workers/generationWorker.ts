@@ -27,6 +27,7 @@ import { stampTextOnPage } from "./sd/textStamp.js";
 import { buildWorkflow } from "./sd/workflow.js";
 import { submitAndAwaitResult } from "./sd/runpodClient.js";
 import { acquirePhoto, releasePhoto } from "./sd/photoCache.js";
+import { decodeChildPhoto } from "../../utils/childPhoto.js";
 import { buildDisplayImage } from "../../lib/image.js";
 import sharp from "sharp";
 import {
@@ -547,7 +548,7 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
         .jpeg({ quality: 88 })
         .toBuffer();
 
-      const childPhotoJpegBuffer = await sharp(childPhotoBuffer)
+      const childPhotoJpegBuffer = await decodeChildPhoto(childPhotoBuffer)
         .jpeg({ quality: 88 })
         .toBuffer();
 

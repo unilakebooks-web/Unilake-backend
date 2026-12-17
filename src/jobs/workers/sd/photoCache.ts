@@ -1,4 +1,6 @@
-import { downloadFileToBuffer } from "../../../lib/r2.js";
+import { downloadFileToBuffer, getObjectInfo } from "../../../lib/r2.js";
+import { MAX_PHOTO_BYTES } from "../../../config/photoUpload.js";
+import { detectPhotoKind, photoKindFromKey } from "../../../utils/imageSignature.js";
 import { logger } from "../../../lib/logger.js";
 
 // In-memory cache for the child photo bytes during a burst of concurrent
@@ -49,7 +51,25 @@ export async function acquirePhoto(
   // Start the download immediately and store the PROMISE (not the awaited value)
   // so any concurrent acquirePhoto() call for the same session gets the same
   // in-flight download.
-  const bufferPromise = downloadFileToBuffer("private", photoKey);
+  // The file may have been replaced after it was confirmed, so the size is checked again
+  // before it is read into memory.
+  const bufferPromise = (async () => {
+    const info = await getObjectInfo("private", photoKey);
+    if (!info || info.contentLength > MAX_PHOTO_BYTES) {
+      throw new Error("Child photo is missing or larger than allowed");
+    }
+    const buffer = await downloadFileToBuffer("private", photoKey);
+    // The object may have been replaced between the size check and the download, so the bytes
+    // that arrived are checked too: size, and that the type matches the key's extension.
+    if (buffer.length > MAX_PHOTO_BYTES) {
+      throw new Error("Child photo is larger than allowed");
+    }
+    const kind = detectPhotoKind(buffer);
+    if (!kind || kind !== photoKindFromKey(photoKey)) {
+      throw new Error("Child photo is not a JPG, PNG or WebP image");
+    }
+    return buffer;
+  })();
 
   const entry: CacheEntry = {
     bufferPromise,
