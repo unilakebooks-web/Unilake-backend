@@ -17,6 +17,7 @@ export const STAFF_ROUTES: string[] = [
   "POST /orders/:orderId/regenerate-pages",
   "PATCH /orders/:orderId/shipping-address",
   "POST /orders/:orderId/shipping-address/retry-sync",
+  "PATCH /orders/:orderId/notification-email",
 ];
 
 export const MASTER_ROUTES: string[] = [

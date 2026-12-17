@@ -14,6 +14,7 @@ import { listAdminOrdersQuerySchema } from "../validators/order.schema.js";
 import { pushDimensionsAssignAwbAndSchedulePickup, retryPhaseAForFailedOrder, getLabelForOrder, refreshTrackingForOrder} from "../services/shiprocket.service.js";
 import { buildBillOfSupplyPdf } from "../services/billOfSupply.service.js";
 import { z } from "zod";
+import { changeOrderNotificationEmail } from "../services/orderNotificationEmail.service.js";
 import {
   editOrderAddress,
   syncOrderAddress,
@@ -370,6 +371,19 @@ export const refreshTrackingHandler = asyncHandler(
     }
 
     const result = await refreshTrackingForOrder(parseResult.data.orderId);
+
+    sendSuccess(res, 200, result);
+  }
+);
+// PATCH /api/admin/orders/:orderId/notification-email
+// Auth: requireStaff (router mount in app.ts; sub-admin ok, like the address change)
+// Changes where the order's emails go, on the order and its session together. Refused for a cancelled order.
+export const changeNotificationEmailHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const result = await changeOrderNotificationEmail(
+      parseAddressOrderId(req.params),
+      req.body
+    );
 
     sendSuccess(res, 200, result);
   }

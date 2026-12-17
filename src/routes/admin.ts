@@ -194,8 +194,8 @@ import {
 } from "../controllers/blog.controller.js";
 import { listAdminOrdersHandler, getAdminOrderDetailHandler, confirmDimensionsHandler, retryShiprocketHandler, getOrderLabelHandler, refreshTrackingHandler, getBillOfSupplyHandler, setSentToPrinterHandler } from "../controllers/order.controller.js";
 import { confirmDimensionsBodySchema, setSentToPrinterBodySchema } from "../validators/order.schema.js";
-import { editOrderAddressHandler, retryAddressSyncHandler, markAddressSyncedHandler } from "../controllers/order.controller.js";
-import { editOrderAddressBodySchema, markAddressSyncedBodySchema } from "../validators/order.schema.js";
+import { changeNotificationEmailHandler, editOrderAddressHandler, retryAddressSyncHandler, markAddressSyncedHandler } from "../controllers/order.controller.js";
+import { changeNotificationEmailBodySchema, editOrderAddressBodySchema, markAddressSyncedBodySchema } from "../validators/order.schema.js";
 import {
   getAdminSitePageHandler,
   getAdminSitePagesHandler,
@@ -665,6 +665,11 @@ router.patch(
   editOrderAddressHandler
 );
 router.post("/orders/:orderId/shipping-address/retry-sync", retryAddressSyncHandler);
+router.patch(
+  "/orders/:orderId/notification-email",
+  validateBody(changeNotificationEmailBodySchema),
+  changeNotificationEmailHandler
+);
 // ⚠️ mark-synced switches off the "Generate AWB" address check, so it is for a Master admin only:
 // it must stay out of the sub-admin route list (src/config/subAdminRoutes.ts).
 router.post(

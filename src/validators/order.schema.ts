@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isPlaceholderAddress } from "../utils/emailAddress.js";
 import {
   MIN_DIMENSION_CM,
   MAX_DIMENSION_CM,
@@ -130,3 +131,21 @@ export const markAddressSyncedBodySchema = z.object({
 });
 
 export type ConfirmDimensionsBodyInput = z.infer<typeof confirmDimensionsBodySchema>;
+// PATCH /api/admin/orders/:orderId/notification-email
+// The address is trimmed and lower-cased so the same mailbox is always stored one way. A made-up address
+// from a social sign-in (it ends in .local) can never be mailed, so it is refused.
+export const changeNotificationEmailBodySchema = z.object({
+  email: z
+    .string()
+    .trim()
+    .toLowerCase()
+    .max(254, "At most 254 characters")
+    .email("Invalid email address")
+    .refine((value) => !isPlaceholderAddress(value), {
+      message: "This address cannot receive email",
+    }),
+});
+
+export type ChangeNotificationEmailInput = z.infer<
+  typeof changeNotificationEmailBodySchema
+>;
