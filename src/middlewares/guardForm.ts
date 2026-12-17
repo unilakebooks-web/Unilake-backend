@@ -26,8 +26,9 @@ import { hitLimit, normaliseAddress } from "../utils/usageLimiter.js";
  * 2. A per visitor address limit, only when USAGE_LIMIT_IP is "on" (the same
  *    switch as the other anonymous routes). It is checked first, so one noisy
  *    address cannot use up the daily cap for everybody else.
- * 3. A daily cap on the form over all visitors, always on. If Redis is down it
- *    lets the request through (see hitLimit).
+ * 3. A cap per day on the form over all visitors, always on. The day is a fixed
+ *    window counted from the first message of that window, not a sliding one.
+ *    If Redis is down it lets the request through (see hitLimit).
  *
  * The 429 asks people to email instead, so a real person on a busy shared
  * address is never stuck.

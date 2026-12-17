@@ -55,15 +55,20 @@ export const PREVIEW_CAP_KEY_SECONDS = 2 * 24 * 60 * 60;
 // FEEDBACK AND CONTACT FORMS
 // ============================================================
 //
-// The most rows each form can add per rolling day over all visitors (always on),
-// so a flood cannot fill the database whoever is sending it.
+// The most rows each form can add per day over all visitors (always on). The
+// day is a fixed window that starts at the first message and ends 24 hours
+// later, not a sliding window. So a flood cannot fill the database, whoever
+// is sending it.
 export const FORM_DAILY_CAP = 300;
 export const FORM_DAILY_WINDOW_SECONDS = 24 * 60 * 60;
 
 // A form sent faster than a person can read and type is a script. The page
 // reports how long it was open; this is a weak signal, so it is only used to
-// quietly drop the message, never to show an error.
-export const FORM_MIN_FILL_MILLISECONDS = 3000;
+// quietly drop the message, never to show an error. It is kept low on purpose:
+// the time runs from when the form appears, and a phone that autofills the
+// contact details plus a pasted message can send in under 3 seconds, and that
+// real customer must not be dropped. An instant script is still caught.
+export const FORM_MIN_FILL_MILLISECONDS = 1000;
 
 // ============================================================
 // WORDING

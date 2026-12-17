@@ -143,19 +143,19 @@ describe("guardForm discards scripts quietly", () => {
     expect(redis.incr).not.toHaveBeenCalled();
   });
 
-  it("discards a form sent in under 3 seconds", async () => {
+  it("discards a form sent in under 1 second", async () => {
     const { next, res } = await run(
       "contactForm",
-      feedbackBody({ formAgeMs: 2999 })
+      feedbackBody({ formAgeMs: 999 })
     );
     expect(next).not.toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(201);
   });
 
-  it("lets a form open for 3 seconds or more through and removes the extra fields", async () => {
+  it("lets a form open for 1 second or more through and removes the extra fields", async () => {
     const { next, req } = await run(
       "feedbackForm",
-      feedbackBody({ formAgeMs: 3000, confirm_ref: "  " })
+      feedbackBody({ formAgeMs: 1000, confirm_ref: "  " })
     );
     expect(next).toHaveBeenCalledWith();
     expect(req.body).toEqual(feedbackBody());
