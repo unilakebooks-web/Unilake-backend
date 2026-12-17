@@ -10,8 +10,20 @@ export const errorHandler = (
     res: Response,
     next: NextFunction
 ) => {
-   // 1. log error using pino
-   logger.error(err, `Error caught on ${req.method}, ${req.originalUrl}`)
+   // A mistake by the caller (bad address encoding, unsupported charset or encoding, aborted upload) carries its own
+   // 4xx status from the library that found it. Our own errors are handled below and keep their status.
+   const carriedStatus = (err as { status?: unknown }).status ?? (err as { statusCode?: unknown }).statusCode;
+   const clientStatus =
+       !(err instanceof AppError) && typeof carriedStatus === "number" && carriedStatus >= 400 && carriedStatus <= 499
+           ? carriedStatus
+           : undefined;
+
+   // 1. log error using pino (a caller's mistake is a warning, not an error)
+   if (clientStatus !== undefined || (err instanceof AppError && err.statusCode < 500)) {
+       logger.warn(err, `Request refused on ${req.method}, ${req.originalUrl}`)
+   } else {
+       logger.error(err, `Error caught on ${req.method}, ${req.originalUrl}`)
+   }
 
 
    // A request body that is not valid JSON, or is too large, is the caller's mistake: answer 400 or 413, not 500.
@@ -23,6 +35,18 @@ export const errorHandler = (
            error: {
                code: tooLarge ? "PAYLOAD_TOO_LARGE" : "INVALID_JSON",
                message: tooLarge ? "The request body is too large." : "The request body is not valid JSON.",
+           },
+       });
+       return;
+   }
+
+   if (clientStatus !== undefined) {
+       const unsupported = clientStatus === 415;
+       res.status(clientStatus).json({
+           success: false,
+           error: {
+               code: unsupported ? "UNSUPPORTED_MEDIA_TYPE" : "BAD_REQUEST",
+               message: unsupported ? "The request uses an unsupported content type or encoding." : "The request could not be processed.",
            },
        });
        return;
