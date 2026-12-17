@@ -1,7 +1,7 @@
 import type { Request, Response, NextFunction} from "express";
 import { logger } from "../lib/logger.js";
 import { config } from "../config/env.js";
-import { AppError } from "../utils/errors.js";
+import { AppError, TooManyRequestsError } from "../utils/errors.js";
 
 
 export const errorHandler = (
@@ -41,9 +41,8 @@ export const errorHandler = (
    : err.message
 
    // A refused request says when to try again.
-   const retryAfterSeconds = (err as { retryAfterSeconds?: number }).retryAfterSeconds;
-   if (statusCode === 429 && retryAfterSeconds) {
-       res.setHeader("Retry-After", String(Math.ceil(retryAfterSeconds)));
+   if (err instanceof TooManyRequestsError) {
+       res.setHeader("Retry-After", String(Math.ceil(err.retryAfterSeconds)));
    }
 
    // 5. return the request

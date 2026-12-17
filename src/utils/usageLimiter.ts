@@ -1,13 +1,13 @@
 import { redisClient } from "../lib/redis.js";
 import { logger } from "../lib/logger.js";
 import { config } from "../config/env.js";
-import { REDIS_WAIT_MS } from "../config/coupon.js";
 import {
   BUSY_TODAY_MESSAGE,
   PREVIEW_CAP_KEY_SECONDS,
   PREVIEW_CAP_WARNING_SHARE,
 } from "../config/usageLimits.js";
 import { TooManyRequestsError } from "./errors.js";
+import { withinLimit } from "./attemptLimiter.js";
 import { notifyPreviewCapAlert } from "../services/notification.service.js";
 
 /**
@@ -19,17 +19,6 @@ import { notifyPreviewCapAlert } from "../services/notification.service.js";
  * unavailable: losing a limit for a moment is better than blocking every
  * customer, the same trade-off as the coupon attempt limiter.
  */
-
-function withinLimit<T>(command: Promise<T>): Promise<T> {
-  let timer: NodeJS.Timeout;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error("Redis did not answer in time")),
-      REDIS_WAIT_MS
-    );
-  });
-  return Promise.race([command, timeout]).finally(() => clearTimeout(timer));
-}
 
 export type HitResult = { allowed: boolean; retryAfterSeconds: number };
 

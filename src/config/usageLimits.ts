@@ -54,4 +54,13 @@ export const PREVIEW_CAP_KEY_SECONDS = 2 * 24 * 60 * 60;
 export const TOO_MANY_REQUESTS_MESSAGE =
   "Too many requests, please try again in a few minutes.";
 export const BUSY_TODAY_MESSAGE =
-  "We are very busy today. Please try again tomorrow, or contact us";
+  "We are very busy today. Please try again tomorrow, or contact us through the Contact page.";
+
+// An optional setting that must be a whole number above zero; anything else means the default.
+export function positiveIntegerOr(
+  value: string | undefined,
+  fallback: number
+): number {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}

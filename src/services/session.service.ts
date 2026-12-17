@@ -873,6 +873,8 @@ async function enqueuePreviewGenerationJobs(
 
   // Free preview pages share one daily allowance. A refusal here leaves the
   // rows QUEUED and the session status unchanged, so the customer can retry.
+  // If the queue itself then fails, the allowance is not handed back: counting
+  // too much for a day is the safe side, and the count expires on its own.
   await reservePreviewJobs(rowsToEnqueue.length);
 
   await addPageJobs(

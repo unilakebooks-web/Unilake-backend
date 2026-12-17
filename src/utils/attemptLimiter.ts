@@ -22,7 +22,7 @@ import {
 const key = (userId: string) => `coupon:failed-attempts:${userId}`;
 const ipKey = (ip: string) => `coupon:failed-attempts-ip:${ip}`;
 
-function withinLimit<T>(command: Promise<T>): Promise<T> {
+export function withinLimit<T>(command: Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(

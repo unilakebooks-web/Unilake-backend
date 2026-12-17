@@ -1,6 +1,6 @@
 import dotenv from "dotenv";
 import { normalizeSweepSecret } from "../utils/sweepAuth.js";
-import { DEFAULT_DAILY_PREVIEW_JOB_CAP } from "./usageLimits.js";
+import { DEFAULT_DAILY_PREVIEW_JOB_CAP, positiveIntegerOr } from "./usageLimits.js";
 
 dotenv.config();
 
@@ -105,10 +105,7 @@ export const config = {
   // visitor would share one counter. Anything else means off.
   usageLimitIpEnabled: process.env.USAGE_LIMIT_IP === "on",
   // Optional. The most free preview page jobs accepted per UTC day over all visitors. A missing, zero or invalid value means the default.
-  dailyPreviewJobCap:
-    Number.isInteger(Number(process.env.DAILY_PREVIEW_JOB_CAP)) && Number(process.env.DAILY_PREVIEW_JOB_CAP) > 0
-      ? Number(process.env.DAILY_PREVIEW_JOB_CAP)
-      : DEFAULT_DAILY_PREVIEW_JOB_CAP,
+  dailyPreviewJobCap: positiveIntegerOr(process.env.DAILY_PREVIEW_JOB_CAP, DEFAULT_DAILY_PREVIEW_JOB_CAP),
   // Development only (optional, comma separated): the only addresses that may receive mail when NODE_ENV is not "production".
   // Empty means no real mail leaves a development or test run. Ignored in production (lib/email.ts).
   devEmailAllowlist: (process.env.DEV_EMAIL_ALLOWLIST ?? "")

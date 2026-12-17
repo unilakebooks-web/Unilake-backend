@@ -74,7 +74,7 @@ export class TooManyRequestsError extends AppError {
   public readonly retryAfterSeconds: number;
 
   constructor(
-    message = "Too many requests, please try again in a few minutes.",
+    message: string,
     retryAfterSeconds = 60
   ) {
     super(message, 429, "RATE_LIMITED");
