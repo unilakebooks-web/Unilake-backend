@@ -1,5 +1,6 @@
 import dotenv from "dotenv";
 import { normalizeSweepSecret } from "../utils/sweepAuth.js";
+import { MIN_SECRET_LENGTH, shortSecrets } from "./secretStrength.js";
 import { DEFAULT_DAILY_PREVIEW_JOB_CAP, positiveIntegerOr } from "./usageLimits.js";
 
 dotenv.config();
@@ -113,3 +114,14 @@ export const config = {
     .map((address) => address.trim().toLowerCase())
     .filter(Boolean),
 };
+
+// A short secret is only warned about for now (name and length, never the value); a later release makes it a hard stop.
+for (const { name, length } of shortSecrets({
+  RAZORPAY_WEBHOOK_SECRET: process.env.RAZORPAY_WEBHOOK_SECRET,
+  SHIPROCKET_WEBHOOK_TOKEN: process.env.SHIPROCKET_WEBHOOK_TOKEN,
+  BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET,
+})) {
+  console.warn(
+    `WARNING: ${name} is only ${length} characters long; use at least ${MIN_SECRET_LENGTH} random characters. A later release will refuse to start with a shorter one.`
+  );
+}
