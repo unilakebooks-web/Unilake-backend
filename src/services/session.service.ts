@@ -94,6 +94,24 @@ export const EXPIRY_EXEMPT_STATUSES: OrderSessionStatus[] = [
   "COMPLETED",
 ];
 
+/**
+ * Statuses in which the book's details (name, cover, address, notification
+ * email) can no longer be changed through the book link: the customer has paid
+ * and the book is printing or shipped. Kept apart from POST_PAYMENT_STATUSES
+ * and EXPIRY_EXEMPT_STATUSES on purpose, because those also drive the
+ * regeneration cap and expiry. A FAILED session is locked too when its order
+ * has moved past CREATED (checked in updateOrderSession). To change which
+ * statuses are locked, change this list only.
+ */
+export const FIELDS_LOCKED_STATUSES: OrderSessionStatus[] = [
+  ...POST_PAYMENT_STATUSES,
+  "COMPILING_PDF",
+  "PDF_FAILED",
+  "SHIPMENT_QUEUED",
+  "SHIPMENT_FAILED",
+  "COMPLETED",
+];
+
 /** BullMQ's hard ceiling on `priority` (2^21 − 1). Anything above throws on add. */
 const MAX_BULLMQ_PRIORITY = 2_097_151;
 
@@ -433,14 +451,27 @@ export async function updateOrderSession(
   // Post-payment lock: once the customer has paid (or is at the Razorpay modal),
   // these fields are frozen. childName/pronounKey/age are baked into the paid
   // images, coverType was priced at checkout, shipping was snapshotted onto the
-  // Order row. notificationEmail stays editable - it's never printed.
+  // Order row. notificationEmail stays editable until payment (it's never
+  // printed), then it is frozen too: see isPaidLocked below.
   // At the modal (AWAITING_PAYMENT) only the delivery address may still change, in the
   // same country: changeAddressOfUnpaidOrder above handles that before this block.
   const isLocked =
     session.status === "AWAITING_PAYMENT" ||
     POST_PAYMENT_STATUSES.includes(session.status);
 
-  if (isLocked) {
+  // Paid or later: nothing at all may change through the book link, including
+  // the notification email. A FAILED session may be a paid book whose pages
+  // failed, so it counts as paid when its order has moved past CREATED.
+  let isPaidLocked = FIELDS_LOCKED_STATUSES.includes(session.status);
+  if (!isPaidLocked && session.status === "FAILED") {
+    const order = await prisma.order.findUnique({
+      where: { orderSessionId: session.id },
+      select: { status: true },
+    });
+    isPaidLocked = order !== null && order.status !== "CREATED";
+  }
+
+  if (isLocked || isPaidLocked) {
     // These names also exist in ADDRESS_FIELDS and in the copy lines further down: keep them in step.
     const lockedFields: (keyof UpdateSessionInput)[] = [
       "childName",
@@ -455,6 +486,7 @@ export async function updateOrderSession(
       "shippingZip",
       "shippingCountry",
       "shippingPhone",
+      ...(isPaidLocked ? (["notificationEmail"] as const) : []),
     ];
 
     const attemptedLockedEdits = lockedFields.filter(
@@ -463,7 +495,11 @@ export async function updateOrderSession(
 
     if (attemptedLockedEdits.length > 0) {
       throw new ConflictError(
-        `Cannot edit ${attemptedLockedEdits.join(", ")}: session is at status ${session.status} and these fields are locked at checkout. Only notificationEmail can be updated.`
+        `Cannot edit ${attemptedLockedEdits.join(", ")}: session is at status ${session.status} and these fields are locked at checkout. ${
+          isPaidLocked
+            ? "Nothing can be updated here once the order is paid."
+            : "Only notificationEmail can be updated."
+        }`
       );
     }
   }
@@ -489,10 +525,18 @@ export async function updateOrderSession(
   if (input.shippingPhone !== undefined)
     data.shippingPhone = input.shippingPhone;
 
-  return prisma.orderSession.update({
-    where: { id: sessionId },
+  // Guarded by the status the lock decision used, so an edit that raced a
+  // payment or a status change is refused instead of written after the lock.
+  const { count } = await prisma.orderSession.updateMany({
+    where: { id: sessionId, status: session.status },
     data,
   });
+  if (count !== 1) {
+    throw new ConflictError(
+      "This order changed while the details were being saved. Please reload the page and try again."
+    );
+  }
+  return prisma.orderSession.findUniqueOrThrow({ where: { id: sessionId } });
 }
 
 export const getOrderSessionId = async (sessionId: string) => {
