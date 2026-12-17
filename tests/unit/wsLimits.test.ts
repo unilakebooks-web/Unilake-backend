@@ -4,6 +4,7 @@ import "../setup/env.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
+import net from "node:net";
 import WebSocket from "ws";
 
 const lookup = vi.fn();
@@ -208,5 +209,46 @@ describe("dead connections", () => {
     const { ws } = await connect("h2");
     await wait(400);
     expect(ws!.readyState).toBe(WebSocket.OPEN);
+  });
+});
+
+// Sends the upgrade request by hand, so any request target can be tried.
+function rawUpgrade(target: string): Promise<string> {
+  return new Promise((resolve) => {
+    const socket = net.connect(port, "127.0.0.1", () => {
+      socket.write(
+        `GET ${target} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+          "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+      );
+    });
+    let text = "";
+    socket.on("data", (chunk) => (text += chunk));
+    socket.on("close", () => resolve(text));
+    socket.on("error", () => resolve(text));
+  });
+}
+
+describe("odd request targets", () => {
+  const targets = [
+    "//",
+    "//x",
+    "///",
+    "/\\\\",
+    "http://",
+    "*",
+    "http://localhost/?sessionId=s1&token=tok",
+    "/other?sessionId=s1&token=tok",
+    "/" + "a".repeat(5000),
+    "/%zz",
+  ];
+
+  it.each(targets)("answers 400 and keeps the server running for %s", async (target) => {
+    expect(await rawUpgrade(target)).toContain("400 Bad Request");
+    expect((await connect()).ws).toBeDefined();
+  });
+
+  it("tolerates invalid percent encoding in the query", async () => {
+    const text = await rawUpgrade("/?sessionId=%zz&token=%");
+    expect(text).not.toContain("101");
   });
 });

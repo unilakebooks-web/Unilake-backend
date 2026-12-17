@@ -89,6 +89,13 @@ describe("cross-site reads", () => {
     expect((await label.json()).error.code).toBe("CROSS_SITE_REQUEST");
   });
 
+  it("are refused whatever the letter case of the admin path", async () => {
+    for (const path of ["/API/ADMIN/orders/x", "/Api/admin"]) {
+      const res = await send("GET", path, { "Sec-Fetch-Site": "cross-site" });
+      expect(res.status).toBe(403);
+    }
+  });
+
   it("are not refused elsewhere", async () => {
     const res = await send("GET", "/health", {
       "Sec-Fetch-Site": "cross-site",

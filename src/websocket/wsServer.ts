@@ -86,7 +86,7 @@ export function setupWebSocket(httpServer: Server) {
   sweep.unref();
   wss.on("close", () => clearInterval(sweep));
 
-  httpServer.on("upgrade", async (req, socket, head) => {
+  const onUpgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     // A socket that errors during the upgrade (a reset) must not crash the server.
     socket.on("error", (err) => {
       logger.warn({ err }, "WebSocket upgrade socket error");
@@ -108,9 +108,20 @@ export function setupWebSocket(httpServer: Server) {
       }
     }
 
-    const url = new URL(req.url ?? "", "http://localhost");
-    const sessionId = url.searchParams.get("sessionId");
-    const token = url.searchParams.get("token");
+    // The progress socket lives at the root path only. The target is split by hand
+    // because an odd one (a double slash, an absolute address) makes the URL parser
+    // throw, and a throw here would otherwise take the whole server down.
+    const target = req.url ?? "";
+    const queryStart = target.indexOf("?");
+    const path = queryStart === -1 ? target : target.slice(0, queryStart);
+    if (path !== "/") {
+      socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    const query = new URLSearchParams(queryStart === -1 ? "" : target.slice(queryStart + 1));
+    const sessionId = query.get("sessionId");
+    const token = query.get("token");
 
     if (!sessionId || !token) {
       socket.write("HTTP/1.1 400 Bad Request\r\n\r\n");
@@ -155,6 +166,15 @@ export function setupWebSocket(httpServer: Server) {
 
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit("connection", ws, req, sessionId);
+    });
+  };
+
+  // No failure inside the handler may escape as an unhandled rejection, which
+  // would stop the process.
+  httpServer.on("upgrade", (req, socket, head) => {
+    onUpgrade(req, socket, head).catch((err) => {
+      logger.warn({ err }, "WebSocket upgrade failed");
+      socket.destroy();
     });
   });
 

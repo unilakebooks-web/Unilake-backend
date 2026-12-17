@@ -51,5 +51,7 @@ export function isCrossSiteRequest(
 ): boolean {
   if (secFetchSite !== "cross-site") return false;
   if (!readOnlyMethods.includes(method.toUpperCase())) return true;
-  return path === "/api/admin" || path.startsWith("/api/admin/");
+  // Routing ignores letter case, so the path is compared in lower case.
+  const lowered = path.toLowerCase();
+  return lowered === "/api/admin" || lowered.startsWith("/api/admin/");
 }

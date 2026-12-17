@@ -117,6 +117,13 @@ describe("cross-site marked requests", () => {
     expect(isCrossSiteRequest("cross-site", "GET", "/api/admin")).toBe(true);
   });
 
+  it("ignores letter case in the admin path", async () => {
+    const { isCrossSiteRequest } = await import("../../src/utils/corsOrigin.js");
+    expect(isCrossSiteRequest("cross-site", "GET", "/API/ADMIN/orders/x")).toBe(true);
+    expect(isCrossSiteRequest("cross-site", "GET", "/Api/admin")).toBe(true);
+    expect(isCrossSiteRequest("cross-site", "GET", "/Api/Administrator")).toBe(false);
+  });
+
   it("refuses every read under the admin routes, a preflight included", async () => {
     const { isCrossSiteRequest } = await import("../../src/utils/corsOrigin.js");
     expect(isCrossSiteRequest("cross-site", "OPTIONS", "/api/admin/x")).toBe(true);
