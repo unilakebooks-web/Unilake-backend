@@ -28,7 +28,7 @@ describe("acquirePhoto size check", () => {
     });
     await expect(
       acquirePhoto("big", "sessions/big/photo.jpg")
-    ).rejects.toThrow();
+    ).rejects.toThrow("Child photo is missing or larger than allowed");
     expect(r2Mock.downloadFileToBuffer).not.toHaveBeenCalled();
   });
 
@@ -36,7 +36,7 @@ describe("acquirePhoto size check", () => {
     r2Mock.getObjectInfo.mockResolvedValue(null);
     await expect(
       acquirePhoto("gone", "sessions/gone/photo.jpg")
-    ).rejects.toThrow();
+    ).rejects.toThrow("Child photo is missing or larger than allowed");
     expect(r2Mock.downloadFileToBuffer).not.toHaveBeenCalled();
   });
 
@@ -59,6 +59,27 @@ describe("acquirePhoto size check", () => {
     await expect(
       acquirePhoto("sig", "sessions/sig/photo.jpg")
     ).rejects.toThrow("Child photo is not a JPG, PNG or WebP image");
+  });
+
+  it("accepts PNG bytes with a png key", async () => {
+    r2Mock.getObjectInfo.mockResolvedValue({ contentLength: 1000 });
+    r2Mock.downloadFileToBuffer.mockResolvedValue(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    );
+    await expect(
+      acquirePhoto("png", "sessions/png/photo.png")
+    ).resolves.toBeDefined();
+    releasePhoto("png");
+  });
+
+  it("refuses a key with no extension", async () => {
+    r2Mock.getObjectInfo.mockResolvedValue({ contentLength: 1000 });
+    r2Mock.downloadFileToBuffer.mockResolvedValue(
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16])
+    );
+    await expect(
+      acquirePhoto("noext", "sessions/noext/photo")
+    ).rejects.toThrow("not a JPG, PNG or WebP");
   });
 
   it("refuses a PNG stored under a jpg key", async () => {

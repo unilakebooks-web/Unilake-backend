@@ -733,6 +733,12 @@ export async function confirmSessionPhoto(sessionId: string, key: string) {
     throw new ValidationError("The provided key is not valid.");
   }
 
+  // A real key is short and plain text; refuse an overlong one or one with a control character
+  // (newline, tab and the like) before any storage call.
+  if (key.length > 300 || /[\u0000-\u001f]/.test(key)) {
+    throw new ValidationError("The provided key is not valid.");
+  }
+
   // Confirming the key that is already confirmed again (a double click, a retry after a slow
   // answer) must not run the checks below: a refusal there deletes the object, and that object is
   // the live photo. If the stored file was replaced by a bad one after the first confirm, the

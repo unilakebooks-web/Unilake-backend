@@ -32,6 +32,7 @@ import { ValidationError } from "../../src/utils/errors.js";
 const key = "sessions/s1/photo-1.jpg";
 const jpegHead = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46]);
 const pngHead = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const webpHead = Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPVP8 ", "latin1");
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -55,6 +56,19 @@ describe("confirmSessionPhoto stored file checks", () => {
   it("accepts a real photo and saves it", async () => {
     const result = await confirmSessionPhoto("s1", key);
     expect(result.session.status).toBe("PHOTO_UPLOADED");
+    expect(prismaMock.orderSession.update).toHaveBeenCalledTimes(1);
+    expect(r2Mock.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["sessions/s1/photo-1.png", pngHead],
+    ["sessions/s1/photo-1.webp", webpHead],
+    ["sessions/s1/photo-1.JPG", jpegHead],
+    ["sessions/s1/photo-1.PNG", pngHead],
+    ["sessions/s1/photo-1.WEBP", webpHead],
+  ])("accepts %s with matching content", async (okKey, head) => {
+    r2Mock.readObjectHead.mockResolvedValue(head);
+    await expect(confirmSessionPhoto("s1", okKey)).resolves.toBeDefined();
     expect(prismaMock.orderSession.update).toHaveBeenCalledTimes(1);
     expect(r2Mock.deleteFile).not.toHaveBeenCalled();
   });
@@ -173,11 +187,22 @@ describe("key shape", () => {
     "sessions/s1/../s2/photo-1.jpg",
     "sessions/s1//photo-1.jpg",
     "sessions/s1/a\\b.jpg",
-  ])("refuses %s before touching storage", async (bad) => {
+    `sessions/s1/${"a".repeat(300)}.jpg`,
+    "sessions/s1/photo\n.jpg",
+    "sessions/s1/photo\t.jpg",
+  ])("refuses a bad key before touching storage (%#)", async (bad) => {
     await expect(confirmSessionPhoto("s1", bad)).rejects.toThrow(
       "The provided key is not valid."
     );
     expect(r2Mock.getObjectInfo).not.toHaveBeenCalled();
     expect(r2Mock.deleteFile).not.toHaveBeenCalled();
+  });
+});
+
+describe("key length", () => {
+  it("accepts a key of exactly 300 characters", async () => {
+    const edge = "sessions/s1/" + "a".repeat(300 - 12 - 4) + ".jpg";
+    expect(edge.length).toBe(300);
+    await expect(confirmSessionPhoto("s1", edge)).resolves.toBeDefined();
   });
 });
