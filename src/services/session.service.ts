@@ -1271,6 +1271,18 @@ export async function attachUserToSession(sessionId: string, userId: string) {
     throw new ConflictError("Session already belongs to another user");
   }
 
+  // A delivery address is only entered after sign-in, so an ownerless session
+  // that already holds one lost its owner (the account was deleted). Do not
+  // hand that address to whoever attaches next.
+  if (
+    session.shippingLine1 ||
+    session.shippingCity ||
+    session.shippingZip ||
+    session.shippingPhone
+  ) {
+    throw new ConflictError("Session already belongs to another user");
+  }
+
   return prisma.orderSession.update({
     where: { id: sessionId },
     data: { userId },

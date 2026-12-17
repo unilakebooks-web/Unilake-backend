@@ -130,6 +130,6 @@ export async function assertMayWriteDetails(
   if (!row || !row.userId) return;
   if (viewer.userId === row.userId) return;
   throw new ForbiddenError(
-    "Please sign in to the account this order belongs to to change these details."
+    "Please sign in to the account this order belongs to, then change these details."
   );
 }

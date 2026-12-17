@@ -65,4 +65,48 @@ describe("claiming a session with no owner", () => {
       assertMayWriteDetails("s1", body, { userId: null, isStaff: false })
     ).rejects.toThrow();
   });
+
+  it("still lets a creator who typed only an email and a child name attach", async () => {
+    const fresh = {
+      id: "s2",
+      userId: null,
+      isSample: false,
+      expiresAt: new Date(Date.now() + 3600_000),
+      notificationEmail: "parent@example.com",
+      childName: "Asha",
+    };
+    mocks.findUnique.mockResolvedValue(fresh);
+    mocks.update.mockImplementation(async ({ data }) => ({ ...fresh, ...data }));
+    const claimed = await attachUserToSession("s2", "creator-1");
+    expect(claimed.userId).toBe("creator-1");
+  });
+
+  it("refuses to hand an ownerless session that holds an address to a new account", async () => {
+    mocks.findUnique.mockResolvedValue({
+      id: "s3",
+      userId: null,
+      isSample: false,
+      expiresAt: new Date(Date.now() + 3600_000),
+      shippingLine1: "12 Rose Street",
+      shippingPhone: "9999999999",
+    });
+    await expect(attachUserToSession("s3", "stranger-2")).rejects.toThrow(
+      "Session already belongs to another user"
+    );
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
+
+  it("is idempotent for the account that already owns the session", async () => {
+    const owned = {
+      id: "s4",
+      userId: "owner-1",
+      isSample: false,
+      expiresAt: new Date(Date.now() + 3600_000),
+      shippingLine1: "12 Rose Street",
+    };
+    mocks.findUnique.mockResolvedValue(owned);
+    const again = await attachUserToSession("s4", "owner-1");
+    expect(again.userId).toBe("owner-1");
+    expect(mocks.update).not.toHaveBeenCalled();
+  });
 });
