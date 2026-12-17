@@ -14,9 +14,8 @@ import { hitLimit, normaliseAddress } from "../utils/usageLimiter.js";
  * has been checked behind the live proxy. Never attach it to the route the page
  * polls for progress.
  */
-export const limitUsage =
-  (name: UsageLimitName) =>
-  async (req: Request, _res: Response, next: NextFunction) => {
+export const limitUsage = (name: UsageLimitName) => {
+  const middleware = async (req: Request, _res: Response, next: NextFunction) => {
     try {
       if (!config.usageLimitIpEnabled) return next();
       const subject = normaliseAddress(req.ip);
@@ -36,3 +35,7 @@ export const limitUsage =
       next(err);
     }
   };
+  // A readable name so a test can see which routes carry which limit.
+  Object.defineProperty(middleware, "name", { value: `limitUsage(${name})` });
+  return middleware;
+};

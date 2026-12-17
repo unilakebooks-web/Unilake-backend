@@ -179,3 +179,33 @@ describe("normaliseAddress", () => {
     expect(normaliseAddress("1::2::3")).toBeNull();
   });
 });
+
+describe("normaliseAddress through the limiter", () => {
+  beforeEach(() => {
+    redis.store.clear();
+    redis.expiries.clear();
+    redis.state.failNext = false;
+    redis.state.hang = false;
+    vi.clearAllMocks();
+  });
+
+  it.each(["::1", "::ffff:1.2.3.4", "2001:db8::1", "::", "::1.2.3.4"])(
+    "gives %s a usable key that is limited on the second call",
+    async (address) => {
+      const subject = normaliseAddress(address);
+      expect(subject).not.toBeNull();
+      expect((await hitLimit("t", subject!, 1, 60)).allowed).toBe(true);
+      expect((await hitLimit("t", subject!, 1, 60)).allowed).toBe(false);
+    }
+  );
+
+  it("shares one key between ::ffff:1.2.3.4 and 1.2.3.4", async () => {
+    expect(normaliseAddress("::ffff:1.2.3.4")).toBe(
+      normaliseAddress("1.2.3.4")
+    );
+    await hitLimit("t", normaliseAddress("1.2.3.4")!, 1, 60);
+    expect(
+      (await hitLimit("t", normaliseAddress("::ffff:1.2.3.4")!, 1, 60)).allowed
+    ).toBe(false);
+  });
+});
