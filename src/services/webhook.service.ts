@@ -4,6 +4,8 @@ import { logger } from "../lib/logger.js";
 import { enqueuePaidGenerationJobs } from "./session.service.js";
 import { Prisma, type Order, type OrderSession } from "../generated/prisma/client.js";
 import { config } from "../config/env.js";
+import { isValidSweepSecret } from "../utils/sweepAuth.js";
+import { paymentMatchesOrder, type PaymentFields } from "../utils/paymentMatch.js";
 import { processShiprocketStatusUpdate } from "./shiprocket.service.js";
 import {
   notifyPaidAfterDeletion,
@@ -113,7 +115,7 @@ export async function handleRazorpayWebhook(
   // 4. Dispatch by event type
   switch (eventType) {
     case "payment.captured":
-      await handlePaymentCaptured(razorpayOrderId, paymentEntity?.id, eventId);
+      await handlePaymentCaptured(razorpayOrderId, paymentEntity?.id, eventId, paymentEntity);
       break;
 
     case "payment.failed":
@@ -136,7 +138,8 @@ export async function handleRazorpayWebhook(
 async function handlePaymentCaptured(
   razorpayOrderId: string | undefined,
   razorpayPaymentId: string | undefined,
-  eventId: string
+  eventId: string,
+  payment?: PaymentFields
 ): Promise<void> {
   if (!razorpayOrderId || !razorpayPaymentId) {
     logger.error(
@@ -193,6 +196,31 @@ async function handlePaymentCaptured(
       { orderId: order.id, currentStatus: order.status, sessionStatus: order.orderSession.status },
       "payment.captured on already-processed order, skipping"
     );
+    return;
+  }
+
+  // The payment must be the order's full amount in the order's currency, with nothing refunded
+  // (the customer-page confirmation applies the same rule). Otherwise leave the order unpaid for an admin.
+  if (!paymentMatchesOrder(payment ?? {}, order)) {
+    logger.error(
+      {
+        eventId,
+        orderId: order.id,
+        razorpayPaymentId,
+        paidAmount: payment?.amount,
+        paidCurrency: payment?.currency,
+        refunded: payment?.amount_refunded,
+        orderAmount: order.amount.toString(),
+        expectedCurrency: order.currency,
+      },
+      "payment.captured does not match the Order's amount, currency or refund state, not applied, admin follow-up needed"
+    );
+    // Attach the event to the order so the admin sees the payment on the order page.
+    await prisma.webhookEvent
+      .update({ where: { eventId }, data: { orderId: order.id } })
+      .catch((err) => {
+        logger.error({ err, eventId }, "Could not link the mismatched payment event to its order");
+      });
     return;
   }
 
@@ -461,7 +489,8 @@ export async function handleShiprocketWebhook(
   if (!providedToken) {
     throw new WebhookVerificationError("Missing x-api-key header");
   }
-  if (providedToken !== config.shiprocket.webhookToken) {
+  // Hashed and compared in constant time, so a wrong token reveals nothing about the right one.
+  if (!isValidSweepSecret(providedToken, config.shiprocket.webhookToken)) {
     throw new WebhookVerificationError("Invalid webhook token");
   }
 
