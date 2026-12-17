@@ -1,7 +1,7 @@
 import type { Request, Response, NextFunction} from "express";
 import { logger } from "../lib/logger.js";
 import { config } from "../config/env.js";
-import { AppError } from "../utils/errors.js";
+import { AppError, TooManyRequestsError } from "../utils/errors.js";
 
 
 export const errorHandler = (
@@ -39,6 +39,11 @@ export const errorHandler = (
    const message = statusCode === 500 && !isDev
    ? "An unexpected error occurred on the server."
    : err.message
+
+   // A refused request says when to try again.
+   if (err instanceof TooManyRequestsError) {
+       res.setHeader("Retry-After", String(Math.ceil(err.retryAfterSeconds)));
+   }
 
    // 5. return the request
    res.status(statusCode).json({

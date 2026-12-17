@@ -1,0 +1,65 @@
+// Tunables and customer-facing wording for the limits on anonymous visitors.
+//
+// Anyone can start a book and ask for free preview pages without an account,
+// and each preview page costs real money for image generation. These limits are
+// a business call rather than an implementation detail, so they live here (like
+// coupon.ts) instead of inside the middleware.
+
+// ============================================================
+// PER VISITOR ADDRESS (only when USAGE_LIMIT_IP is "on")
+// ============================================================
+//
+// Generous on purpose: a family makes one to five books, and many phones share
+// one mobile network address. Every limit counts requests in a rolling hour that
+// starts at the first request.
+export const USAGE_LIMIT_WINDOW_SECONDS = 60 * 60;
+
+export const USAGE_LIMITS = {
+  createSession: { max: 20, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+  uploadUrl: { max: 30, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+  generate: { max: 10, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+} as const;
+
+export type UsageLimitName = keyof typeof USAGE_LIMITS;
+
+// ============================================================
+// PER SESSION (always on, does not depend on knowing the visitor's address)
+// ============================================================
+//
+// Photo upload links for one book. A real customer needs one or two.
+export const MAX_UPLOAD_URLS_PER_SESSION = 10;
+export const UPLOAD_URL_SESSION_WINDOW_SECONDS = 60 * 60;
+
+// ============================================================
+// DAILY CAP ON FREE PREVIEW PAGES (always on)
+// ============================================================
+//
+// The most free preview page jobs we accept per UTC day, over all visitors. It
+// protects the image generation balance whoever is asking and however the
+// address detection behaves. Pages of a paid book are never counted or blocked.
+// Overridden by the optional DAILY_PREVIEW_JOB_CAP setting.
+export const DEFAULT_DAILY_PREVIEW_JOB_CAP = 600;
+
+// The team gets one email per day when the count first reaches this share of
+// the cap, and one when the cap is reached.
+export const PREVIEW_CAP_WARNING_SHARE = 0.8;
+
+// Counters and alert markers outlive their UTC day by a margin, then vanish.
+export const PREVIEW_CAP_KEY_SECONDS = 2 * 24 * 60 * 60;
+
+// ============================================================
+// WORDING
+// ============================================================
+export const TOO_MANY_REQUESTS_MESSAGE =
+  "Too many requests, please try again in a few minutes.";
+export const BUSY_TODAY_MESSAGE =
+  "We are very busy today. Please try again tomorrow, or contact us through the Contact page.";
+
+// An optional setting that must be a whole number above zero; anything else means the default.
+export function positiveIntegerOr(
+  value: string | undefined,
+  fallback: number
+): number {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
