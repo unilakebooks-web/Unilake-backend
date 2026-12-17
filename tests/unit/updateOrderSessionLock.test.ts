@@ -34,6 +34,9 @@ import {
 } from "../../src/services/session.service.js";
 import { ConflictError } from "../../src/utils/errors.js";
 
+const PAID_MESSAGE =
+  "This order can no longer be changed here. Please contact us if something needs to change.";
+
 const future = new Date(Date.now() + 60 * 60 * 1000);
 
 // Statuses where a plain edit (name, cover, address, notification email) through
@@ -110,7 +113,7 @@ describe("updateOrderSession lock", () => {
       arrange(status);
       await expect(
         updateOrderSession("s1", { [field]: FIELDS[field] } as never)
-      ).rejects.toBeInstanceOf(ConflictError);
+      ).rejects.toThrow(new ConflictError(PAID_MESSAGE));
       expect(prismaMock.orderSession.updateMany).not.toHaveBeenCalled();
     });
 
@@ -118,7 +121,7 @@ describe("updateOrderSession lock", () => {
       arrange(status);
       await expect(
         updateOrderSession("s1", { notificationEmail: "a@b.co" })
-      ).rejects.toBeInstanceOf(ConflictError);
+      ).rejects.toThrow(new ConflictError(PAID_MESSAGE));
       expect(prismaMock.orderSession.updateMany).not.toHaveBeenCalled();
     });
   });
@@ -142,10 +145,13 @@ describe("updateOrderSession lock", () => {
         arrange("FAILED", orderStatus);
         await expect(
           updateOrderSession("s1", { childName: "Mia" })
-        ).rejects.toBeInstanceOf(ConflictError);
+        ).rejects.toThrow(new ConflictError(PAID_MESSAGE));
+        await expect(
+          updateOrderSession("s1", { shippingName: "x" })
+        ).rejects.toThrow(new ConflictError(PAID_MESSAGE));
         await expect(
           updateOrderSession("s1", { notificationEmail: "a@b.co" })
-        ).rejects.toBeInstanceOf(ConflictError);
+        ).rejects.toThrow(new ConflictError(PAID_MESSAGE));
         expect(prismaMock.orderSession.updateMany).not.toHaveBeenCalled();
       }
     );
@@ -185,9 +191,24 @@ describe("updateOrderSession lock", () => {
         arrange("AWAITING_PAYMENT");
         await expect(
           updateOrderSession("s1", { [field]: FIELDS[field] } as never)
-        ).rejects.toThrow(/Only notificationEmail can be updated/);
+        ).rejects.toThrow(
+          `Cannot edit ${field}: session is at status AWAITING_PAYMENT and these fields are locked at checkout. Only notificationEmail can be updated.`
+        );
       }
     );
+
+    it("refuses a mix of locked and unlocked fields and saves nothing", async () => {
+      arrange("AWAITING_PAYMENT");
+      await expect(
+        updateOrderSession("s1", {
+          childName: "Mia",
+          notificationEmail: "a@b.co",
+        })
+      ).rejects.toThrow(
+        "Cannot edit childName: session is at status AWAITING_PAYMENT and these fields are locked at checkout. Only notificationEmail can be updated."
+      );
+      expect(prismaMock.orderSession.updateMany).not.toHaveBeenCalled();
+    });
   });
 
   describe("guarded final write and response", () => {
@@ -209,13 +230,46 @@ describe("updateOrderSession lock", () => {
       expect(prismaMock.orderSession.findUniqueOrThrow).not.toHaveBeenCalled();
     });
 
-    it("returns the re-read session row", async () => {
+    it.each(["PREVIEW_READY", "AWAITING_PAYMENT", "FAILED"])(
+      "guards the write by status at %s",
+      async (status) => {
+        arrange(status);
+        await updateOrderSession("s1", { notificationEmail: "a@b.co" });
+        expect(
+          prismaMock.orderSession.updateMany.mock.calls[0]?.[0].where
+        ).toEqual({ id: "s1", status });
+      }
+    );
+
+    it.each(["CREATED", "PHOTO_UPLOADED", "GENERATING_PREVIEW"])(
+      "does not guard the write by status at %s",
+      async (status) => {
+        arrange(status);
+        await updateOrderSession("s1", { childName: "Mia" });
+        expect(
+          prismaMock.orderSession.updateMany.mock.calls[0]?.[0].where
+        ).toEqual({ id: "s1" });
+      }
+    );
+
+    it("returns the re-read session row with every field", async () => {
       arrange("PREVIEW_READY");
-      const row = { id: "s1", status: "PREVIEW_READY", childName: "Mia" };
+      const row = {
+        id: "s1",
+        status: "PREVIEW_READY",
+        childName: "Mia",
+        age: 6,
+        pronounKey: "SHE",
+        coverType: "HARDCOVER",
+        notificationEmail: "a@b.co",
+        shippingName: "x",
+      };
       prismaMock.orderSession.findUniqueOrThrow.mockResolvedValue(row);
-      await expect(
-        updateOrderSession("s1", { childName: "Mia" })
-      ).resolves.toBe(row);
+      const result = await updateOrderSession("s1", { childName: "Mia" });
+      expect(result).toEqual(row);
+      expect(prismaMock.orderSession.findUniqueOrThrow).toHaveBeenCalledWith({
+        where: { id: "s1" },
+      });
     });
   });
 });

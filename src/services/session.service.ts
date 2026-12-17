@@ -112,6 +112,20 @@ export const FIELDS_LOCKED_STATUSES: OrderSessionStatus[] = [
   "COMPLETED",
 ];
 
+/**
+ * Statuses in which updateOrderSession writes only if the status is still the
+ * one it read. Payment can only start from AWAITING_PAYMENT, and checkout moves
+ * PREVIEW_READY to AWAITING_PAYMENT, so these are the statuses where an edit can
+ * race a payment. In the earlier statuses a background worker moves the session
+ * on its own (PHOTO_UPLOADED to GENERATING_PREVIEW to PREVIEW_READY), and that
+ * must not turn an ordinary edit into a conflict.
+ */
+const STATUS_GUARDED_EDIT_STATUSES: OrderSessionStatus[] = [
+  "PREVIEW_READY",
+  "AWAITING_PAYMENT",
+  "FAILED",
+];
+
 /** BullMQ's hard ceiling on `priority` (2^21 − 1). Anything above throws on add. */
 const MAX_BULLMQ_PRIORITY = 2_097_151;
 
@@ -496,11 +510,14 @@ export async function updateOrderSession(
     );
 
     if (attemptedLockedEdits.length > 0) {
-      const hint = isPaidLocked
-        ? "Nothing can be updated here once the order is paid."
-        : "Only notificationEmail can be updated.";
+      if (isPaidLocked) {
+        // The customer sees this text, so it names no status or field.
+        throw new ConflictError(
+          "This order can no longer be changed here. Please contact us if something needs to change."
+        );
+      }
       throw new ConflictError(
-        `Cannot edit ${attemptedLockedEdits.join(", ")}: session is at status ${session.status} and these fields are locked at checkout. ${hint}`
+        `Cannot edit ${attemptedLockedEdits.join(", ")}: session is at status ${session.status} and these fields are locked at checkout. Only notificationEmail can be updated.`
       );
     }
   }
@@ -528,8 +545,11 @@ export async function updateOrderSession(
 
   // Guarded by the status the lock decision used, so an edit that raced a
   // payment or a status change is refused instead of written after the lock.
+  // Only in the statuses listed in STATUS_GUARDED_EDIT_STATUSES.
   const { count } = await prisma.orderSession.updateMany({
-    where: { id: sessionId, status: session.status },
+    where: STATUS_GUARDED_EDIT_STATUSES.includes(session.status)
+      ? { id: sessionId, status: session.status }
+      : { id: sessionId },
     data,
   });
   if (count !== 1) {
