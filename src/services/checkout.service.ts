@@ -150,13 +150,45 @@ export async function initiateCheckout(
       // Converge the session if it ever drifted back to PREVIEW_READY while an
       // order existed. A no-op in the normal case (already AWAITING_PAYMENT),
       // and the status guard means it can never stomp a paid session.
-      await prisma.orderSession.updateMany({
-        where: { id: sessionId, status: "PREVIEW_READY" },
-        data: { status: "AWAITING_PAYMENT" },
+      // The write stamps updatedAt itself, so the repricing below can still tell that nobody
+      // else changed the session after this point.
+      const convergedAt = new Date();
+      let order = session.order;
+      let repriceSession = session;
+      const { count: converged } = await prisma.orderSession.updateMany({
+        where: { id: sessionId, status: "PREVIEW_READY", updatedAt: session.updatedAt },
+        data: { status: "AWAITING_PAYMENT", updatedAt: convergedAt },
       });
+      // Nothing matched although the session was read as PREVIEW_READY: it was edited since the
+      // read, so the customer retries instead of this write hiding that edit from the repricing.
+      if (!converged && session.status === "PREVIEW_READY") {
+        // A second resume of the same session may have converged it a moment ago: read once
+        // more, and carry on with that fresh row when it is now awaiting payment with this order.
+        const fresh = await prisma.orderSession.findUnique({
+          where: { id: sessionId },
+          include: {
+            order: true,
+            comic: { select: { id: true, title: true } },
+          },
+        });
+        if (
+          fresh &&
+          fresh.status === "AWAITING_PAYMENT" &&
+          fresh.order?.id === session.order.id &&
+          fresh.order.status === "CREATED" &&
+          fresh.order.razorpayOrderId
+        ) {
+          order = fresh.order;
+          repriceSession = fresh;
+        } else {
+          throw new ConflictError(
+            "Your details changed while the payment was being prepared. Reload the page and try again."
+          );
+        }
+      }
 
       logger.info(
-        { sessionId, orderId: session.order.id, razorpayOrderId: session.order.razorpayOrderId },
+        { sessionId, orderId: order.id, razorpayOrderId: order.razorpayOrderId },
         "Checkout re-initiated, reusing existing CREATED order"
       );
 
@@ -164,8 +196,8 @@ export async function initiateCheckout(
       // (couponCode undefined means: keep the order exactly as it is).
       if (options.couponCode !== undefined) {
         const repriced = await repriceUnpaidOrder({
-          order: session.order,
-          session,
+          order,
+          session: converged ? { ...session, updatedAt: convergedAt } : repriceSession,
           couponCode: options.couponCode,
           callerUserId: options.callerUserId,
           callerIp: options.callerIp,
@@ -178,14 +210,14 @@ export async function initiateCheckout(
       // with the amount the Razorpay order was actually created for and the
       // gateway would reject the payment.
       return {
-        orderId: session.order.id,
-        razorpayOrderId: session.order.razorpayOrderId,
+        orderId: order.id,
+        razorpayOrderId: order.razorpayOrderId,
         razorpayKeyId: config.razorpay.razorpayKeyId,
-        amount: toSmallestUnit(session.order.amount.toNumber(), session.order.currency),
-        currency: session.order.currency,
-        displayAmount: session.order.amount.toString(),
-        notificationEmail: session.order.notificationEmail,
-        ...couponResponseFields(session.order),
+        amount: toSmallestUnit(order.amount.toNumber(), order.currency),
+        currency: order.currency,
+        displayAmount: order.amount.toString(),
+        notificationEmail: order.notificationEmail,
+        ...couponResponseFields(order),
       };
     }
     // Any other status - user has already paid or moved past checkout
@@ -385,11 +417,19 @@ export async function initiateCheckout(
         });
       }
 
-      // Flip session status via updateMany + guard, so a concurrent update can't race us
-      await tx.orderSession.updateMany({
-        where: { id: sessionId, status: "PREVIEW_READY" },
+      // Flip session status via updateMany + guard, so a concurrent update can't race us.
+      // The session must also be unchanged since it was read at the top: the order above
+      // copied the cover type, address and email from that read, so an edit saved in between
+      // would land on the session but not on the order. Matching nothing rolls the order back.
+      const { count: flipped } = await tx.orderSession.updateMany({
+        where: { id: sessionId, status: "PREVIEW_READY", updatedAt: session.updatedAt },
         data: { status: "AWAITING_PAYMENT" },
       });
+      if (flipped !== 1) {
+        throw new ConflictError(
+          "Your details changed while the order was being saved. Reload the page and try again."
+        );
+      }
 
       // Automatic data deletion (feature 6): the deletion claim locks the session row, and this insert holds a key
       // share lock on it, so whichever commits first is seen by the other. Read the marker again after the write:
@@ -429,7 +469,10 @@ export async function initiateCheckout(
   } catch (error: any) {
     // DB write failed after Razorpay order created - orphan on Razorpay side.
     // Razorpay auto-expires unused orders after 15 min. Log so ops can investigate.
-    logger.error(
+    // A conflict (the session was edited meanwhile) is an expected refusal, not a failed save.
+    const logFailure = error instanceof ConflictError ? logger.warn : logger.error;
+    logFailure.call(
+      logger,
       {
         sessionId,
         razorpayOrderId: razorpayOrder.id,
@@ -440,6 +483,7 @@ export async function initiateCheckout(
     // A coupon refusal is for the customer, not a failed save: keep its own message.
     if (error instanceof AppError && error.code.startsWith("COUPON_")) throw error;
     if (error instanceof PreviewDeletedError) throw error;
+    if (error instanceof ConflictError) throw error;
     throw new Error("Failed to save order. Please try again.");
   } finally {
     releaseCouponSlot?.();
