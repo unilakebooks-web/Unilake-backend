@@ -115,6 +115,7 @@ export const MASTER_ROUTES: string[] = [
   "DELETE /blogs/:id",
   "GET /users",
   "PATCH /users/:userId/role",
+  "GET /activity-log",
   "GET /customers",
   "GET /customers/export",
   "GET /site-pages",

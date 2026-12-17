@@ -288,6 +288,7 @@ import {
   updateUserRoleHandler,
 } from "../controllers/user.controller.js";
 import { updateUserRoleSchema } from "../validators/user.schema.js";
+import { listStaffActivityLogHandler } from "../controllers/staffActivityLog.controller.js";
 import {
   exportAdminCustomersHandler,
   listAdminCustomersHandler,
@@ -686,6 +687,9 @@ router.patch(
   validateBody(updateUserRoleSchema),
   updateUserRoleHandler
 );
+
+// STAFF ACTIVITY LOG (Master only: not on the sub-admin list, and the handler checks the role again)
+router.get("/activity-log", listStaffActivityLogHandler);
 
 // CUSTOMERS (accounts with at least one paid order)
 // Read-only. Both paths are literal - no /customers/:id route exists - so
