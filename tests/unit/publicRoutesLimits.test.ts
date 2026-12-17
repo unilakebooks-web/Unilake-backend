@@ -47,3 +47,12 @@ describe("public routes with the address limit", () => {
     expect(names.filter((n) => n.startsWith("limitUsage"))).toEqual([]);
   });
 });
+
+describe("public form routes", () => {
+  it.each([
+    ["post", "/feedbacks", "guardForm(feedbackForm)"],
+    ["post", "/contact-enquiries", "guardForm(contactForm)"],
+  ])("%s %s carries %s", (method, path, expected) => {
+    expect(middlewareNames(method, path)).toContain(expected);
+  });
+});
