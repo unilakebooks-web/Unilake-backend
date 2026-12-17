@@ -20,8 +20,10 @@ vi.mock("../../src/lib/logger.js", () => ({
 }));
 
 import {
+  getObjectInfo,
   headObjectChecked,
   openObjectChecked,
+  readObjectHead,
   r2Client,
   StorageObjectCutError,
   StorageObjectRefusedError,
@@ -196,5 +198,43 @@ describe("openObjectChecked", () => {
       throw missing("InternalError");
     });
     await expect(openObjectChecked("k", OPTIONS)).rejects.toThrow();
+  });
+});
+
+describe("photo check reads", () => {
+  it("pass an abort signal to the storage call", async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    send(async (_command, options) => {
+      signals.push(options?.abortSignal);
+      return {
+        ContentLength: 5,
+        Body: { transformToByteArray: async () => new Uint8Array([1]) },
+      };
+    });
+    await getObjectInfo("private", "k");
+    await readObjectHead("private", "k", 8);
+    expect(signals).toHaveLength(2);
+    for (const signal of signals) expect(signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("stop when the storage call never answers", async () => {
+    vi.useFakeTimers();
+    try {
+      send(
+        (_command, options) =>
+          new Promise((_resolve, reject) => {
+            options?.abortSignal?.addEventListener("abort", () =>
+              reject(new Error("aborted"))
+            );
+          })
+      );
+      const result = expect(getObjectInfo("private", "k")).rejects.toThrow(
+        "aborted"
+      );
+      await vi.advanceTimersByTimeAsync(10_001);
+      await result;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

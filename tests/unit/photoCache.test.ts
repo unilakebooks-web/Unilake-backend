@@ -42,11 +42,45 @@ describe("acquirePhoto size check", () => {
 
   it("downloads an object within the limit", async () => {
     r2Mock.getObjectInfo.mockResolvedValue({ contentLength: 1000 });
-    r2Mock.downloadFileToBuffer.mockResolvedValue(Buffer.from("x"));
+    r2Mock.downloadFileToBuffer.mockResolvedValue(
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16])
+    );
     await expect(
       acquirePhoto("ok", "sessions/ok/photo.jpg")
     ).resolves.toBeDefined();
     releasePhoto("ok");
+  });
+
+  it("refuses downloaded bytes that do not match the key's extension", async () => {
+    r2Mock.getObjectInfo.mockResolvedValue({ contentLength: 1000 });
+    r2Mock.downloadFileToBuffer.mockResolvedValue(
+      Buffer.from("<svg xmlns='x'></svg>")
+    );
+    await expect(
+      acquirePhoto("sig", "sessions/sig/photo.jpg")
+    ).rejects.toThrow("Child photo is not a JPG, PNG or WebP image");
+  });
+
+  it("refuses a PNG stored under a jpg key", async () => {
+    r2Mock.getObjectInfo.mockResolvedValue({ contentLength: 1000 });
+    r2Mock.downloadFileToBuffer.mockResolvedValue(
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    );
+    await expect(
+      acquirePhoto("mix", "sessions/mix/photo.jpg")
+    ).rejects.toThrow("not a JPG, PNG or WebP");
+  });
+
+  it("refuses a buffer larger than allowed even when the size check passed", async () => {
+    r2Mock.getObjectInfo.mockResolvedValue({ contentLength: 1000 });
+    const big = Buffer.alloc(MAX_PHOTO_BYTES + 1);
+    big[0] = 0xff;
+    big[1] = 0xd8;
+    big[2] = 0xff;
+    r2Mock.downloadFileToBuffer.mockResolvedValue(big);
+    await expect(
+      acquirePhoto("swap", "sessions/swap/photo.jpg")
+    ).rejects.toThrow("Child photo is larger than allowed");
   });
 });
 

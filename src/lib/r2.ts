@@ -7,6 +7,7 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { config } from "../config/env.js";
+import { SHARE_FIRST_BYTE_TIMEOUT_MS } from "../config/share.js";
 import { logger } from "./logger.js";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import fs from "fs/promises";
@@ -590,7 +591,8 @@ export const getObjectInfo = async (
 ): Promise<{ contentLength: number } | null> => {
   try {
     const response = await r2Client.send(
-      new HeadObjectCommand({ Bucket: bucketName(bucket), Key: key })
+      new HeadObjectCommand({ Bucket: bucketName(bucket), Key: key }),
+      { abortSignal: AbortSignal.timeout(SHARE_FIRST_BYTE_TIMEOUT_MS) }
     );
     return { contentLength: response.ContentLength ?? 0 };
   } catch (error) {
@@ -610,7 +612,8 @@ export const readObjectHead = async (
       Bucket: bucketName(bucket),
       Key: key,
       Range: `bytes=0-${bytes - 1}`,
-    })
+    }),
+    { abortSignal: AbortSignal.timeout(SHARE_FIRST_BYTE_TIMEOUT_MS) }
   );
   return Buffer.from(await response.Body!.transformToByteArray());
 };

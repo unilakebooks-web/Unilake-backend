@@ -62,7 +62,7 @@ describe("confirmSessionPhoto stored file checks", () => {
   it("refuses when nothing was uploaded and leaves the session unchanged", async () => {
     r2Mock.getObjectInfo.mockResolvedValue(null);
     await expect(confirmSessionPhoto("s1", key)).rejects.toThrow(
-      ValidationError
+      "The photo was not uploaded. Please try again."
     );
     expect(prismaMock.orderSession.update).not.toHaveBeenCalled();
   });
@@ -78,9 +78,11 @@ describe("confirmSessionPhoto stored file checks", () => {
     "refuses size %i and deletes the file",
     async (size) => {
       r2Mock.getObjectInfo.mockResolvedValue({ contentLength: size });
-      await expect(confirmSessionPhoto("s1", key)).rejects.toThrow(
-        ValidationError
-      );
+      const message =
+        size > MAX_PHOTO_BYTES
+          ? "The photo is too large. Please choose a smaller photo."
+          : "The photo could not be read. Please choose another photo.";
+      await expect(confirmSessionPhoto("s1", key)).rejects.toThrow(message);
       expect(r2Mock.deleteFile).toHaveBeenCalledWith("private", key);
       expect(prismaMock.orderSession.update).not.toHaveBeenCalled();
     }
@@ -91,7 +93,7 @@ describe("confirmSessionPhoto stored file checks", () => {
       Buffer.from("<svg xmlns='x'></svg>")
     );
     await expect(confirmSessionPhoto("s1", key)).rejects.toThrow(
-      ValidationError
+      "Please upload a JPG, PNG or WebP photo."
     );
     expect(r2Mock.deleteFile).toHaveBeenCalledWith("private", key);
     expect(prismaMock.orderSession.update).not.toHaveBeenCalled();
@@ -100,7 +102,7 @@ describe("confirmSessionPhoto stored file checks", () => {
   it("refuses when the bytes do not match the extension in the key", async () => {
     r2Mock.readObjectHead.mockResolvedValue(pngHead);
     await expect(confirmSessionPhoto("s1", key)).rejects.toThrow(
-      ValidationError
+      "Please upload a JPG, PNG or WebP photo."
     );
     expect(r2Mock.deleteFile).toHaveBeenCalled();
   });
@@ -128,6 +130,54 @@ describe("confirmSessionPhoto stored file checks", () => {
       "storage unavailable"
     );
     expect(prismaMock.orderSession.update).not.toHaveBeenCalled();
+    expect(r2Mock.deleteFile).not.toHaveBeenCalled();
+  });
+});
+
+describe("confirming the same key again", () => {
+  it("keeps the live photo and returns the session without checking storage", async () => {
+    const confirmed = {
+      id: "s1",
+      status: "PHOTO_UPLOADED",
+      bestPhotoUrl: key,
+      expiresAt: new Date(Date.now() + 3600_000),
+      filesDeletedAt: null,
+      photoDeletedAt: null,
+    };
+    prismaMock.orderSession.findUnique.mockResolvedValue(confirmed);
+    // Even if the stored file now looks bad, the live photo is not deleted here.
+    r2Mock.getObjectInfo.mockResolvedValue({ contentLength: 0 });
+    const result = await confirmSessionPhoto("s1", key);
+    expect(result.session).toBe(confirmed);
+    expect(r2Mock.deleteFile).not.toHaveBeenCalled();
+    expect(r2Mock.getObjectInfo).not.toHaveBeenCalled();
+    expect(prismaMock.orderSession.update).not.toHaveBeenCalled();
+  });
+
+  it("still checks a different key when another photo is already confirmed", async () => {
+    prismaMock.orderSession.findUnique.mockResolvedValue({
+      id: "s1",
+      status: "PHOTO_UPLOADED",
+      bestPhotoUrl: "sessions/s1/photo-0.jpg",
+      expiresAt: new Date(Date.now() + 3600_000),
+      filesDeletedAt: null,
+      photoDeletedAt: null,
+    });
+    await confirmSessionPhoto("s1", key);
+    expect(r2Mock.getObjectInfo).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("key shape", () => {
+  it.each([
+    "sessions/s1/../s2/photo-1.jpg",
+    "sessions/s1//photo-1.jpg",
+    "sessions/s1/a\\b.jpg",
+  ])("refuses %s before touching storage", async (bad) => {
+    await expect(confirmSessionPhoto("s1", bad)).rejects.toThrow(
+      "The provided key is not valid."
+    );
+    expect(r2Mock.getObjectInfo).not.toHaveBeenCalled();
     expect(r2Mock.deleteFile).not.toHaveBeenCalled();
   });
 });

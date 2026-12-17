@@ -727,6 +727,20 @@ export async function confirmSessionPhoto(sessionId: string, key: string) {
     );
   }
 
+  // Keys are literal in storage, so these never name a different object today; refuse them anyway
+  // before any storage call.
+  if (key.includes("..") || key.includes("//") || key.includes("\\")) {
+    throw new ValidationError("The provided key is not valid.");
+  }
+
+  // Confirming the key that is already confirmed again (a double click, a retry after a slow
+  // answer) must not run the checks below: a refusal there deletes the object, and that object is
+  // the live photo. If the stored file was replaced by a bad one after the first confirm, the
+  // generation worker checks the type and size again before it uses the photo.
+  if (session.bestPhotoUrl === key) {
+    return { session };
+  }
+
   // R2 cannot limit an upload's size or type when the browser sends it, so the stored
   // file is checked here. A refused file is deleted so it does not sit in storage.
   const refusePhoto = async (message: string): Promise<never> => {
