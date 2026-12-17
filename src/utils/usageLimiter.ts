@@ -20,7 +20,8 @@ import { notifyPreviewCapAlert } from "../services/notification.service.js";
  * customer, the same trade-off as the coupon attempt limiter.
  */
 
-const PLAIN_SUBJECT = /^[A-Za-z0-9:.-]{1,64}$/;
+// The slash is allowed for the "/64" that ends an IPv6 network key.
+const PLAIN_SUBJECT = /^[A-Za-z0-9:./-]{1,64}$/;
 
 export type HitResult = { allowed: boolean; retryAfterSeconds: number };
 

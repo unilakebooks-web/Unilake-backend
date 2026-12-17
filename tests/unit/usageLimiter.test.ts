@@ -112,7 +112,7 @@ describe("hitLimit", () => {
   });
 
   it("creates no key for a subject that is not plain", async () => {
-    for (const subject of ["a b", "x/../y", "é", "", "a".repeat(65)]) {
+    for (const subject of ["a b", "x;y", "é", "", "a".repeat(65)]) {
       expect((await hitLimit("t", subject, 1, 60)).allowed).toBe(true);
       expect((await hitLimit("t", subject, 1, 60)).allowed).toBe(true);
     }
@@ -120,6 +120,13 @@ describe("hitLimit", () => {
     expect(logger.debug).toHaveBeenCalled();
     expect((await hitLimit("t", "a".repeat(64), 1, 60)).allowed).toBe(true);
     expect(redis.store.size).toBe(1);
+  });
+
+  it("limits an IPv6 network key, which ends in /64", async () => {
+    const subject = normaliseAddress("2401:4900:1c5a:3b2::7")!;
+    expect((await hitLimit("t", subject, 2, 60)).allowed).toBe(true);
+    expect((await hitLimit("t", subject, 2, 60)).allowed).toBe(true);
+    expect((await hitLimit("t", subject, 2, 60)).allowed).toBe(false);
   });
 
   it("allows the request when Redis does not answer in time", async () => {

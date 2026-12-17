@@ -59,8 +59,8 @@ router.post('/sessions/:sessionId/photo/upload-url', limitUsage("uploadUrl"), va
 router.post( '/sessions/:sessionId/photo/confirm', validateBody(photoConfirmSchema), confirmSessionPhotoHandler );// This will save the finalized photo sent by the frotend
 router.post("/sessions/:sessionId/generate", limitUsage("generate"), generateSessionHandler);// This will generate the session 
 router.patch("/sessions/:sessionId/attach-user", requireLoggedIn, attachUserHandler);// Attach logged-in user to anonymous session
-// With the address limit on, this also counts regenerating the pages of a paid book.
-router.post("/sessions/:sessionId/pages/:pageNumber/regenerate", limitUsage("regenerate"), regeneratePageHandler);// This endpoint will let the user generate a single photo
+// No per-address limit here: pages of a paid book are regenerated through this route too, and a free page is already bound by the daily cap and the variant limit.
+router.post("/sessions/:sessionId/pages/:pageNumber/regenerate", regeneratePageHandler);// This endpoint will let the user generate a single photo
 router.post("/sessions/:sessionId/checkout", initiateCheckoutHandler); // creates Razorpay order + Order row
 router.post("/sessions/:sessionId/confirm-payment", confirmPaymentHandler); // asks Razorpay whether the payment was received, marks the order paid
 router.post("/sessions/:sessionId/coupon-preview", requireLoggedIn, previewCouponHandler); // read-only: what would this coupon code take off

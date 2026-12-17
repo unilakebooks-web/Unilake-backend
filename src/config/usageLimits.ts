@@ -18,7 +18,6 @@ export const USAGE_LIMITS = {
   createSession: { max: 20, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
   uploadUrl: { max: 30, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
   generate: { max: 10, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
-  regenerate: { max: 40, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
 } as const;
 
 export type UsageLimitName = keyof typeof USAGE_LIMITS;
