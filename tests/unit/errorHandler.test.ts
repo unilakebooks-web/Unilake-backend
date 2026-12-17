@@ -1,6 +1,16 @@
-import { describe, it, expect, vi } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import { errorHandler } from "../../src/middlewares/errorHandler.js";
+import { logger } from "../../src/lib/logger.js";
 import { NotFoundError } from "../../src/utils/errors.js";
+
+vi.mock("../../src/lib/logger.js", () => ({
+  logger: { warn: vi.fn(), error: vi.fn() },
+}));
+const loggerMock = logger as unknown as { warn: ReturnType<typeof vi.fn>; error: ReturnType<typeof vi.fn> };
+beforeEach(() => {
+  loggerMock.warn.mockClear();
+  loggerMock.error.mockClear();
+});
 
 function run(err: Error & { type?: string }) {
   const json = vi.fn();
@@ -81,6 +91,21 @@ describe("errorHandler for other caller mistakes", () => {
     const { status, json } = run(Object.assign(new Error("db down"), { status: 503 }));
     expect(status).toHaveBeenCalledWith(500);
     expect(json.mock.calls[0]![0].error.message).toBe("An unexpected error occurred on the server.");
+  });
+
+  it("does not treat a plain object with a status as a caller mistake", () => {
+    const { status, json } = run({ statusCode: 401, error: { description: "bad key" } } as never);
+    expect(status).toHaveBeenCalledWith(500);
+    expect(json.mock.calls[0]![0].error.code).toBe("INTERNAL_SERVER_ERROR");
+    expect(loggerMock.error).toHaveBeenCalledTimes(1);
+    expect(loggerMock.warn).not.toHaveBeenCalled();
+  });
+
+  it("treats a real Error with a 4xx status as a caller mistake and logs a warning", () => {
+    const { status } = run(Object.assign(new Error("bad"), { status: 400 }));
+    expect(status).toHaveBeenCalledWith(400);
+    expect(loggerMock.warn).toHaveBeenCalledTimes(1);
+    expect(loggerMock.error).not.toHaveBeenCalled();
   });
 
   it("keeps the status and code of an application error", () => {

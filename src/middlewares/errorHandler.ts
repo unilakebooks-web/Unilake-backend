@@ -12,9 +12,11 @@ export const errorHandler = (
 ) => {
    // A mistake by the caller (bad address encoding, unsupported charset or encoding, aborted upload) carries its own
    // 4xx status from the library that found it. Our own errors are handled below and keep their status.
+   // Only real Error objects count: a payment provider's SDK throws plain objects with a status, and an upstream
+   // refusal there is our fault, not the caller's.
    const carriedStatus = (err as { status?: unknown }).status ?? (err as { statusCode?: unknown }).statusCode;
    const clientStatus =
-       !(err instanceof AppError) && typeof carriedStatus === "number" && carriedStatus >= 400 && carriedStatus <= 499
+       err instanceof Error && !(err instanceof AppError) && typeof carriedStatus === "number" && carriedStatus >= 400 && carriedStatus <= 499
            ? carriedStatus
            : undefined;
 
