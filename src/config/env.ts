@@ -105,6 +105,10 @@ export const config = {
   // Leave it off until the address the server reads from the proxy has been checked to be the visitor's own; otherwise every
   // visitor would share one counter. Anything else means off.
   usageLimitIpEnabled: process.env.USAGE_LIMIT_IP === "on",
+  // Optional. "on" limits how often one visitor address can open the live progress connection (websocket/wsServer.ts).
+  // Leave it off until the address the server reads from the proxy has been checked to be the visitor's own; otherwise every
+  // visitor would share one counter. Anything else means off.
+  wsLimitIpEnabled: process.env.WS_LIMIT_IP === "on",
   // Optional. The most free preview page jobs accepted per UTC day over all visitors. A missing, zero or invalid value means the default.
   dailyPreviewJobCap: positiveIntegerOr(process.env.DAILY_PREVIEW_JOB_CAP, DEFAULT_DAILY_PREVIEW_JOB_CAP),
   // Development only (optional, comma separated): the only addresses that may receive mail when NODE_ENV is not "production".
