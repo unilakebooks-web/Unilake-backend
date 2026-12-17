@@ -1005,6 +1005,16 @@ export async function repriceUnpaidOrder(args: {
       }
       await assertSessionFilesKept(tx, session.id);
 
+      // The new amount was priced from the session read at the start. Lock the session row and
+      // refuse if it was edited since, so the order is never re-priced for details it no longer has.
+      const [lockedSession] = await tx.$queryRaw<{ updatedAt: Date }[]>`
+        SELECT "updatedAt" FROM order_sessions WHERE id = ${session.id} FOR UPDATE`;
+      if (lockedSession?.updatedAt.getTime() !== session.updatedAt.getTime()) {
+        throw new ConflictError(
+          "Your details changed while the code was being applied. Reload the page and try again."
+        );
+      }
+
       if (priced) {
         await reserveCouponInTx(tx, {
           priced,

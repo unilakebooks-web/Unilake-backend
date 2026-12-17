@@ -150,9 +150,12 @@ export async function initiateCheckout(
       // Converge the session if it ever drifted back to PREVIEW_READY while an
       // order existed. A no-op in the normal case (already AWAITING_PAYMENT),
       // and the status guard means it can never stomp a paid session.
-      await prisma.orderSession.updateMany({
+      // The write stamps updatedAt itself, so the repricing below can still tell that nobody
+      // else changed the session after this point.
+      const convergedAt = new Date();
+      const { count: converged } = await prisma.orderSession.updateMany({
         where: { id: sessionId, status: "PREVIEW_READY" },
-        data: { status: "AWAITING_PAYMENT" },
+        data: { status: "AWAITING_PAYMENT", updatedAt: convergedAt },
       });
 
       logger.info(
@@ -165,7 +168,7 @@ export async function initiateCheckout(
       if (options.couponCode !== undefined) {
         const repriced = await repriceUnpaidOrder({
           order: session.order,
-          session,
+          session: converged ? { ...session, updatedAt: convergedAt } : session,
           couponCode: options.couponCode,
           callerUserId: options.callerUserId,
           callerIp: options.callerIp,
@@ -385,11 +388,19 @@ export async function initiateCheckout(
         });
       }
 
-      // Flip session status via updateMany + guard, so a concurrent update can't race us
-      await tx.orderSession.updateMany({
-        where: { id: sessionId, status: "PREVIEW_READY" },
+      // Flip session status via updateMany + guard, so a concurrent update can't race us.
+      // The session must also be unchanged since it was read at the top: the order above
+      // copied the cover type, address and email from that read, so an edit saved in between
+      // would land on the session but not on the order. Matching nothing rolls the order back.
+      const { count: flipped } = await tx.orderSession.updateMany({
+        where: { id: sessionId, status: "PREVIEW_READY", updatedAt: session.updatedAt },
         data: { status: "AWAITING_PAYMENT" },
       });
+      if (flipped !== 1) {
+        throw new ConflictError(
+          "Your details changed while the order was being saved. Reload the page and try again."
+        );
+      }
 
       // Automatic data deletion (feature 6): the deletion claim locks the session row, and this insert holds a key
       // share lock on it, so whichever commits first is seen by the other. Read the marker again after the write:
@@ -440,6 +451,7 @@ export async function initiateCheckout(
     // A coupon refusal is for the customer, not a failed save: keep its own message.
     if (error instanceof AppError && error.code.startsWith("COUPON_")) throw error;
     if (error instanceof PreviewDeletedError) throw error;
+    if (error instanceof ConflictError) throw error;
     throw new Error("Failed to save order. Please try again.");
   } finally {
     releaseCouponSlot?.();
