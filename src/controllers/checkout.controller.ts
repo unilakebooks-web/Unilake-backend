@@ -6,6 +6,7 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 import { ValidationError } from "../utils/errors.js";
 import { sendSuccess } from "../utils/response.js";
 import { initiateCheckout } from "../services/checkout.service.js";
+import { readViewer, viewerCanSeeSession } from "../utils/sessionViewer.js";
 import {
   checkoutBodySchema,
   checkoutParamsSchema,
@@ -48,6 +49,16 @@ export const initiateCheckoutHandler = asyncHandler(
       callerIp: req.ip,
     });
 
-    sendSuccess(res, 200, result, "Checkout initiated");
+    // The payment window prefills the email, so only the owner gets it back.
+    const viewer = await readViewer(req);
+    const maySee = await viewerCanSeeSession(parsed.data.sessionId, viewer);
+
+    res.set("Cache-Control", "no-store");
+    sendSuccess(
+      res,
+      200,
+      maySee ? result : { ...result, notificationEmail: null },
+      "Checkout initiated"
+    );
   }
 );

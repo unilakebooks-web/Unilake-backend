@@ -21,6 +21,11 @@ import {
   sendToPrintParamsSchema,
   sendToPrintBodySchema,
 } from "../validators/sendToPrint.schema.js";
+import {
+  readViewer,
+  redactSessionDetails,
+  assertMayWriteDetails,
+} from "../utils/sessionViewer.js";
 
 export const createSessionHandler = asyncHandler(
   async (req: Request, res: Response) => {
@@ -47,9 +52,13 @@ export const updateSessionHandler = asyncHandler(async (req, res) => {
     throw new ValidationError("sessionId param is required");
   }
 
+  const viewer = await readViewer(req);
+  await assertMayWriteDetails(sessionId, req.body, viewer);
+
   const session = await updateOrderSession(sessionId, req.body);
 
-  sendSuccess(res, 200, session);
+  res.set("Cache-Control", "no-store");
+  sendSuccess(res, 200, redactSessionDetails(session, viewer));
 });
 
 export const getSessionHandler = asyncHandler(
@@ -61,8 +70,10 @@ export const getSessionHandler = asyncHandler(
     }
 
     const session = await getOrderSessionId(sessionId);
+    const viewer = await readViewer(req);
 
-    sendSuccess(res, 200, session);
+    res.set("Cache-Control", "no-store");
+    sendSuccess(res, 200, redactSessionDetails(session, viewer));
   }
 );
 
@@ -86,8 +97,10 @@ export const confirmSessionPhotoHandler = asyncHandler(async (req, res) => {
 
   const { key } = req.body;
   const result = await confirmSessionPhoto(sessionId, key);
+  const viewer = await readViewer(req);
 
-  sendSuccess(res, 200, result);
+  res.set("Cache-Control", "no-store");
+  sendSuccess(res, 200, { ...result, session: redactSessionDetails(result.session, viewer) });
 });
 
 export const generateSessionHandler = asyncHandler(async (req, res) => {

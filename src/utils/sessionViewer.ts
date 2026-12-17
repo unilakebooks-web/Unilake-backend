@@ -1,0 +1,119 @@
+import type { Request } from "express";
+import { fromNodeHeaders } from "better-auth/node";
+import { auth } from "../lib/auth.js";
+import { prisma } from "../lib/prisma.js";
+import { ForbiddenError } from "./errors.js";
+
+/**
+ * Who is looking at a book link. The link itself is a shared secret that can leak
+ * (browser history, a forwarded message, a screenshot), so the personal details
+ * stored on the session are shown only to the signed-in owner, or to staff.
+ * The child's name, age and pictures are not hidden: the preview and the share
+ * card already show them to anyone with the link.
+ */
+export interface SessionViewer {
+  userId: string | null;
+  isStaff: boolean;
+}
+
+/** The delivery address, phone and notification email: the details that are not part of the book. */
+export const HIDDEN_SESSION_FIELDS = [
+  "notificationEmail",
+  "shippingName",
+  "shippingLine1",
+  "shippingLine2",
+  "shippingCity",
+  "shippingState",
+  "shippingZip",
+  "shippingPhone",
+] as const;
+
+/**
+ * The same fields a visitor may only write on a session that has an owner. The delivery
+ * country is left out on purpose: it is not personal, and the price page shows it.
+ */
+export const OWNER_ONLY_WRITE_FIELDS = HIDDEN_SESSION_FIELDS;
+
+/** Reads the signed-in caller, if any. Never throws: no valid login means an anonymous viewer. */
+export async function readViewer(req: Request): Promise<SessionViewer> {
+  try {
+    const sessionData = await auth.api.getSession({
+      headers: fromNodeHeaders(req.headers),
+    });
+    const user = sessionData?.user;
+    if (!user) return { userId: null, isStaff: false };
+    const role = (user as { role?: string }).role;
+    return {
+      userId: user.id,
+      isStaff: role === "ADMIN" || role === "SUB_ADMIN",
+    };
+  } catch {
+    return { userId: null, isStaff: false };
+  }
+}
+
+/** Staff, or the signed-in account the session belongs to. A session with no owner has no owner view. */
+export function canSeeDetails(
+  sessionUserId: string | null | undefined,
+  viewer: SessionViewer
+): boolean {
+  if (viewer.isStaff) return true;
+  return !!sessionUserId && viewer.userId === sessionUserId;
+}
+
+/**
+ * Returns the session with the personal fields set to null and `detailsHidden: true`
+ * unless the viewer may see them. Everything else is passed through unchanged.
+ */
+export function redactSessionDetails<T extends { userId?: string | null }>(
+  session: T,
+  viewer: SessionViewer
+): T & { detailsHidden?: true } {
+  if (canSeeDetails(session.userId, viewer)) return session;
+  const copy: Record<string, unknown> = { ...session };
+  for (const field of HIDDEN_SESSION_FIELDS) {
+    if (field in copy) copy[field] = null;
+  }
+  copy.detailsHidden = true;
+  return copy as T & { detailsHidden?: true };
+}
+
+/** Looks up the owner, for responses that do not carry it (the checkout answer). */
+export async function viewerCanSeeSession(
+  sessionId: string,
+  viewer: SessionViewer
+): Promise<boolean> {
+  if (viewer.isStaff) return true;
+  if (!viewer.userId) return false;
+  const row = await prisma.orderSession.findUnique({
+    where: { id: sessionId },
+    select: { userId: true },
+  });
+  return canSeeDetails(row?.userId, viewer);
+}
+
+/**
+ * A session that has an owner takes new personal details only from that owner. A session
+ * with no owner yet keeps working as before (the form is filled in before sign-in).
+ * The child's name, age, pronoun and cover are not personal details and stay open.
+ */
+export async function assertMayWriteDetails(
+  sessionId: string,
+  body: Record<string, unknown> | undefined,
+  viewer: SessionViewer
+): Promise<void> {
+  if (
+    !body ||
+    !OWNER_ONLY_WRITE_FIELDS.some((field) => body[field] !== undefined)
+  )
+    return;
+  const row = await prisma.orderSession.findUnique({
+    where: { id: sessionId },
+    select: { userId: true },
+  });
+  if (!row || !row.userId) return;
+  if (viewer.userId === row.userId) return;
+  throw new ForbiddenError(
+    "Please sign in to the account this order belongs to to change these details."
+  );
+}
