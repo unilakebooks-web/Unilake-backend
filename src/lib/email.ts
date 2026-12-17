@@ -48,7 +48,7 @@ logger.info(
 );
 
 /** The part after the @, so a log line shows which mail provider was used without naming the person. */
-function emailDomain(to: string): string {
+export function emailDomain(to: string): string {
   const at = to.lastIndexOf("@");
   return at === -1 ? "unknown" : to.slice(at + 1);
 }

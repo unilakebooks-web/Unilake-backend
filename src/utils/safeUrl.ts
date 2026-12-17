@@ -3,7 +3,7 @@
 // Share links and unsubscribe links carry their only credential in the path,
 // session ids are UUIDs, and query values can hold tokens, so all of these
 // are replaced and only the shape of the address is kept.
-const CENSOR = "[Redacted]";
+import { LOG_CENSOR as CENSOR } from "../lib/logCensor.js";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const TOKEN_PATH = /\/(shares|unsubscribe)\/[^/?#]+/gi;
 

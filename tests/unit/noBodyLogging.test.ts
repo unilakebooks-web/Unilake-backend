@@ -17,7 +17,7 @@ describe("request bodies are never logged", () => {
     const bad = files(join(__dirname, "../../src")).filter((f) =>
       readFileSync(f, "utf8")
         .split("\n")
-        .some((l) => /body:\s*req\.body/.test(l) && !l.trim().startsWith("//"))
+        .some((l) => /(body:\s*|\.\.\.)req\.body/.test(l) && !l.trim().startsWith("//"))
     );
     expect(bad).toEqual([]);
   });

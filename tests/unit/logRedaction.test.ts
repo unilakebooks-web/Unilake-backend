@@ -4,7 +4,19 @@ import pino from "pino";
 
 vi.mock("../../src/config/env.js", () => ({ config: { nodeEnv: "test" } }));
 
-import { logRedaction } from "../../src/lib/logger.js";
+// Records the options the real logger hands to pino, so a test can prove the
+// shared redaction settings are what the logger actually uses.
+const pinoOptions = vi.hoisted(() => ({ seen: undefined as any }));
+vi.mock("pino", async (importOriginal) => {
+  const real = (await importOriginal()) as { default: any };
+  const wrapped = ((opts: object, ...rest: unknown[]) => {
+    pinoOptions.seen = opts;
+    return real.default(opts, ...rest);
+  }) as any;
+  return { default: wrapped };
+});
+
+import { logRedaction, logger } from "../../src/lib/logger.js";
 
 function logOnce(record: object, message = "test line"): string {
   let out = "";
@@ -19,6 +31,16 @@ function logOnce(record: object, message = "test line"): string {
 }
 
 describe("log redaction", () => {
+  it("is the setting the real logger is created with", () => {
+    expect(logger).toBeDefined();
+    expect(pinoOptions.seen.redact).toBe(logRedaction);
+  });
+
+  it("keeps a plain body field readable, as in a RunPod error", () => {
+    const out = logOnce({ status: 500, body: "worker out of memory" });
+    expect(out).toContain("worker out of memory");
+  });
+
   it("hides an email, a phone and a cookie", () => {
     const out = logOnce({
       email: "parent@example.com",

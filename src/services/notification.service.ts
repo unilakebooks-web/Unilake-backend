@@ -1,6 +1,6 @@
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
-import { sendEmail } from "../lib/email.js";
+import { sendEmail, emailDomain } from "../lib/email.js";
 import { config } from "../config/env.js";
 
 // ============================================================
@@ -213,7 +213,7 @@ async function safeSend(
     return { sent: true, messageId: result.messageId };
   } catch (err) {
     logger.error(
-      { to, subject, err },
+      { toDomain: emailDomain(to), subject, err },
       "[Notification] Email send failed, swallowing to protect caller"
     );
     return {
