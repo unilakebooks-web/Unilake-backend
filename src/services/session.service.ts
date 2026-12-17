@@ -1271,10 +1271,37 @@ export async function attachUserToSession(sessionId: string, userId: string) {
     throw new ConflictError("Session already belongs to another user");
   }
 
-  return prisma.orderSession.update({
-    where: { id: sessionId },
+  // A delivery address is only entered after sign-in, so an ownerless session
+  // that already holds one lost its owner (the account was deleted). Do not
+  // hand that address to whoever attaches next.
+  if (
+    session.shippingName ||
+    session.shippingLine1 ||
+    session.shippingLine2 ||
+    session.shippingCity ||
+    session.shippingState ||
+    session.shippingZip ||
+    session.shippingPhone
+  ) {
+    throw new ConflictError("Session already belongs to another user");
+  }
+
+  // Only claim the session while it still has no owner: two callers can both
+  // have read it as ownerless, and the second write must not take it over.
+  const { count } = await prisma.orderSession.updateMany({
+    where: { id: sessionId, userId: null },
     data: { userId },
   });
+
+  const current = await prisma.orderSession.findUnique({
+    where: { id: sessionId },
+  });
+
+  if (count === 0 && current?.userId !== userId) {
+    throw new ConflictError("Session already belongs to another user");
+  }
+
+  return current as NonNullable<typeof current>;
 }
 
 async function enqueuePaidGenerationJobs(
