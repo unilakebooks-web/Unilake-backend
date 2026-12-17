@@ -57,7 +57,7 @@ export const updateSessionHandler = asyncHandler(async (req, res) => {
 
   const session = await updateOrderSession(sessionId, req.body);
 
-  res.set("Cache-Control", "no-store");
+  res.setHeader("Cache-Control", "no-store");
   sendSuccess(res, 200, redactSessionDetails(session, viewer));
 });
 
@@ -72,7 +72,7 @@ export const getSessionHandler = asyncHandler(
     const session = await getOrderSessionId(sessionId);
     const viewer = await readViewer(req);
 
-    res.set("Cache-Control", "no-store");
+    res.setHeader("Cache-Control", "no-store");
     sendSuccess(res, 200, redactSessionDetails(session, viewer));
   }
 );
@@ -99,7 +99,7 @@ export const confirmSessionPhotoHandler = asyncHandler(async (req, res) => {
   const result = await confirmSessionPhoto(sessionId, key);
   const viewer = await readViewer(req);
 
-  res.set("Cache-Control", "no-store");
+  res.setHeader("Cache-Control", "no-store");
   sendSuccess(res, 200, { ...result, session: redactSessionDetails(result.session, viewer) });
 });
 

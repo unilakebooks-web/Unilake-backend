@@ -95,7 +95,7 @@ async function run(handler: any, req: any) {
   }>((resolve) => {
     const headers: Record<string, string> = {};
     const res: any = {
-      set: (k: string, v: string) => {
+      setHeader: (k: string, v: string) => {
         headers[k] = v;
         return res;
       },

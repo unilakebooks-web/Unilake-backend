@@ -50,10 +50,12 @@ export const initiateCheckoutHandler = asyncHandler(
     });
 
     // The payment window prefills the email, so only the owner gets it back.
+    // The caller is read again here (not reused from the coupon branch above) so that
+    // the lines above stay untouched.
     const viewer = await readViewer(req);
     const maySee = await viewerCanSeeSession(parsed.data.sessionId, viewer);
 
-    res.set("Cache-Control", "no-store");
+    res.setHeader("Cache-Control", "no-store");
     sendSuccess(
       res,
       200,

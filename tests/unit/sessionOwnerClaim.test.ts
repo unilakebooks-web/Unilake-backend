@@ -1,0 +1,54 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+// Known and accepted: a session with no owner is claimed by the first signed-in
+// account that attaches to it, and that account then sees the personal details.
+// The link itself is the secret, and the person who created the session attaches
+// in the same visit. This test documents the behaviour so a change is noticed.
+
+const mocks = vi.hoisted(() => ({
+  findUnique: vi.fn(),
+  update: vi.fn(),
+}));
+
+vi.mock("../../src/lib/prisma.js", () => ({
+  prisma: {
+    orderSession: { findUnique: mocks.findUnique, update: mocks.update },
+  },
+}));
+vi.mock("../../src/lib/auth.js", () => ({
+  auth: { api: { getSession: vi.fn() } },
+}));
+vi.mock("../../src/lib/logger.js", () => ({
+  logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
+}));
+
+import { attachUserToSession } from "../../src/services/session.service.js";
+import { redactSessionDetails } from "../../src/utils/sessionViewer.js";
+
+describe("claiming a session with no owner", () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it("makes the signed-in caller the owner, who then sees the email", async () => {
+    const ownerless = {
+      id: "s1",
+      userId: null,
+      isSample: false,
+      expiresAt: new Date(Date.now() + 3600_000),
+      notificationEmail: "parent@example.com",
+    };
+    mocks.findUnique.mockResolvedValue(ownerless);
+    mocks.update.mockImplementation(async ({ data }) => ({
+      ...ownerless,
+      ...data,
+    }));
+
+    const claimed = await attachUserToSession("s1", "stranger-1");
+    expect(claimed.userId).toBe("stranger-1");
+
+    const seen = redactSessionDetails(claimed, {
+      userId: "stranger-1",
+      isStaff: false,
+    });
+    expect(seen.notificationEmail).toBe("parent@example.com");
+  });
+});

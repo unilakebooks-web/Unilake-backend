@@ -2,6 +2,7 @@ import type { Request } from "express";
 import { fromNodeHeaders } from "better-auth/node";
 import { auth } from "../lib/auth.js";
 import { prisma } from "../lib/prisma.js";
+import { logger } from "../lib/logger.js";
 import { ForbiddenError } from "./errors.js";
 
 /**
@@ -16,8 +17,12 @@ export interface SessionViewer {
   isStaff: boolean;
 }
 
-/** The delivery address, phone and notification email: the details that are not part of the book. */
-export const HIDDEN_SESSION_FIELDS = [
+/**
+ * The delivery address, phone and notification email: the details that are not part of the book.
+ * The same fields are hidden from readers and, on a session that has an owner, closed to
+ * other writers. If the two sets ever need to differ, split this into two constants.
+ */
+const HIDDEN_SESSION_FIELDS = [
   "notificationEmail",
   "shippingName",
   "shippingLine1",
@@ -28,12 +33,6 @@ export const HIDDEN_SESSION_FIELDS = [
   "shippingPhone",
 ] as const;
 
-/**
- * The same fields a visitor may only write on a session that has an owner. The delivery
- * country is left out on purpose: it is not personal, and the price page shows it.
- */
-export const OWNER_ONLY_WRITE_FIELDS = HIDDEN_SESSION_FIELDS;
-
 /** Reads the signed-in caller, if any. Never throws: no valid login means an anonymous viewer. */
 export async function readViewer(req: Request): Promise<SessionViewer> {
   try {
@@ -42,12 +41,14 @@ export async function readViewer(req: Request): Promise<SessionViewer> {
     });
     const user = sessionData?.user;
     if (!user) return { userId: null, isStaff: false };
-    const role = (user as { role?: string }).role;
+    const role = user.role;
     return {
       userId: user.id,
       isStaff: role === "ADMIN" || role === "SUB_ADMIN",
     };
-  } catch {
+  } catch (err) {
+    // No valid login: the viewer stays anonymous.
+    logger.warn({ err }, "Could not read the viewer of a session");
     return { userId: null, isStaff: false };
   }
 }
@@ -104,7 +105,7 @@ export async function assertMayWriteDetails(
 ): Promise<void> {
   if (
     !body ||
-    !OWNER_ONLY_WRITE_FIELDS.some((field) => body[field] !== undefined)
+    !HIDDEN_SESSION_FIELDS.some((field) => body[field] !== undefined)
   )
     return;
   const row = await prisma.orderSession.findUnique({
