@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAllowedOrigin } from "../../src/utils/corsOrigin.js";
+import { isAllowedOrigin, isForeignWrite } from "../../src/utils/corsOrigin.js";
 
 describe("allowed website origins", () => {
   it("allows the production website addresses", () => {
@@ -48,5 +48,62 @@ describe("allowed website origins", () => {
   it("refuses an empty or unknown value", () => {
     expect(isAllowedOrigin("", "production")).toBe(false);
     expect(isAllowedOrigin("null", "production")).toBe(false);
+  });
+
+  it("refuses the local address for any environment name it does not know", () => {
+    expect(isAllowedOrigin("http://localhost:3000", "Production")).toBe(false);
+    expect(isAllowedOrigin("http://localhost:3000", "prod")).toBe(false);
+    expect(isAllowedOrigin("http://localhost:3000", "staging")).toBe(false);
+    expect(isAllowedOrigin("http://localhost:3000", "")).toBe(false);
+  });
+
+  it("refuses spelling variants of the real addresses", () => {
+    expect(isAllowedOrigin("https://WWW.unilakekids.com", "production")).toBe(
+      false
+    );
+    expect(isAllowedOrigin("https://www.unilakekids.com/", "production")).toBe(
+      false
+    );
+    expect(
+      isAllowedOrigin("https://user@www.unilakekids.com", "production")
+    ).toBe(false);
+  });
+});
+
+describe("writes from a page on another address", () => {
+  const evil = "https://evil.example";
+  it("refuses a change sent from an address that is not ours", () => {
+    for (const method of ["POST", "PUT", "PATCH", "DELETE", "post"]) {
+      expect(isForeignWrite(evil, method, "production")).toBe(true);
+    }
+  });
+
+  it("lets a read from any address through to the normal cross-site rules", () => {
+    for (const method of ["GET", "HEAD", "OPTIONS"]) {
+      expect(isForeignWrite(evil, method, "production")).toBe(false);
+    }
+  });
+
+  it("lets our own addresses change data", () => {
+    expect(
+      isForeignWrite("https://www.unilakekids.com", "POST", "production")
+    ).toBe(false);
+    expect(
+      isForeignWrite("https://unilakekids.com", "DELETE", "production")
+    ).toBe(false);
+  });
+
+  it("never refuses a request that has no Origin header", () => {
+    expect(isForeignWrite(undefined, "POST", "production")).toBe(false);
+    expect(isForeignWrite("", "POST", "production")).toBe(false);
+  });
+
+  it("refuses a change from the local address in production only", () => {
+    expect(isForeignWrite("http://localhost:3000", "POST", "production")).toBe(
+      true
+    );
+    expect(isForeignWrite("http://localhost:3000", "POST", "development")).toBe(
+      false
+    );
   });
 });

@@ -13,7 +13,7 @@ import userRouter from "./routes/user.js";
 import { requireLoggedIn } from "./middlewares/requireLoggedIn.js";
 import webhookRouter from "./routes/webhooks.js";
 import internalRouter from "./routes/internal.js";
-import { isAllowedOrigin } from "./utils/corsOrigin.js";
+import { isAllowedOrigin, isForeignWrite } from "./utils/corsOrigin.js";
 import { config } from "./config/env.js";
 
 (BigInt.prototype as any).toJSON = function () {
@@ -28,6 +28,16 @@ app.set("trust proxy", 1);
 //     logger: logger,
 //   })
 // );
+app.use((req, res, next) => {
+  if (isForeignWrite(req.headers.origin, req.method, config.nodeEnv)) {
+    res.status(403).json({
+      success: false,
+      error: { code: "ORIGIN_NOT_ALLOWED", message: "This website address is not allowed." },
+    });
+    return;
+  }
+  next();
+});
 app.use(
   cors({
     origin(origin, callback) {
