@@ -273,3 +273,102 @@ describe("updateOrderSession lock", () => {
     });
   });
 });
+
+describe("updateOrderSession extra lock cases", () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  const CHANGED = /changed while the details were being saved/;
+
+  it.each([
+    ["AWAITING_PAYMENT", null],
+    ["FAILED", null],
+  ])(
+    "refuses when the guarded write matches no row at %s",
+    async (status, orderStatus) => {
+      arrange(status, orderStatus);
+      prismaMock.orderSession.updateMany.mockResolvedValue({ count: 0 });
+      const input =
+        status === "AWAITING_PAYMENT"
+          ? { notificationEmail: "a@b.co" }
+          : { childName: "Mia" };
+      await expect(updateOrderSession("s1", input)).rejects.toThrow(CHANGED);
+      expect(prismaMock.orderSession.updateMany).toHaveBeenCalledTimes(1);
+      expect(prismaMock.orderSession.findUniqueOrThrow).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(["PAID", "CONFIRMED"])(
+    "at %s a mix of notificationEmail and a locked field is refused and names no field",
+    async (status) => {
+      arrange(status);
+      await expect(
+        updateOrderSession("s1", {
+          notificationEmail: "a@b.co",
+          childName: "Mia",
+        })
+      ).rejects.toThrow(new ConflictError(PAID_MESSAGE));
+      expect(prismaMock.orderSession.updateMany).not.toHaveBeenCalled();
+    }
+  );
+
+  it("at a status that is locked but not paid, the message names only the fields the request tried to change", async () => {
+    arrange("AWAITING_PAYMENT");
+    await expect(
+      updateOrderSession("s1", {
+        notificationEmail: "a@b.co",
+        childName: "Mia",
+        age: 7,
+      })
+    ).rejects.toThrow(
+      "Cannot edit childName, age: session is at status AWAITING_PAYMENT and these fields are locked at checkout. Only notificationEmail can be updated."
+    );
+    expect(prismaMock.orderSession.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("passes exactly the changed fields to the write for one unpaid edit", async () => {
+    arrange("PREVIEW_READY");
+    await updateOrderSession("s1", {
+      childName: "Mia",
+      age: 6,
+      notificationEmail: "a@b.co",
+    });
+    expect(prismaMock.orderSession.updateMany).toHaveBeenCalledTimes(1);
+    expect(prismaMock.orderSession.updateMany).toHaveBeenCalledWith({
+      where: { id: "s1", status: "PREVIEW_READY" },
+      data: { childName: "Mia", age: 6, notificationEmail: "a@b.co" },
+    });
+  });
+
+  it("an expired FAILED session with a PAID order gets the expiry refusal first", async () => {
+    // Pre-existing behaviour: the expiry check runs before the paid lock, so
+    // the customer sees the expiry text, not the paid text. The edit is still
+    // refused and nothing is written.
+    arrange("FAILED", "PAID");
+    prismaMock.orderSession.findUnique.mockResolvedValue({
+      id: "s1",
+      status: "FAILED",
+      expiresAt: new Date(Date.now() - 60 * 60 * 1000),
+      isSample: false,
+    });
+    await expect(
+      updateOrderSession("s1", { childName: "Mia" })
+    ).rejects.toThrow(new ConflictError("This session has expired."));
+    expect(prismaMock.order.findUnique).not.toHaveBeenCalled();
+    expect(prismaMock.orderSession.updateMany).not.toHaveBeenCalled();
+  });
+
+  it.each(["GENERATING_PREVIEW", "PHOTO_UPLOADED"])(
+    "at %s the write has no status condition, and a count of 0 still refuses as changed",
+    async (status) => {
+      arrange(status);
+      prismaMock.orderSession.updateMany.mockResolvedValue({ count: 0 });
+      await expect(
+        updateOrderSession("s1", { childName: "Mia" })
+      ).rejects.toThrow(CHANGED);
+      expect(prismaMock.orderSession.updateMany).toHaveBeenCalledWith({
+        where: { id: "s1" },
+        data: { childName: "Mia" },
+      });
+    }
+  );
+});
