@@ -24,6 +24,8 @@ function asNumber(value: unknown): number {
  * True only when the payment is in the order's currency, is exactly the order's amount in the
  * smallest unit (the same conversion checkout and the customer-page confirmation use) and has
  * nothing refunded. A missing amount never matches; a missing refunded amount counts as none.
+ * The customer-page confirmation in paymentConfirmation.service.ts applies the same rule inline:
+ * when one changes, change the other.
  */
 export function paymentMatchesOrder(
   payment: PaymentFields,

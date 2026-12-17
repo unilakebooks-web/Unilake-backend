@@ -5,7 +5,7 @@ import { enqueuePaidGenerationJobs } from "./session.service.js";
 import { Prisma, type Order, type OrderSession } from "../generated/prisma/client.js";
 import { config } from "../config/env.js";
 import { isValidSweepSecret } from "../utils/sweepAuth.js";
-import { paymentMatchesOrder } from "../utils/paymentMatch.js";
+import { paymentMatchesOrder, type PaymentFields } from "../utils/paymentMatch.js";
 import { processShiprocketStatusUpdate } from "./shiprocket.service.js";
 import {
   notifyPaidAfterDeletion,
@@ -139,7 +139,7 @@ async function handlePaymentCaptured(
   razorpayOrderId: string | undefined,
   razorpayPaymentId: string | undefined,
   eventId: string,
-  payment?: { amount?: unknown; currency?: unknown; amount_refunded?: unknown }
+  payment?: PaymentFields
 ): Promise<void> {
   if (!razorpayOrderId || !razorpayPaymentId) {
     logger.error(

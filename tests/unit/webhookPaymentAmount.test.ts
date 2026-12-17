@@ -112,7 +112,9 @@ beforeEach(() => {
   prismaMock.webhookEvent.delete.mockResolvedValue({});
   prismaMock.order.findUnique.mockResolvedValue(makeOrder());
   prismaMock.orderSession.updateMany.mockResolvedValue({ count: 1 });
-  prismaMock.$transaction.mockImplementation(async (fn: any) => fn(txMock));
+  prismaMock.$transaction.mockImplementation(
+    async (fn: (tx: typeof txMock) => Promise<unknown>) => fn(txMock)
+  );
   txMock.order.updateMany.mockResolvedValue({ count: 1 });
   txMock.orderSession.updateMany.mockResolvedValue({ count: 1 });
   txMock.orderSession.findUnique.mockResolvedValue({
