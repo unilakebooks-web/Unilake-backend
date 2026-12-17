@@ -49,7 +49,12 @@ export const retryDeletionItemsHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const count = await retryItems(req.body);
     logger.info(
-      { actor: req.user!.id, ...req.body, count },
+      {
+        actor: req.user!.id,
+        itemId: req.body?.itemId,
+        group: req.body?.group,
+        count,
+      },
       "[Data deletion] retry"
     );
     sendSuccess(res, 200, { retried: count });

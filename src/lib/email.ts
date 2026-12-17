@@ -47,6 +47,12 @@ logger.info(
   }`
 );
 
+/** The part after the @, so a log line shows which mail provider was used without naming the person. */
+export function emailDomain(to: string): string {
+  const at = to.lastIndexOf("@");
+  return at === -1 ? "unknown" : to.slice(at + 1);
+}
+
 /** True when sendEmail would accept this recipient: always in production, otherwise only if allow-listed. */
 export function isRecipientAllowed(to: string): boolean {
   return (
@@ -257,7 +263,7 @@ export async function sendEmail(
     try {
       logger.info(
         {
-          to: params.to,
+          toDomain: emailDomain(params.to),
           subject: params.subject,
           attempt,
         },
@@ -305,7 +311,7 @@ export async function sendEmail(
       }
 
       logger.info(
-        { to: params.to, subject: params.subject, messageId: data.id },
+        { toDomain: emailDomain(params.to), subject: params.subject, messageId: data.id },
         "[Email] Sent"
       );
 
@@ -316,7 +322,7 @@ export async function sendEmail(
       // Permanent failure - surface immediately.
       if (!isRetryableError(err)) {
         logger.error(
-          { to: params.to, subject: params.subject, err },
+          { toDomain: emailDomain(params.to), subject: params.subject, err },
           "[Email] Permanent failure, not retrying"
         );
         throw err;
@@ -325,7 +331,7 @@ export async function sendEmail(
       // Out of attempts.
       if (attempt === MAX_SEND_ATTEMPTS) {
         logger.error(
-          { to: params.to, subject: params.subject, attempt, err },
+          { toDomain: emailDomain(params.to), subject: params.subject, attempt, err },
           "[Email] Retries exhausted"
         );
         throw err;
@@ -333,7 +339,7 @@ export async function sendEmail(
 
       // Retryable and have attempts left.
       logger.warn(
-        { to: params.to, subject: params.subject, attempt, err },
+        { toDomain: emailDomain(params.to), subject: params.subject, attempt, err },
         "[Email] Transient failure, retrying"
       );
       await sleep(SEND_RETRY_DELAY_MS);

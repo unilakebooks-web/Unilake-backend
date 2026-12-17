@@ -18,20 +18,24 @@ import {
 } from "../validators/country.schema.js";
 
 const uploadUrlRequestSchema = z.object({
-  fileName: z.string().min(1, "file name is requried"),
+  fileName: z
+    .string()
+    .min(1, "file name is requried")
+    // An SVG can carry script, so it is refused whatever type the caller declares.
+    .refine((name) => !/\.svgz?$/i.test(name.trim()), "SVG images are not allowed."),
 
   contentType: z
     .string()
     .regex(
-      /^image\/(png|jpeg|jpg|svg\+xml|webp)$/,
-      "Invalid content type. Only PNG, JPEG, SVG, and WEBP images are allowed."
+      /^image\/(png|jpeg|jpg|webp)$/,
+      "Invalid content type. Only PNG, JPEG, and WEBP images are allowed."
     ),
 });
 
 export const getFlagUploadUrlHandler = asyncHandler(
   async (req: Request, res: Response) => {
     try {
-      logger.debug({ body: req.body }, "Incoming Request for floag upload URL");
+      logger.debug({ bodyKeys: Object.keys(req.body ?? {}) }, "Incoming Request for floag upload URL");
 
       // validate the nncoming request
       const { fileName, contentType } = uploadUrlRequestSchema.parse(req.body);
@@ -63,7 +67,7 @@ export const getFlagUploadUrlHandler = asyncHandler(
 export const createCountryHandler = asyncHandler(
   async (req: Request, res: Response) => {
     try {
-      logger.debug({ body: req.body }, "Incoming request to create country");
+      logger.debug({ bodyKeys: Object.keys(req.body ?? {}) }, "Incoming request to create country");
 
       const validatedData = createCountrySchema.parse(req.body);
 
@@ -87,7 +91,7 @@ export const updateCountryHandler = asyncHandler(
     try {
       const { countryId } = req.params;
       logger.debug(
-        { countryId, body: req.body },
+        { countryId, bodyKeys: Object.keys(req.body ?? {}) },
         "Incoming request to update country"
       );
 

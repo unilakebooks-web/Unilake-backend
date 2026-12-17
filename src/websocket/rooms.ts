@@ -23,3 +23,13 @@ export function leaveRoom(sessionId: string, ws: WebSocket) {
 export function getRoom(sessionId: string): Set<WebSocket> | undefined {
   return rooms.get(sessionId);
 }
+
+export function getRoomSize(sessionId: string): number {
+  return rooms.get(sessionId)?.size ?? 0;
+}
+
+export function getTotalConnections(): number {
+  let total = 0;
+  for (const room of rooms.values()) total += room.size;
+  return total;
+}

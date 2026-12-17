@@ -36,3 +36,22 @@ export function isForeignWrite(
   if (readOnlyMethods.includes(method.toUpperCase())) return false;
   return !isAllowedOrigin(origin, nodeEnv);
 }
+
+// True for a request a page on another website sent, judged by the Sec-Fetch-Site
+// header that browsers add themselves and pages cannot change. It covers browsers
+// that leave Origin off some requests. Data-changing requests are refused, and so
+// is any read under the admin routes (the courier label read asks the courier to
+// make a label). "same-site" (api and www on our own domain) and "none" (typed
+// address, bookmark) pass, and so does a missing header (payment and courier
+// callbacks, server to server calls, curl).
+export function isCrossSiteRequest(
+  secFetchSite: string | undefined,
+  method: string,
+  path: string
+): boolean {
+  if (secFetchSite !== "cross-site") return false;
+  if (!readOnlyMethods.includes(method.toUpperCase())) return true;
+  // Routing ignores letter case, so the path is compared in lower case.
+  const lowered = path.toLowerCase();
+  return lowered === "/api/admin" || lowered.startsWith("/api/admin/");
+}

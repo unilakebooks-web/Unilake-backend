@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction} from "express";
 import { logger } from "../lib/logger.js";
 import { config } from "../config/env.js";
 import { AppError, TooManyRequestsError } from "../utils/errors.js";
+import { safeUrl } from "../utils/safeUrl.js";
 
 
 export const errorHandler = (
@@ -10,8 +11,28 @@ export const errorHandler = (
     res: Response,
     next: NextFunction
 ) => {
-   // 1. log error using pino
-   logger.error(err, `Error caught on ${req.method}, ${req.originalUrl}`)
+   // A mistake by the caller (bad address encoding, unsupported charset or encoding, aborted upload) carries its own
+   // 4xx status from the library that found it. Our own errors are handled below and keep their status.
+   // Only real Error objects count: a payment provider's SDK throws plain objects with a status, and an upstream
+   // refusal there is our fault, not the caller's.
+   const carriedStatus = (err as { status?: unknown }).status ?? (err as { statusCode?: unknown }).statusCode;
+   const clientStatus =
+       err instanceof Error && !(err instanceof AppError) && typeof carriedStatus === "number" && carriedStatus >= 400 && carriedStatus <= 499
+           ? carriedStatus
+           : undefined;
+
+   // 1. log error using pino (a caller's mistake is a warning, not an error)
+   // The request's own words (a body that failed to parse can carry an email address) never go to the log:
+   // only the kind of mistake and its status.
+   const bodyErrorKind = (err as { type?: string }).type;
+   const bodyMistake = bodyErrorKind === "entity.parse.failed" || bodyErrorKind === "entity.too.large";
+   if (clientStatus !== undefined || bodyMistake) {
+       logger.warn({ errType: err.name, status: clientStatus ?? (bodyErrorKind === "entity.too.large" ? 413 : 400) }, `Request refused on ${req.method}, ${safeUrl(req.originalUrl)}`)
+   } else if (err instanceof AppError && err.statusCode < 500) {
+       logger.warn(err, `Request refused on ${req.method}, ${safeUrl(req.originalUrl)}`)
+   } else {
+       logger.error(err, `Error caught on ${req.method}, ${safeUrl(req.originalUrl)}`)
+   }
 
 
    // A request body that is not valid JSON, or is too large, is the caller's mistake: answer 400 or 413, not 500.
@@ -23,6 +44,18 @@ export const errorHandler = (
            error: {
                code: tooLarge ? "PAYLOAD_TOO_LARGE" : "INVALID_JSON",
                message: tooLarge ? "The request body is too large." : "The request body is not valid JSON.",
+           },
+       });
+       return;
+   }
+
+   if (clientStatus !== undefined) {
+       const unsupported = clientStatus === 415;
+       res.status(clientStatus).json({
+           success: false,
+           error: {
+               code: unsupported ? "UNSUPPORTED_MEDIA_TYPE" : "BAD_REQUEST",
+               message: unsupported ? "The request uses an unsupported content type or encoding." : "The request could not be processed.",
            },
        });
        return;
