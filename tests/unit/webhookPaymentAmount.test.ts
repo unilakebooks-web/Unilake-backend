@@ -272,6 +272,73 @@ describe("payment.captured amount check", () => {
   });
 });
 
+describe("payment.captured amount check, more cases", () => {
+  it("applies a correct payment under a new event id after a mismatched one", async () => {
+    await capture({ amount: 1, currency: "INR" }, "evt-a");
+    expect(wasApplied()).toBe(false);
+    await capture({ amount: 99900, currency: "INR" }, "evt-b");
+    expect(txMock.order.updateMany).toHaveBeenCalledTimes(1);
+    expect(prismaMock.webhookEvent.update).toHaveBeenLastCalledWith({
+      where: { eventId: "evt-b" },
+      data: { orderId: "ord-1" },
+    });
+  });
+
+  it("skips a paid order with a wrong amount as already processed, without a mismatch log", async () => {
+    prismaMock.order.findUnique.mockResolvedValue(
+      makeOrder({
+        status: "PAID",
+        orderSession: { id: "sess-1", status: "GENERATING_PAID" },
+      })
+    );
+    await capture({ amount: 1, currency: "EUR" });
+    expect(loggerMock.error).not.toHaveBeenCalled();
+    expect(wasApplied()).toBe(false);
+  });
+
+  it("does not stop a cancelled order at the status check when its session still awaits payment (today's behaviour)", async () => {
+    prismaMock.order.findUnique.mockResolvedValue(
+      makeOrder({ status: "CANCELLED" })
+    );
+    await capture({ amount: 99900, currency: "INR" });
+    expect(loggerMock.error).not.toHaveBeenCalled();
+    // The flip is still guarded by status CREATED in its where clause.
+    expect(txMock.order.updateMany.mock.calls[0]?.[0]).toMatchObject({
+      where: { id: "ord-1", status: "CREATED" },
+    });
+  });
+
+  it("applies nothing when the payload has no payment at all", async () => {
+    const body = JSON.stringify({ event: "payment.captured", payload: {} });
+    await handleRazorpayWebhook(Buffer.from(body), "sig", "evt-nopay");
+    expect(wasApplied()).toBe(false);
+    expect(prismaMock.order.findUnique).not.toHaveBeenCalled();
+    expect(loggerMock.error.mock.calls[0]?.[1]).toMatch(
+      /missing order_id or payment id/
+    );
+  });
+
+  it("does not match a lower-case stored currency against the upper-case one Razorpay sends", async () => {
+    prismaMock.order.findUnique.mockResolvedValue(
+      makeOrder({ currency: "inr" })
+    );
+    await capture({ amount: 99900, currency: "INR" });
+    expect(wasApplied()).toBe(false);
+    expect(loggerMock.error).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["padded", " 99900 "],
+    ["in exponent form", "9.99e4"],
+  ])(
+    "accepts an amount string %s, because it equals the order amount after number conversion",
+    async (_name, amount) => {
+      await capture({ amount, currency: "INR" });
+      expect(txMock.order.updateMany).toHaveBeenCalledTimes(1);
+    }
+  );
+});
+
 describe("courier webhook token", () => {
   const body = Buffer.from(JSON.stringify({}));
 
@@ -294,6 +361,22 @@ describe("courier webhook token", () => {
       const err = await handleShiprocketWebhook(body, wrong).catch((e) => e);
       expect(err).toBeInstanceOf(WebhookVerificationError);
       expect(err.message).toBe("Invalid webhook token");
+    }
+  });
+
+  it("rejects every token when no courier token is configured", async () => {
+    const mod = await import("../../src/config/env.js");
+    const shiprocket = mod.config.shiprocket as { webhookToken: string };
+    const original = shiprocket.webhookToken;
+    shiprocket.webhookToken = "";
+    try {
+      for (const token of ["anything", " ", "courier-token-unit-test"]) {
+        const err = await handleShiprocketWebhook(body, token).catch((e) => e);
+        expect(err).toBeInstanceOf(WebhookVerificationError);
+        expect(err.message).toBe("Invalid webhook token");
+      }
+    } finally {
+      shiprocket.webhookToken = original;
     }
   });
 

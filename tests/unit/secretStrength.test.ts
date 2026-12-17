@@ -32,6 +32,19 @@ describe("shortSecrets", () => {
     expect(shortSecrets({ A: undefined, B: "" })).toEqual([]);
   });
 
+  it("measures the length as stored, without trimming", () => {
+    // The value is used exactly as configured (spaces included), so padding counts toward its length.
+    expect(shortSecrets({ A: " ".repeat(2) + "a".repeat(30) })).toEqual([]);
+    expect(shortSecrets({ A: "a".repeat(30) + "  " })).toEqual([]);
+    expect(shortSecrets({ A: " ".repeat(40) })).toEqual([]);
+  });
+
+  it("does not report an empty string among other values", () => {
+    expect(shortSecrets({ A: "", B: "short" })).toEqual([
+      { name: "B", length: 5 },
+    ]);
+  });
+
   it("honours a custom minimum", () => {
     expect(shortSecrets({ A: "abcd" }, 5)).toEqual([{ name: "A", length: 4 }]);
     expect(shortSecrets({ A: "abcde" }, 5)).toEqual([]);

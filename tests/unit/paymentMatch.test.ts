@@ -15,7 +15,6 @@ vi.mock("../../src/config/env.js", () => ({
 
 import { Prisma } from "../../src/generated/prisma/client.js";
 import { paymentMatchesOrder } from "../../src/utils/paymentMatch.js";
-import { toSmallestUnit } from "../../src/lib/razorpay.js";
 
 const order = (amount: string | number, currency = "INR") => ({
   amount: new Prisma.Decimal(amount),
@@ -205,39 +204,51 @@ describe("paymentMatchesOrder", () => {
     ).toBe(false);
   });
 
-  it("agrees with the comparison the customer-page confirmation makes", () => {
-    // The confirmation compares currency, Number(amount) to toSmallestUnit(order amount) and
-    // Number(amount_refunded ?? 0) to zero; this re-states it so the two cannot drift apart.
-    const confirmation = (
-      p: { amount: unknown; currency: string; amount_refunded?: unknown },
-      o: { amount: Prisma.Decimal; currency: string }
-    ) =>
-      p.currency === o.currency &&
-      Number(p.amount) === toSmallestUnit(o.amount.toNumber(), o.currency) &&
-      Number(p.amount_refunded ?? 0) === 0;
+  // The same rule is written inline in paymentConfirmation.service.ts (the customer-page
+  // confirmation); that code cannot be called without a large harness, so this only pins what
+  // the shared helper answers for the cases both places must agree on. Change both together.
+  it("gives the expected answer for the cases the customer-page confirmation also handles", () => {
     const cases: Array<
       [
         { amount: unknown; currency: string; amount_refunded?: unknown },
         ReturnType<typeof order>,
+        boolean,
       ]
     > = [
-      [{ amount: 99900, currency: "INR", amount_refunded: 0 }, order("999.00")],
-      [{ amount: "99900", currency: "INR" }, order("999")],
-      [{ amount: 99901, currency: "INR" }, order("999.00")],
+      [
+        { amount: 99900, currency: "INR", amount_refunded: 0 },
+        order("999.00"),
+        true,
+      ],
+      [{ amount: "99900", currency: "INR" }, order("999"), true],
+      [{ amount: 99901, currency: "INR" }, order("999.00"), false],
       [
         { amount: 1499, currency: "USD", amount_refunded: 0 },
         order("14.99", "USD"),
+        true,
       ],
-      [{ amount: 1499, currency: "EUR" }, order("14.99", "USD")],
+      [{ amount: 1499, currency: "EUR" }, order("14.99", "USD"), false],
       [
         { amount: 99900, currency: "INR", amount_refunded: 500 },
         order("999.00"),
+        false,
       ],
-      [{ amount: 1000, currency: "JPY" }, order("1000", "JPY")],
-      [{ amount: 10500, currency: "KWD" }, order("10.5", "KWD")],
+      [{ amount: 1000, currency: "JPY" }, order("1000", "JPY"), true],
+      [{ amount: 10500, currency: "KWD" }, order("10.5", "KWD"), true],
     ];
-    for (const [p, o] of cases) {
-      expect(paymentMatchesOrder(p, o)).toBe(confirmation(p, o));
+    for (const [p, o, expected] of cases) {
+      expect(paymentMatchesOrder(p, o)).toBe(expected);
+    }
+  });
+
+  it("refuses an empty or blank refunded amount (the inline confirmation reads it as zero; harmless difference)", () => {
+    for (const blank of ["", "   "]) {
+      expect(
+        paymentMatchesOrder(
+          { amount: 99900, currency: "INR", amount_refunded: blank },
+          order("999.00")
+        )
+      ).toBe(false);
     }
   });
 });
