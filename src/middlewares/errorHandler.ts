@@ -21,7 +21,13 @@ export const errorHandler = (
            : undefined;
 
    // 1. log error using pino (a caller's mistake is a warning, not an error)
-   if (clientStatus !== undefined || (err instanceof AppError && err.statusCode < 500)) {
+   // The request's own words (a body that failed to parse can carry an email address) never go to the log:
+   // only the kind of mistake and its status.
+   const bodyErrorKind = (err as { type?: string }).type;
+   const bodyMistake = bodyErrorKind === "entity.parse.failed" || bodyErrorKind === "entity.too.large";
+   if (clientStatus !== undefined || bodyMistake) {
+       logger.warn({ errType: err.name, status: clientStatus ?? (bodyErrorKind === "entity.too.large" ? 413 : 400) }, `Request refused on ${req.method}, ${req.originalUrl}`)
+   } else if (err instanceof AppError && err.statusCode < 500) {
        logger.warn(err, `Request refused on ${req.method}, ${req.originalUrl}`)
    } else {
        logger.error(err, `Error caught on ${req.method}, ${req.originalUrl}`)
