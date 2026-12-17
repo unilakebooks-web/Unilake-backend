@@ -46,7 +46,8 @@ export const guardForm = (
       const { confirm_ref, formAgeMs, ...fields } = body;
 
       const honeypotFilled =
-        typeof confirm_ref === "string" && confirm_ref.trim() !== "";
+        confirm_ref !== undefined &&
+        !(typeof confirm_ref === "string" && confirm_ref.trim() === "");
       const tooFast =
         typeof formAgeMs === "number" && formAgeMs < FORM_MIN_FILL_MILLISECONDS;
       if (honeypotFilled || tooFast) {
