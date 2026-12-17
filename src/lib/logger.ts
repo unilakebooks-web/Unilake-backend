@@ -12,12 +12,29 @@ const isDev = config.nodeEnv === "development";
 // RunPod error reply) stay readable.
 const REDACTED_FIELDS = [
   "email",
+  "Email",
+  "EMAIL",
   "notificationEmail",
+  "createdByEmail",
+  "changedByEmail",
+  "syncedByEmail",
+  "modeChangedByEmail",
+  "adminEmail",
   "phone",
+  "Phone",
+  "PHONE",
+  "whatsappPhone",
   "shippingName",
   "shippingLine1",
   "shippingLine2",
+  "shippingCity",
+  "shippingState",
+  "shippingZip",
   "shippingPhone",
+  "addressLine1",
+  "addressLine2",
+  "childName",
+  "customerName",
   "token",
 ];
 
@@ -27,8 +44,12 @@ export const logRedaction = {
     "req.body",
     "*.req.body",
     // A body-parser error carries the raw request text in its body property.
+    // Covered depths: err.body and error.body at the top level, and one level
+    // down (x.err.body, x.error.body). Deeper than that is not covered.
     "err.body",
     "*.err.body",
+    "error.body",
+    "*.error.body",
     "req.headers.cookie",
     "req.headers.authorization",
     "*.headers.cookie",

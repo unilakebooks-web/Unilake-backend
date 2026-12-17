@@ -18,7 +18,11 @@ import {
 } from "../validators/country.schema.js";
 
 const uploadUrlRequestSchema = z.object({
-  fileName: z.string().min(1, "file name is requried"),
+  fileName: z
+    .string()
+    .min(1, "file name is requried")
+    // An SVG can carry script, so it is refused whatever type the caller declares.
+    .refine((name) => !/\.svgz?$/i.test(name.trim()), "SVG images are not allowed."),
 
   contentType: z
     .string()

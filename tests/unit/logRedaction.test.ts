@@ -104,3 +104,42 @@ describe("log redaction of an error body", () => {
     }
   });
 });
+
+describe("log redaction of every personal field", () => {
+  // Each field is hidden at the top level, one level down and two levels down.
+  // Three levels down is not covered, and a test below says so.
+  const fields = [
+    "email", "Email", "EMAIL", "notificationEmail", "createdByEmail", "changedByEmail",
+    "syncedByEmail", "modeChangedByEmail", "adminEmail", "phone", "Phone", "PHONE",
+    "whatsappPhone", "shippingName", "shippingLine1", "shippingLine2", "shippingCity",
+    "shippingState", "shippingZip", "shippingPhone", "addressLine1", "addressLine2",
+    "childName", "customerName", "token",
+  ];
+
+  for (const field of fields) {
+    it(`hides ${field} at depth 0, 1 and 2`, () => {
+      const secret = `secret-${field}-value`;
+      const records = [
+        { [field]: secret },
+        { a: { [field]: secret } },
+        { a: { b: { [field]: secret } } },
+      ];
+      for (const record of records) {
+        const out = logOnce(record);
+        expect(out).not.toContain(secret);
+        expect(out).toContain("[Redacted]");
+      }
+    });
+  }
+
+  it("does not cover a field three levels down", () => {
+    const out = logOnce({ a: { b: { c: { childName: "Mira-deep" } } } });
+    expect(out).toContain("Mira-deep");
+  });
+
+  it("hides the raw text of a body-parser error under the name error as well", () => {
+    const body = '{"email":"parent@example.com",';
+    expect(logOnce({ error: { message: "bad", body } })).not.toContain("parent@example.com");
+    expect(logOnce({ x: { error: { message: "bad", body } } })).not.toContain("parent@example.com");
+  });
+});
