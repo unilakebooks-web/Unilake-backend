@@ -13,7 +13,7 @@ import userRouter from "./routes/user.js";
 import { requireLoggedIn } from "./middlewares/requireLoggedIn.js";
 import webhookRouter from "./routes/webhooks.js";
 import internalRouter from "./routes/internal.js";
-import { isAllowedOrigin, isForeignWrite } from "./utils/corsOrigin.js";
+import { isAllowedOrigin, isCrossSiteRequest, isForeignWrite } from "./utils/corsOrigin.js";
 import { config } from "./config/env.js";
 
 (BigInt.prototype as any).toJSON = function () {
@@ -33,6 +33,13 @@ app.use((req, res, next) => {
     res.status(403).json({
       success: false,
       error: { code: "ORIGIN_NOT_ALLOWED", message: "This website address is not allowed." },
+    });
+    return;
+  }
+  if (isCrossSiteRequest(req.headers["sec-fetch-site"] as string | undefined, req.method, req.path)) {
+    res.status(403).json({
+      success: false,
+      error: { code: "CROSS_SITE_REQUEST", message: "This request came from another website." },
     });
     return;
   }

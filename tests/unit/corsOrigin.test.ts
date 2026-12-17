@@ -107,3 +107,34 @@ describe("writes from a page on another address", () => {
     );
   });
 });
+
+describe("cross-site marked requests", () => {
+  it("refuses data-changing requests and admin reads marked cross-site", async () => {
+    const { isCrossSiteRequest } = await import("../../src/utils/corsOrigin.js");
+    expect(isCrossSiteRequest("cross-site", "POST", "/api/user/x")).toBe(true);
+    expect(isCrossSiteRequest("cross-site", "delete", "/api/public/x")).toBe(true);
+    expect(isCrossSiteRequest("cross-site", "GET", "/api/admin/orders/1/label")).toBe(true);
+    expect(isCrossSiteRequest("cross-site", "GET", "/api/admin")).toBe(true);
+  });
+
+  it("ignores letter case in the admin path", async () => {
+    const { isCrossSiteRequest } = await import("../../src/utils/corsOrigin.js");
+    expect(isCrossSiteRequest("cross-site", "GET", "/API/ADMIN/orders/x")).toBe(true);
+    expect(isCrossSiteRequest("cross-site", "GET", "/Api/admin")).toBe(true);
+    expect(isCrossSiteRequest("cross-site", "GET", "/Api/Administrator")).toBe(false);
+  });
+
+  it("refuses every read under the admin routes, a preflight included", async () => {
+    const { isCrossSiteRequest } = await import("../../src/utils/corsOrigin.js");
+    expect(isCrossSiteRequest("cross-site", "OPTIONS", "/api/admin/x")).toBe(true);
+  });
+
+  it("allows everything else", async () => {
+    const { isCrossSiteRequest } = await import("../../src/utils/corsOrigin.js");
+    expect(isCrossSiteRequest("cross-site", "GET", "/api/public/comics")).toBe(false);
+    expect(isCrossSiteRequest("cross-site", "GET", "/api/administrator")).toBe(false);
+    expect(isCrossSiteRequest("same-site", "POST", "/api/admin/x")).toBe(false);
+    expect(isCrossSiteRequest("none", "POST", "/api/admin/x")).toBe(false);
+    expect(isCrossSiteRequest(undefined, "POST", "/api/admin/x")).toBe(false);
+  });
+});
