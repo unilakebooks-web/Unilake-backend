@@ -983,7 +983,7 @@ export async function regeneratePage(sessionId: string, pageNumber: number) {
   // added after the session started is not part of it.
   const sessionPage = await prisma.sessionPage.findFirst({
     where: { orderSessionId: sessionId, page: { pageNumber } },
-    select: { page: true },
+    select: { page: true, isPreviewPage: true },
   });
 
   if (!sessionPage) {
@@ -1000,6 +1000,15 @@ export async function regeneratePage(sessionId: string, pageNumber: number) {
 
   const hasPaid =
     failedAfterPayment || POST_PAYMENT_STATUSES.includes(session.status);
+
+  // The paid pages are made only after payment. Generation starts with the free
+  // preview pages alone, so an unpaid book must not be able to ask for the rest.
+  if (!hasPaid && !sessionPage.isPreviewPage) {
+    throw new ConflictError(
+      `Page ${pageNumber} can be made only after payment`
+    );
+  }
+
   const cap = hasPaid
     ? MAX_VARIANTS_AFTER_PAYMENT
     : MAX_VARIANTS_BEFORE_PAYMENT;
