@@ -245,11 +245,31 @@ describe("activity log page", () => {
     expect(where.createdAt.lt.toISOString()).toBe("2026-12-03T00:00:00.000Z");
     expect(res.status).toHaveBeenCalledWith(200);
     const body = res.json.mock.calls[0]![0].data;
-    expect(body.items[0]).toMatchObject({
+    expect(body.entries[0]).toMatchObject({
       userName: "Meera",
       userEmail: "m@unilake.test",
     });
-    expect(body.total).toBe(1);
+    expect(body.pagination).toEqual({
+      page: 1,
+      pageSize: 50,
+      total: 1,
+      totalPages: 1,
+    });
+  });
+
+  it("rejects dates that do not exist", async () => {
+    for (const query of [{ from: "2026-13-45" }, { to: "2026-02-31" }]) {
+      const next = vi.fn();
+      listStaffActivityLogHandler(
+        { user: { role: "ADMIN" }, query } as never,
+        send() as never,
+        next
+      );
+      await new Promise((r) => setImmediate(r));
+      expect(next).toHaveBeenCalledWith(
+        expect.objectContaining({ statusCode: 400 })
+      );
+    }
   });
 
   it("paginates and rejects a bad date", async () => {

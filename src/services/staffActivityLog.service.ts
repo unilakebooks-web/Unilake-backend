@@ -54,14 +54,17 @@ export async function listStaffActivityLog(
   const byId = new Map(users.map((user) => [user.id, user]));
 
   return {
-    items: rows.map((row) => ({
+    entries: rows.map((row) => ({
       ...row,
       userName: byId.get(row.userId)?.name ?? null,
       userEmail: byId.get(row.userId)?.email ?? null,
     })),
-    total,
-    page: filters.page,
-    pageSize: filters.pageSize,
+    pagination: {
+      page: filters.page,
+      pageSize: filters.pageSize,
+      total,
+      totalPages: Math.ceil(total / filters.pageSize),
+    },
   };
 }
 

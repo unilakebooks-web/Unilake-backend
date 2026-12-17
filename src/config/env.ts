@@ -111,7 +111,7 @@ export const config = {
   wsLimitIpEnabled: process.env.WS_LIMIT_IP === "on",
   // Optional. The most free preview page jobs accepted per UTC day over all visitors. A missing, zero or invalid value means the default.
   dailyPreviewJobCap: positiveIntegerOr(process.env.DAILY_PREVIEW_JOB_CAP, DEFAULT_DAILY_PREVIEW_JOB_CAP),
-  // Optional. "on" lets the daily sweep delete staff activity log rows older than the retention period (config/staffActivityLog.ts).
+  // Optional. "on" lets the hourly purge sweep delete staff activity log rows older than the retention period (config/staffActivityLog.ts).
   // Anything else means report only: the sweep counts and logs the rows that are due and deletes none.
   staffLogPurgeEnabled: process.env.STAFF_LOG_PURGE === "on",
   // Development only (optional, comma separated): the only addresses that may receive mail when NODE_ENV is not "production".
