@@ -461,7 +461,9 @@ export async function updateOrderSession(
 
   // Paid or later: nothing at all may change through the book link, including
   // the notification email. A FAILED session may be a paid book whose pages
-  // failed, so it counts as paid when its order has moved past CREATED.
+  // failed, so it counts as paid when its order has moved past CREATED. This is
+  // wider than isFailedAfterPayment (regeneration caps) on purpose: an order that
+  // is cancelled or confirmed must not have its name or address rewritten either.
   let isPaidLocked = FIELDS_LOCKED_STATUSES.includes(session.status);
   if (!isPaidLocked && session.status === "FAILED") {
     const order = await prisma.order.findUnique({
@@ -494,12 +496,11 @@ export async function updateOrderSession(
     );
 
     if (attemptedLockedEdits.length > 0) {
+      const hint = isPaidLocked
+        ? "Nothing can be updated here once the order is paid."
+        : "Only notificationEmail can be updated.";
       throw new ConflictError(
-        `Cannot edit ${attemptedLockedEdits.join(", ")}: session is at status ${session.status} and these fields are locked at checkout. ${
-          isPaidLocked
-            ? "Nothing can be updated here once the order is paid."
-            : "Only notificationEmail can be updated."
-        }`
+        `Cannot edit ${attemptedLockedEdits.join(", ")}: session is at status ${session.status} and these fields are locked at checkout. ${hint}`
       );
     }
   }

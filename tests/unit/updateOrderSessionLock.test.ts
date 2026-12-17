@@ -5,10 +5,8 @@ const prismaMock = vi.hoisted(() => ({
     findUnique: vi.fn(),
     findUniqueOrThrow: vi.fn(),
     updateMany: vi.fn(),
-    update: vi.fn(),
   },
   order: { findUnique: vi.fn() },
-  $transaction: vi.fn(),
 }));
 
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: prismaMock }));
@@ -38,8 +36,8 @@ import { ConflictError } from "../../src/utils/errors.js";
 
 const future = new Date(Date.now() + 60 * 60 * 1000);
 
-// Every value of the status enum, with the expected outcome of a plain edit
-// (name, cover, address, notification email) through the book link.
+// Statuses where a plain edit (name, cover, address, notification email) through
+// the book link is refused, and statuses where it is still allowed.
 const LOCKED = [
   "PAID",
   "GENERATING_PAID",
