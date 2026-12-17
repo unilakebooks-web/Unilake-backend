@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction} from "express";
 import { logger } from "../lib/logger.js";
 import { config } from "../config/env.js";
 import { AppError, TooManyRequestsError } from "../utils/errors.js";
+import { safeUrl } from "../utils/safeUrl.js";
 
 
 export const errorHandler = (
@@ -26,11 +27,11 @@ export const errorHandler = (
    const bodyErrorKind = (err as { type?: string }).type;
    const bodyMistake = bodyErrorKind === "entity.parse.failed" || bodyErrorKind === "entity.too.large";
    if (clientStatus !== undefined || bodyMistake) {
-       logger.warn({ errType: err.name, status: clientStatus ?? (bodyErrorKind === "entity.too.large" ? 413 : 400) }, `Request refused on ${req.method}, ${req.originalUrl}`)
+       logger.warn({ errType: err.name, status: clientStatus ?? (bodyErrorKind === "entity.too.large" ? 413 : 400) }, `Request refused on ${req.method}, ${safeUrl(req.originalUrl)}`)
    } else if (err instanceof AppError && err.statusCode < 500) {
-       logger.warn(err, `Request refused on ${req.method}, ${req.originalUrl}`)
+       logger.warn(err, `Request refused on ${req.method}, ${safeUrl(req.originalUrl)}`)
    } else {
-       logger.error(err, `Error caught on ${req.method}, ${req.originalUrl}`)
+       logger.error(err, `Error caught on ${req.method}, ${safeUrl(req.originalUrl)}`)
    }
 
 

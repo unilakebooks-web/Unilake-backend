@@ -77,7 +77,7 @@ export const getThumbnailUploadUrlsBatchHandler = asyncHandler(
   async (req: Request, res: Response) => {
     try {
       logger.debug(
-        { body: req.body },
+        { bodyKeys: Object.keys(req.body ?? {}) },
         "Incoming request for batch thumbnail upload URLs"
       );
 
@@ -106,7 +106,7 @@ export const getThumbnailUploadUrlsBatchHandler = asyncHandler(
 export const createComicHandler = asyncHandler(
   async (req: Request, res: Response) => {
     logger.debug(
-      { body: req.body },
+      { bodyKeys: Object.keys(req.body ?? {}) },
       "Incoming request to create comic (Validation Passed)"
     );
 
@@ -152,7 +152,7 @@ export const updateComicPricingHandler = asyncHandler(
     }
 
     logger.debug(
-      { comicId, body: req.body },
+      { comicId, bodyKeys: Object.keys(req.body ?? {}) },
       "Incoming request to replace pricing rules"
     );
 
@@ -191,7 +191,7 @@ export const updateComicStatusHandler = asyncHandler(
     }
 
     logger.debug(
-      { comicId, body: req.body },
+      { comicId, bodyKeys: Object.keys(req.body ?? {}) },
       "Incoming request to update comic status"
     );
 
