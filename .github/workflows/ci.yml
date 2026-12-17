@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          # Same major version as the Dockerfile builder stage.
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate the Prisma client
+        # The generator only needs the variable to exist; it never connects.
+        run: DIRECT_URL=postgresql://placeholder npx prisma generate
+
+      - name: Type-check
+        run: npx tsc --noEmit
+
+      - name: Write placeholder test environment
+        # A few unit tests import the shared test setup, which reads .env.test,
+        # and others load the app config, which reads .env. Every value is a made-up placeholder: nothing here reaches a real
+        # service, and no repository secret is used.
+        run: |
+          cat > .env.test <<'ENVEOF'
+          PORT=8080
+          NODE_ENV=test
+          REDIS_URL=redis://127.0.0.1:6399
+          BETTER_AUTH_SECRET=ci-placeholder-auth-secret-0123456789abcdef0123456789
+          BETTER_AUTH_URL=http://localhost:8080
+          FRONTEND_URL=http://localhost:3000
+          GOOGLE_CLIENT_ID=ci-placeholder
+          GOOGLE_CLIENT_SECRET=ci-placeholder
+          FACEBOOK_CLIENT_ID=ci-placeholder
+          FACEBOOK_CLIENT_SECRET=ci-placeholder
+          R2_ACCOUNT_ID=ci-placeholder
+          R2_ACCESS_KEY_ID=ci-placeholder
+          R2_SECRET_ACCESS_KEY=ci-placeholder
+          R2_ENDPOINT=http://localhost:9000
+          R2_PRIVATE_BUCKET_NAME=ci-private
+          R2_PUBLIC_BUCKET_NAME=ci-public
+          R2_PUBLIC_URL_BASE=http://localhost:9000/ci-public
+          RUNPOD_ENDPOINT_ID=ci-placeholder
+          RUNPOD_API_KEY=ci-placeholder
+          DATABASE_URL=postgresql://ci:ci@ci-test-db.invalid/ci
+          DIRECT_URL=postgresql://ci:ci@ci-test-db.invalid/ci
+          RAZORPAY_KEY_ID=rzp_test_ciplaceholder
+          RAZORPAY_KEY_SECRET=ci-placeholder-razorpay-secret-0123456789abcdef
+          RAZORPAY_WEBHOOK_SECRET=ci-placeholder-webhook-secret-0123456789abcdef
+          RESEND_API_KEY=re_ciplaceholder
+          EMAIL_FROM_ADDRESS=ci@example.com
+          EMAIL_FROM_NAME=CI
+          SHIPROCKET_EMAIL=ci@example.com
+          SHIPROCKET_PASSWORD=ci-placeholder
+          SHIPROCKET_WEBHOOK_TOKEN=ci-placeholder-courier-token-0123456789abcdef
+          SHIPROCKET_PICKUP_LOCATION_NAME=ci-placeholder
+          UNILAKE_TEST_DATABASE=1
+          UNILAKE_TEST_DB_HOST=ci-test-db.invalid
+          ENVEOF
+          cp .env.test .env
+
+      - name: Unit tests
+        # Unit tests only. The integration tests need a database and Redis and
+        # are not run here.
+        run: npm test
+
+  audit:
+    # Report only for now: the known advisories are not all fixed yet.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - name: Audit production dependencies (report only)
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high
