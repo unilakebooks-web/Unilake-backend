@@ -26,6 +26,9 @@ export const logRedaction = {
     ...REDACTED_FIELDS.flatMap((f) => [f, `*.${f}`, `*.*.${f}`]),
     "req.body",
     "*.req.body",
+    // A body-parser error carries the raw request text in its body property.
+    "err.body",
+    "*.err.body",
     "req.headers.cookie",
     "req.headers.authorization",
     "*.headers.cookie",

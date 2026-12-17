@@ -87,3 +87,20 @@ describe("log redaction", () => {
     expect(out).not.toContain("tok-999");
   });
 });
+
+describe("log redaction of an error body", () => {
+  it("hides the raw request text carried by a body-parser error", () => {
+    const err = Object.assign(new SyntaxError("Unexpected token"), {
+      type: "entity.parse.failed",
+      status: 400,
+      body: '{"email":"parent@example.com","phone":"9876543210",',
+    });
+    const direct = logOnce(err as unknown as object);
+    const nested = logOnce({ err });
+    for (const out of [direct, nested]) {
+      expect(out).not.toContain("parent@example.com");
+      expect(out).not.toContain("9876543210");
+      expect(out).toContain("Unexpected token");
+    }
+  });
+});
