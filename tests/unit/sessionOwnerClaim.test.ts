@@ -23,7 +23,10 @@ vi.mock("../../src/lib/logger.js", () => ({
 }));
 
 import { attachUserToSession } from "../../src/services/session.service.js";
-import { redactSessionDetails } from "../../src/utils/sessionViewer.js";
+import {
+  assertMayWriteDetails,
+  redactSessionDetails,
+} from "../../src/utils/sessionViewer.js";
 
 describe("claiming a session with no owner", () => {
   beforeEach(() => vi.clearAllMocks());
@@ -50,5 +53,16 @@ describe("claiming a session with no owner", () => {
       isStaff: false,
     });
     expect(seen.notificationEmail).toBe("parent@example.com");
+  });
+
+  it("lets the new owner edit the cover afterwards, and refuses everyone else", async () => {
+    mocks.findUnique.mockResolvedValue({ userId: "stranger-1" });
+    const body = { coverType: "SOFTCOVER" };
+    await expect(
+      assertMayWriteDetails("s1", body, { userId: "stranger-1", isStaff: false })
+    ).resolves.toBeUndefined();
+    await expect(
+      assertMayWriteDetails("s1", body, { userId: null, isStaff: false })
+    ).rejects.toThrow();
   });
 });

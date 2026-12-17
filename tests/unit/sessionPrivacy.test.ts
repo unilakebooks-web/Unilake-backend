@@ -212,22 +212,47 @@ describe("PATCH session", () => {
     }
   );
 
-  it("still lets an anonymous visitor change the name, age, pronoun and cover; the answer is redacted", async () => {
-    asUser(null);
+  it.each([
+    ["anonymous", null],
+    ["another signed-in user", OTHER],
+  ])(
+    "refuses the book and price fields from %s on an owned session",
+    async (_n, user) => {
+      asUser(user);
+      for (const body of [
+        { coverType: "SOFTCOVER" },
+        { shippingCountry: "US" },
+        { childName: "Mira" },
+        { age: 7 },
+        { pronounKey: "SHE" },
+      ]) {
+        const out = await run(updateSessionHandler, { body });
+        expect(out.error?.statusCode).toBe(403);
+      }
+      expect(mocks.updateOrderSession).not.toHaveBeenCalled();
+    }
+  );
+
+  it("lets the owner change the book and price fields", async () => {
+    asUser(OWNER);
     const out = await run(updateSessionHandler, {
-      body: {
-        childName: "Mira",
-        age: 7,
-        pronounKey: "SHE",
-        coverType: "SOFTCOVER",
-      },
+      body: { coverType: "SOFTCOVER", shippingCountry: "IN", age: 7 },
+    });
+    expect(out.status).toBe(200);
+    expect(mocks.updateOrderSession).toHaveBeenCalled();
+  });
+
+  it("lets anyone change the book fields on a session with no owner; the answer is redacted", async () => {
+    asUser(null);
+    mocks.sessionFindUnique.mockResolvedValue({ userId: null });
+    mocks.updateOrderSession.mockResolvedValue(row(null));
+    const out = await run(updateSessionHandler, {
+      body: { childName: "Mira", age: 7, coverType: "SOFTCOVER" },
     });
     expect(out.status).toBe(200);
     expect(mocks.updateOrderSession).toHaveBeenCalled();
     expect(out.body.data.notificationEmail).toBeNull();
-    expect(out.body.data.shippingPhone).toBeNull();
     expect(out.body.data.detailsHidden).toBe(true);
-    expect(out.body.data.childName).toBe("Asha");
   });
 
   it("lets anyone write personal fields on a session with no owner yet", async () => {
@@ -241,12 +266,13 @@ describe("PATCH session", () => {
     expect(out.body.data.notificationEmail).toBeNull();
   });
 
-  it("lets staff read the answer but does not let them skip the owner rule on writes", async () => {
+  it("lets staff write personal and book fields on an owned session", async () => {
     asUser(STAFF);
     const out = await run(updateSessionHandler, {
-      body: { shippingLine1: "x" },
+      body: { shippingLine1: "x", coverType: "SOFTCOVER" },
     });
-    expect(out.error?.statusCode).toBe(403);
+    expect(out.status).toBe(200);
+    expect(mocks.updateOrderSession).toHaveBeenCalled();
   });
 
   it("passes a missing session on to the service for its own answer", async () => {

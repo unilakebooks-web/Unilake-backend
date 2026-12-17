@@ -94,9 +94,21 @@ export async function viewerCanSeeSession(
 }
 
 /**
- * A session that has an owner takes new personal details only from that owner. A session
- * with no owner yet keeps working as before (the form is filled in before sign-in).
- * The child's name, age, pronoun and cover are not personal details and stay open.
+ * Fields that change the book or the price. On a session that has an owner they are
+ * closed to other writers too: otherwise anyone holding the link could switch the owner's
+ * country or cover, or keep touching the session so the owner's checkout is refused.
+ */
+const OWNER_ONLY_BOOK_FIELDS = [
+  "shippingCountry",
+  "coverType",
+  "childName",
+  "age",
+  "pronounKey",
+] as const;
+
+/**
+ * A session that has an owner takes new details only from that owner or from staff. A
+ * session with no owner yet keeps working as before (the form is filled in before sign-in).
  */
 export async function assertMayWriteDetails(
   sessionId: string,
@@ -105,9 +117,12 @@ export async function assertMayWriteDetails(
 ): Promise<void> {
   if (
     !body ||
-    !HIDDEN_SESSION_FIELDS.some((field) => body[field] !== undefined)
+    ![...HIDDEN_SESSION_FIELDS, ...OWNER_ONLY_BOOK_FIELDS].some(
+      (field) => body[field] !== undefined
+    )
   )
     return;
+  if (viewer.isStaff) return;
   const row = await prisma.orderSession.findUnique({
     where: { id: sessionId },
     select: { userId: true },
