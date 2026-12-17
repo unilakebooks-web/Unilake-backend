@@ -1275,8 +1275,11 @@ export async function attachUserToSession(sessionId: string, userId: string) {
   // that already holds one lost its owner (the account was deleted). Do not
   // hand that address to whoever attaches next.
   if (
+    session.shippingName ||
     session.shippingLine1 ||
+    session.shippingLine2 ||
     session.shippingCity ||
+    session.shippingState ||
     session.shippingZip ||
     session.shippingPhone
   ) {

@@ -99,6 +99,28 @@ describe("claiming a session with no owner", () => {
     expect(mocks.updateMany).not.toHaveBeenCalled();
   });
 
+  it.each([
+    "shippingName",
+    "shippingLine1",
+    "shippingLine2",
+    "shippingCity",
+    "shippingState",
+    "shippingZip",
+    "shippingPhone",
+  ])("refuses an ownerless session that holds only %s", async (field) => {
+    mocks.findUnique.mockResolvedValue({
+      id: "s3b",
+      userId: null,
+      isSample: false,
+      expiresAt: new Date(Date.now() + 3600_000),
+      [field]: "x",
+    });
+    await expect(attachUserToSession("s3b", "stranger-3")).rejects.toThrow(
+      "Session already belongs to another user"
+    );
+    expect(mocks.updateMany).not.toHaveBeenCalled();
+  });
+
   it("is idempotent for the account that already owns the session", async () => {
     const owned = {
       id: "s4",
