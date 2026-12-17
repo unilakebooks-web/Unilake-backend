@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { errorHandler } from "../../src/middlewares/errorHandler.js";
 import { logger } from "../../src/lib/logger.js";
-import { NotFoundError } from "../../src/utils/errors.js";
+import { AppError, NotFoundError } from "../../src/utils/errors.js";
 
 vi.mock("../../src/lib/logger.js", () => ({
   logger: { warn: vi.fn(), error: vi.fn() },
@@ -112,5 +112,69 @@ describe("errorHandler for other caller mistakes", () => {
     const { status, json } = run(new NotFoundError("Order not found"));
     expect(status).toHaveBeenCalledWith(404);
     expect(json.mock.calls[0]![0].error.message).toBe("Order not found");
+  });
+});
+
+describe("errorHandler status matrix", () => {
+  it("answers a carried status from 400 to 499 as is and anything else as 500", () => {
+    const cases: Array<[number, number]> = [
+      [399, 500],
+      [400, 400],
+      [499, 499],
+      [500, 500],
+      [503, 500],
+    ];
+    for (const [carried, expected] of cases) {
+      const { status } = run(Object.assign(new Error("x"), { status: carried }));
+      expect(status).toHaveBeenCalledWith(expected);
+    }
+  });
+
+  it("ignores a status that is not a number or is NaN", () => {
+    for (const bad of ["404", null, {}, true, NaN]) {
+      const { status, json } = run(Object.assign(new Error("x"), { status: bad }));
+      expect(status).toHaveBeenCalledWith(500);
+      expect(json.mock.calls[0]![0].error.code).toBe("INTERNAL_SERVER_ERROR");
+    }
+  });
+
+  it("answers carried 401, 403 and 404 as a plain bad request", () => {
+    for (const carried of [401, 403, 404]) {
+      const { status, json } = run(Object.assign(new Error("x"), { status: carried }));
+      expect(status).toHaveBeenCalledWith(carried);
+      expect(json.mock.calls[0]![0].error.code).toBe("BAD_REQUEST");
+    }
+  });
+
+  it("answers a carried 429 as a plain bad request without Retry-After", () => {
+    // Today a 429 from a library error gets no Retry-After header and no rate limit code.
+    const json = vi.fn();
+    const setHeader = vi.fn();
+    const status = vi.fn(() => ({ json }));
+    errorHandler(
+      Object.assign(new Error("slow down"), { status: 429 }),
+      { method: "GET", originalUrl: "/x" } as never,
+      { status, setHeader } as never,
+      vi.fn()
+    );
+    expect(status).toHaveBeenCalledWith(429);
+    expect(json.mock.calls[0]![0].error.code).toBe("BAD_REQUEST");
+    expect(setHeader).not.toHaveBeenCalled();
+  });
+
+  it("keeps the own status and code of an application error that also has a status field", () => {
+    const { status, json } = run(Object.assign(new AppError("Gone", 410, "GONE"), { status: 400 }));
+    expect(status).toHaveBeenCalledWith(410);
+    expect(json.mock.calls[0]![0].error.code).toBe("GONE");
+    expect(loggerMock.warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers 500 for a plain object, a string and an error with no message", () => {
+    for (const odd of [{ foo: "bar" }, "boom", new Error()]) {
+      const { status, json } = run(odd as never);
+      expect(status).toHaveBeenCalledWith(500);
+      expect(json.mock.calls[0]![0].error.code).toBe("INTERNAL_SERVER_ERROR");
+      expect(json.mock.calls[0]![0].error.message).toBe("An unexpected error occurred on the server.");
+    }
   });
 });
