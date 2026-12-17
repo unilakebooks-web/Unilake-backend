@@ -10,7 +10,10 @@ const mocks = vi.hoisted(() => ({
   orderFindUnique: vi.fn(),
 }));
 
-vi.mock("../../src/lib/email.js", () => ({ sendEmail: mocks.sendEmail }));
+vi.mock("../../src/lib/email.js", () => ({
+  sendEmail: mocks.sendEmail,
+  emailDomain: () => "example.com",
+}));
 vi.mock("../../src/lib/prisma.js", () => ({
   prisma: {
     orderSession: { findUnique: mocks.sessionFindUnique },
