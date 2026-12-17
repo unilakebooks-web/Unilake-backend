@@ -7,12 +7,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   findUnique: vi.fn(),
-  update: vi.fn(),
+  updateMany: vi.fn(),
 }));
 
 vi.mock("../../src/lib/prisma.js", () => ({
   prisma: {
-    orderSession: { findUnique: mocks.findUnique, update: mocks.update },
+    orderSession: { findUnique: mocks.findUnique, updateMany: mocks.updateMany },
   },
 }));
 vi.mock("../../src/lib/auth.js", () => ({
@@ -28,6 +28,8 @@ import {
   redactSessionDetails,
 } from "../../src/utils/sessionViewer.js";
 
+const future = () => new Date(Date.now() + 3600_000);
+
 describe("claiming a session with no owner", () => {
   beforeEach(() => vi.clearAllMocks());
 
@@ -39,11 +41,10 @@ describe("claiming a session with no owner", () => {
       expiresAt: new Date(Date.now() + 3600_000),
       notificationEmail: "parent@example.com",
     };
-    mocks.findUnique.mockResolvedValue(ownerless);
-    mocks.update.mockImplementation(async ({ data }) => ({
-      ...ownerless,
-      ...data,
-    }));
+    mocks.findUnique
+      .mockResolvedValueOnce(ownerless)
+      .mockResolvedValueOnce({ ...ownerless, userId: "stranger-1" });
+    mocks.updateMany.mockResolvedValue({ count: 1 });
 
     const claimed = await attachUserToSession("s1", "stranger-1");
     expect(claimed.userId).toBe("stranger-1");
@@ -75,8 +76,10 @@ describe("claiming a session with no owner", () => {
       notificationEmail: "parent@example.com",
       childName: "Asha",
     };
-    mocks.findUnique.mockResolvedValue(fresh);
-    mocks.update.mockImplementation(async ({ data }) => ({ ...fresh, ...data }));
+    mocks.findUnique
+      .mockResolvedValueOnce(fresh)
+      .mockResolvedValueOnce({ ...fresh, userId: "creator-1" });
+    mocks.updateMany.mockResolvedValue({ count: 1 });
     const claimed = await attachUserToSession("s2", "creator-1");
     expect(claimed.userId).toBe("creator-1");
   });
@@ -93,7 +96,7 @@ describe("claiming a session with no owner", () => {
     await expect(attachUserToSession("s3", "stranger-2")).rejects.toThrow(
       "Session already belongs to another user"
     );
-    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.updateMany).not.toHaveBeenCalled();
   });
 
   it("is idempotent for the account that already owns the session", async () => {
@@ -107,6 +110,58 @@ describe("claiming a session with no owner", () => {
     mocks.findUnique.mockResolvedValue(owned);
     const again = await attachUserToSession("s4", "owner-1");
     expect(again.userId).toBe("owner-1");
-    expect(mocks.update).not.toHaveBeenCalled();
+    expect(mocks.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("claims only while the session has no owner", async () => {
+    mocks.findUnique
+      .mockResolvedValueOnce({ id: "s5", userId: null, isSample: false, expiresAt: future() })
+      .mockResolvedValueOnce({ id: "s5", userId: "a", isSample: false });
+    mocks.updateMany.mockResolvedValue({ count: 1 });
+    await attachUserToSession("s5", "a");
+    expect(mocks.updateMany).toHaveBeenCalledWith({
+      where: { id: "s5", userId: null },
+      data: { userId: "a" },
+    });
+  });
+
+  it("gives the conflict to the second of two callers that race", async () => {
+    mocks.findUnique
+      .mockResolvedValueOnce({ id: "s6", userId: null, isSample: false, expiresAt: future() })
+      .mockResolvedValueOnce({ id: "s6", userId: "first", isSample: false });
+    mocks.updateMany.mockResolvedValue({ count: 0 });
+    await expect(attachUserToSession("s6", "second")).rejects.toThrow(
+      "Session already belongs to another user"
+    );
+  });
+
+  it("treats a lost race by the same account as success", async () => {
+    mocks.findUnique
+      .mockResolvedValueOnce({ id: "s7", userId: null, isSample: false, expiresAt: future() })
+      .mockResolvedValueOnce({ id: "s7", userId: "same", isSample: false });
+    mocks.updateMany.mockResolvedValue({ count: 0 });
+    const out = await attachUserToSession("s7", "same");
+    expect(out.userId).toBe("same");
+  });
+
+  it("refuses the address fields on a session with no owner, but not the email or book fields", async () => {
+    mocks.findUnique.mockResolvedValue({ userId: null });
+    const anon = { userId: null, isStaff: false };
+    await expect(
+      assertMayWriteDetails("s8", { shippingLine1: "x" }, anon)
+    ).rejects.toThrow("Sign in first, then add the delivery address.");
+    await expect(
+      assertMayWriteDetails("s8", { shippingPhone: "1" }, { userId: "u", isStaff: false })
+    ).rejects.toThrow("Sign in first");
+    await expect(
+      assertMayWriteDetails(
+        "s8",
+        { notificationEmail: "a@b.c", childName: "A", shippingCountry: "IN" },
+        anon
+      )
+    ).resolves.toBeUndefined();
+    await expect(
+      assertMayWriteDetails("s8", { shippingLine1: "x" }, { userId: "a", isStaff: true })
+    ).resolves.toBeUndefined();
   });
 });

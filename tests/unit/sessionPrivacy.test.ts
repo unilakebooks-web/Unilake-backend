@@ -48,7 +48,7 @@ import { redactSessionDetails } from "../../src/utils/sessionViewer.js";
 const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 const OWNER = { id: "owner-1", role: "USER" };
 const OTHER = { id: "other-2", role: "USER" };
-const STAFF = { id: "staff-3", role: "SUB_ADMIN" };
+const STAFF = { id: "staff-3", role: "ADMIN" };
 
 const row = (userId: string | null) => ({
   id: SESSION_ID,
@@ -273,6 +273,27 @@ describe("PATCH session", () => {
     });
     expect(out.status).toBe(200);
     expect(mocks.updateOrderSession).toHaveBeenCalled();
+  });
+
+  it("does not treat a sub-admin as staff on the public session routes", async () => {
+    asUser({ id: "sub-4", role: "SUB_ADMIN" });
+    mocks.sessionFindUnique.mockResolvedValue({ userId: "owner-1" });
+    const out = await run(updateSessionHandler, {
+      body: { coverType: "SOFTCOVER" },
+    });
+    expect(out.error?.statusCode ?? out.error?.status).toBe(403);
+    const read = await run(getSessionHandler, {});
+    expect(read.body.data.detailsHidden).toBe(true);
+  });
+
+  it("refuses an address written to a session with no owner", async () => {
+    asUser(null);
+    mocks.sessionFindUnique.mockResolvedValue({ userId: null });
+    const out = await run(updateSessionHandler, {
+      body: { shippingLine1: "1 Road" },
+    });
+    expect(out.error?.message).toBe("Sign in first, then add the delivery address.");
+    expect(mocks.updateOrderSession).not.toHaveBeenCalled();
   });
 
   it("passes a missing session on to the service for its own answer", async () => {

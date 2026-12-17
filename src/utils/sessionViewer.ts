@@ -33,6 +33,17 @@ const HIDDEN_SESSION_FIELDS = [
   "shippingPhone",
 ] as const;
 
+/** The delivery address fields: written only once the session has an owner. */
+const ADDRESS_FIELDS = [
+  "shippingName",
+  "shippingLine1",
+  "shippingLine2",
+  "shippingCity",
+  "shippingState",
+  "shippingZip",
+  "shippingPhone",
+] as const;
+
 /** Reads the signed-in caller, if any. Never throws: no valid login means an anonymous viewer. */
 export async function readViewer(req: Request): Promise<SessionViewer> {
   try {
@@ -44,7 +55,7 @@ export async function readViewer(req: Request): Promise<SessionViewer> {
     const role = user.role;
     return {
       userId: user.id,
-      isStaff: role === "ADMIN" || role === "SUB_ADMIN",
+      isStaff: role === "ADMIN",
     };
   } catch (err) {
     // No valid login: the viewer stays anonymous.
@@ -108,7 +119,7 @@ const OWNER_ONLY_BOOK_FIELDS = [
 
 /**
  * A session that has an owner takes new details only from that owner or from staff. A
- * session with no owner yet keeps working as before (the form is filled in before sign-in).
+ * session with no owner yet takes the book fields and the email before sign-in, but not the address.
  */
 export async function assertMayWriteDetails(
   sessionId: string,
@@ -127,7 +138,15 @@ export async function assertMayWriteDetails(
     where: { id: sessionId },
     select: { userId: true },
   });
-  if (!row || !row.userId) return;
+  if (!row) return;
+  if (!row.userId) {
+    // The address is only entered after sign-in. Writing it onto a session that
+    // has no owner yet would later block the real owner from claiming it.
+    if (ADDRESS_FIELDS.some((field) => body[field] !== undefined)) {
+      throw new ForbiddenError("Sign in first, then add the delivery address.");
+    }
+    return;
+  }
   if (viewer.userId === row.userId) return;
   throw new ForbiddenError(
     "Please sign in to the account this order belongs to, then change these details."
