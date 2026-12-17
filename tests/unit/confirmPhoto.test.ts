@@ -190,6 +190,9 @@ describe("key shape", () => {
     `sessions/s1/${"a".repeat(300)}.jpg`,
     "sessions/s1/photo\n.jpg",
     "sessions/s1/photo\t.jpg",
+    "sessions/s1/" + "a".repeat(304 - 12 - 4) + ".jpg",
+    "sessions/s1/" + "a".repeat(301 - 12 - 4) + ".jpg",
+    "sessions/s1/photo\u0000.jpg",
   ])("refuses a bad key before touching storage (%#)", async (bad) => {
     await expect(confirmSessionPhoto("s1", bad)).rejects.toThrow(
       "The provided key is not valid."
@@ -204,5 +207,19 @@ describe("key length", () => {
     const edge = "sessions/s1/" + "a".repeat(300 - 12 - 4) + ".jpg";
     expect(edge.length).toBe(300);
     await expect(confirmSessionPhoto("s1", edge)).resolves.toBeDefined();
+  });
+});
+
+describe("key with a delete character", () => {
+  // The key rule only rejects characters below 0x20, so DEL (0x7f) passes it.
+  // This is harmless: the key must still be under this session's folder and the
+  // stored file is checked as usual, so the request then fails or succeeds on
+  // those checks like any other key.
+  it("is accepted by the key rule and goes on to the normal checks", async () => {
+    r2Mock.getObjectInfo.mockResolvedValue(null);
+    await expect(
+      confirmSessionPhoto("s1", "sessions/s1/photo\u007f.jpg")
+    ).rejects.toThrow("The photo was not uploaded. Please try again.");
+    expect(r2Mock.getObjectInfo).toHaveBeenCalledTimes(1);
   });
 });

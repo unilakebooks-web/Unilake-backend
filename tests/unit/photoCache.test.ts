@@ -92,6 +92,38 @@ describe("acquirePhoto size check", () => {
     ).rejects.toThrow("not a JPG, PNG or WebP");
   });
 
+  it("accepts WebP bytes with a webp key", async () => {
+    r2Mock.getObjectInfo.mockResolvedValue({ contentLength: 1000 });
+    r2Mock.downloadFileToBuffer.mockResolvedValue(
+      Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPVP8 ", "latin1")
+    );
+    await expect(
+      acquirePhoto("webp", "sessions/webp/photo.webp")
+    ).resolves.toBeDefined();
+    releasePhoto("webp");
+  });
+
+  it("accepts JPEG bytes with an upper-case JPG key", async () => {
+    r2Mock.getObjectInfo.mockResolvedValue({ contentLength: 1000 });
+    r2Mock.downloadFileToBuffer.mockResolvedValue(
+      Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16])
+    );
+    await expect(
+      acquirePhoto("upper", "sessions/upper/photo.JPG")
+    ).resolves.toBeDefined();
+    releasePhoto("upper");
+  });
+
+  it("refuses WebP bytes stored under a png key", async () => {
+    r2Mock.getObjectInfo.mockResolvedValue({ contentLength: 1000 });
+    r2Mock.downloadFileToBuffer.mockResolvedValue(
+      Buffer.from("RIFF\u0000\u0000\u0000\u0000WEBPVP8 ", "latin1")
+    );
+    await expect(
+      acquirePhoto("webpng", "sessions/webpng/photo.png")
+    ).rejects.toThrow("not a JPG, PNG or WebP");
+  });
+
   it("refuses a buffer larger than allowed even when the size check passed", async () => {
     r2Mock.getObjectInfo.mockResolvedValue({ contentLength: 1000 });
     const big = Buffer.alloc(MAX_PHOTO_BYTES + 1);
