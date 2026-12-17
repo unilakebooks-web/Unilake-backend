@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const redis = vi.hoisted(() => {
   const store = new Map<string, number>();
+  const expiries = new Map<string, number>();
   const state = { failNext: false, hang: false };
   const check = async () => {
     if (state.hang) await new Promise(() => {});
@@ -12,20 +13,29 @@ const redis = vi.hoisted(() => {
   };
   return {
     store,
+    expiries,
     state,
     client: {
       set: async (
         key: string,
         value: number,
         _ex: string,
-        _s: number,
-        nx: string
+        seconds: number,
+        nx?: string
       ) => {
         await check();
         if (nx === "NX" && store.has(key)) return null;
         store.set(key, value);
+        expiries.set(key, seconds);
         return "OK";
       },
+      incr: async (key: string) => {
+        await check();
+        const next = (store.get(key) ?? 0) + 1;
+        store.set(key, next);
+        return next;
+      },
+      ttl: async () => 60,
       incrby: async (key: string, by: number) => {
         await check();
         const next = (store.get(key) ?? 0) + by;
@@ -75,13 +85,24 @@ vi.mock("../../src/jobs/queues.js", () => ({
   pdfCompilationQueue: queueMock,
 }));
 
-import { reservePreviewJobs } from "../../src/utils/usageLimiter.js";
 import {
+  releasePreviewJobs,
+  reservePreviewJobs,
+} from "../../src/utils/usageLimiter.js";
+import {
+  createPhotoUploadUrl,
   regeneratePage,
   triggerGeneration,
 } from "../../src/services/session.service.js";
-import { ConflictError, TooManyRequestsError } from "../../src/utils/errors.js";
-import { BUSY_TODAY_MESSAGE } from "../../src/config/usageLimits.js";
+import {
+  ConflictError,
+  NotFoundError,
+  TooManyRequestsError,
+} from "../../src/utils/errors.js";
+import {
+  BUSY_TODAY_MESSAGE,
+  TOO_MANY_REQUESTS_MESSAGE,
+} from "../../src/config/usageLimits.js";
 
 const day = (d: Date) => `usage:preview-jobs:${d.toISOString().slice(0, 10)}`;
 const today = () => redis.store.get(day(new Date())) ?? 0;
@@ -148,6 +169,27 @@ describe("reservePreviewJobs", () => {
     expect(today()).toBe(10);
   });
 
+  it("hands back to the day it counted on, even after midnight", async () => {
+    const d1 = new Date("2026-12-17T23:59:59Z");
+    const token = await reservePreviewJobs(3, d1);
+    expect(token).toBe("2026-12-17");
+    await releasePreviewJobs(3, token);
+    expect(redis.store.get(day(d1))).toBe(0);
+    expect(redis.store.has(day(new Date("2026-12-18T00:00:01Z")))).toBe(false);
+  });
+
+  it("never leaves a negative counter, and keeps an expiry on it", async () => {
+    redis.store.set(day(new Date()), 1);
+    await releasePreviewJobs(5, new Date().toISOString().slice(0, 10));
+    expect(today()).toBe(0);
+    expect(redis.expiries.get(day(new Date()))).toBeGreaterThan(0);
+  });
+
+  it("hands nothing back when nothing was counted", async () => {
+    await releasePreviewJobs(2, null);
+    expect(redis.store.size).toBe(0);
+  });
+
   it("does nothing for zero jobs", async () => {
     await reservePreviewJobs(0);
     expect(redis.store.size).toBe(0);
@@ -155,9 +197,9 @@ describe("reservePreviewJobs", () => {
 
   it("fails open when Redis errors or does not answer in time", async () => {
     redis.state.failNext = true;
-    await expect(reservePreviewJobs(5)).resolves.toBeUndefined();
+    await expect(reservePreviewJobs(5)).resolves.toBeNull();
     redis.state.hang = true;
-    await expect(reservePreviewJobs(5)).resolves.toBeUndefined();
+    await expect(reservePreviewJobs(5)).resolves.toBeNull();
   });
 
   it("emails the team once at 80 percent and once at 100 percent", async () => {
@@ -202,6 +244,7 @@ describe("reservePreviewJobs", () => {
 const future = new Date(Date.now() + 60 * 60 * 1000);
 
 function arrangeRegenerate(opts: {
+  isSample?: boolean;
   status: string;
   orderStatus?: string;
   existing?: number;
@@ -209,6 +252,7 @@ function arrangeRegenerate(opts: {
   prismaMock.orderSession.findUnique.mockResolvedValue({
     id: "s1",
     status: opts.status,
+    isSample: opts.isSample ?? false,
     expiresAt: future,
     filesDeletedAt: null,
     photoDeletedAt: null,
@@ -262,6 +306,14 @@ describe("free page regeneration and the daily cap", () => {
     expect(today()).toBe(10);
   });
 
+  it("never counts or blocks an admin sample, even at the cap", async () => {
+    redis.store.set(day(new Date()), 10);
+    arrangeRegenerate({ status: "PREVIEW_READY", isSample: true });
+    await regeneratePage("s1", 2);
+    expect(today()).toBe(10);
+    expect(queueMock.addBulk).toHaveBeenCalledTimes(1);
+  });
+
   it("hands the count back when the variant limit refuses the request", async () => {
     arrangeRegenerate({ status: "PREVIEW_READY", existing: 3 });
     await expect(regeneratePage("s1", 2)).rejects.toBeInstanceOf(ConflictError);
@@ -269,10 +321,11 @@ describe("free page regeneration and the daily cap", () => {
   });
 });
 
-function arrangeGenerate(pageIds: string[]) {
+function arrangeGenerate(pageIds: string[], isSample = false) {
   prismaMock.orderSession.findUnique.mockResolvedValue({
     id: "s1",
     status: "PHOTO_UPLOADED",
+    isSample,
     expiresAt: future,
     childName: "A",
     age: 5,
@@ -308,6 +361,14 @@ describe("free preview generation and the daily cap", () => {
     expect(prismaMock.orderSession.update).toHaveBeenCalled();
   });
 
+  it("never counts or blocks an admin sample, even at the cap", async () => {
+    redis.store.set(day(new Date()), 10);
+    arrangeGenerate(["a", "b"], true);
+    const result = await triggerGeneration("s1");
+    expect(result.jobsEnqueued).toBe(2);
+    expect(today()).toBe(10);
+  });
+
   it("refuses a batch that crosses the cap and keeps the session retryable", async () => {
     redis.store.set(day(new Date()), 8);
     arrangeGenerate(["a", "b", "c"]);
@@ -328,5 +389,31 @@ describe("free preview generation and the daily cap", () => {
     redis.store.set(day(new Date()), 0); // next day
     await triggerGeneration("s1");
     expect(today()).toBe(3);
+  });
+});
+
+describe("the per-book upload link limit", () => {
+  const uploadSession = {
+    id: "s1",
+    status: "CREATED",
+    isSample: false,
+    expiresAt: future,
+  };
+
+  it("creates no counter for a session that does not exist", async () => {
+    prismaMock.orderSession.findUnique.mockResolvedValue(null);
+    await expect(createPhotoUploadUrl("nope", "jpg")).rejects.toBeInstanceOf(
+      NotFoundError
+    );
+    expect(redis.store.size).toBe(0);
+  });
+
+  it("refuses the eleventh link for a real session with the usual 429", async () => {
+    prismaMock.orderSession.findUnique.mockResolvedValue(uploadSession);
+    redis.store.set("usage:upload-url-session:s1", 10);
+    await expect(createPhotoUploadUrl("s1", "jpg")).rejects.toMatchObject({
+      statusCode: 429,
+      message: TOO_MANY_REQUESTS_MESSAGE,
+    });
   });
 });

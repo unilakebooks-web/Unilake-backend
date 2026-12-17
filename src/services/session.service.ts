@@ -4,6 +4,7 @@ import {
   ForbiddenError,
   NotFoundError,
   PreviewDeletedError,
+  TooManyRequestsError,
   ValidationError,
 } from "../utils/errors.js";
 import { logger } from "../lib/logger.js";
@@ -28,7 +29,16 @@ import {
 import { pdfCompilationQueue } from "../jobs/queues.js";
 import type { SendToPrintInput } from "../validators/sendToPrint.schema.js";
 import { notifySentToPrint } from "./notification.service.js";
-import { releasePreviewJobs, reservePreviewJobs } from "../utils/usageLimiter.js";
+import {
+  hitLimit,
+  releasePreviewJobs,
+  reservePreviewJobs,
+} from "../utils/usageLimiter.js";
+import {
+  MAX_UPLOAD_URLS_PER_SESSION,
+  TOO_MANY_REQUESTS_MESSAGE,
+  UPLOAD_URL_SESSION_WINDOW_SECONDS,
+} from "../config/usageLimits.js";
 import { couponSummary } from "../utils/couponSummary.js";
 import { SAMPLE_REFUSAL_MESSAGE } from "../config/sample.js";
 import {
@@ -676,6 +686,21 @@ export async function createPhotoUploadUrl(
     throw new NotFoundError("OrderSession not found");
   }
 
+  // Counted only once the session is known to exist, so a made-up session id
+  // can never create a counter in Redis.
+  const uploadLimit = await hitLimit(
+    "upload-url-session",
+    sessionId,
+    MAX_UPLOAD_URLS_PER_SESSION,
+    UPLOAD_URL_SESSION_WINDOW_SECONDS
+  );
+  if (!uploadLimit.allowed) {
+    throw new TooManyRequestsError(
+      TOO_MANY_REQUESTS_MESSAGE,
+      uploadLimit.retryAfterSeconds
+    );
+  }
+
   await assertNotExpired(session);
 
   if (!PHOTO_MUTABLE_STATUSES.includes(session.status)) {
@@ -760,7 +785,8 @@ function isSessionCompleteForGeneration(
 }
 
 async function enqueuePreviewGenerationJobs(
-  orderSessionId: string
+  orderSessionId: string,
+  isSample = false
 ): Promise<number> {
   // STEP 1: Find this session's preview pages.
   //
@@ -875,7 +901,8 @@ async function enqueuePreviewGenerationJobs(
   // rows QUEUED and the session status unchanged, so the customer can retry.
   // If the queue itself then fails, the allowance is not handed back: counting
   // too much for a day is the safe side, and the count expires on its own.
-  await reservePreviewJobs(rowsToEnqueue.length);
+  // An admin's sample book is not a visitor's free preview, so it is not counted.
+  if (!isSample) await reservePreviewJobs(rowsToEnqueue.length);
 
   await addPageJobs(
     rowsToEnqueue.map((row) => ({
@@ -927,7 +954,10 @@ export async function triggerGeneration(sessionId: string) {
     );
   }
 
-  const jobsEnqueued = await enqueuePreviewGenerationJobs(sessionId);
+  const jobsEnqueued = await enqueuePreviewGenerationJobs(
+    sessionId,
+    session.isSample
+  );
 
   await prisma.orderSession.update({
     where: { id: sessionId },
@@ -1022,7 +1052,9 @@ export async function regeneratePage(sessionId: string, pageNumber: number) {
 
   // Free preview pages share one daily allowance; the pages of a paid book never count.
   // Taken before the row is created so a refusal leaves nothing behind.
-  if (!hasPaid) await reservePreviewJobs(1);
+  // An admin's sample book is not a visitor's free preview, so it is not counted.
+  const countedDay =
+    !hasPaid && !session.isSample ? await reservePreviewJobs(1) : null;
 
   // Count + cap check + row creation all in one transaction.
   // Prevents variantIndex races if the user double-clicks regenerate.
@@ -1048,7 +1080,7 @@ export async function regeneratePage(sessionId: string, pageNumber: number) {
     });
   }).catch(async (err) => {
     // No new page was started, so the allowance is handed back.
-    if (!hasPaid) await releasePreviewJobs(1);
+    await releasePreviewJobs(1, countedDay);
     throw err;
   });
 

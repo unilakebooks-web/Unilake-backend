@@ -20,6 +20,8 @@ import { notifyPreviewCapAlert } from "../services/notification.service.js";
  * customer, the same trade-off as the coupon attempt limiter.
  */
 
+const PLAIN_SUBJECT = /^[A-Za-z0-9:.-]{1,64}$/;
+
 export type HitResult = { allowed: boolean; retryAfterSeconds: number };
 
 /**
@@ -32,6 +34,12 @@ export async function hitLimit(
   max: number,
   windowSeconds: number
 ): Promise<HitResult> {
+  // Only plain subjects get a key, so nobody can fill Redis with odd or huge
+  // keys. A subject that is not plain is not limited.
+  if (!PLAIN_SUBJECT.test(subject)) {
+    logger.debug({ name }, "Usage limit skipped for a subject that is not plain");
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
   const key = `usage:${name}:${subject}`;
   try {
     // Created with its expiry in one command (NX: only when it does not exist
@@ -140,7 +148,10 @@ function secondsUntilNextUtcDay(now: Date): number {
   return Math.max(1, Math.ceil((next - now.getTime()) / 1000));
 }
 
-/** Emails the team at most once per day for each kind. Never throws. */
+/**
+ * Emails the team at most once per day for each kind. Never throws. If the
+ * email fails it is not tried again that day: the day's mark is already set.
+ */
 async function alertOnce(
   day: string,
   kind: "warning" | "reached",
@@ -172,12 +183,16 @@ async function alertOnce(
  * Increment first, compare after, and hand the increment back when over: two
  * requests at the boundary can never both take the last places. If Redis does
  * not answer in time the jobs are allowed and a warning is logged.
+ *
+ * Returns the day the jobs were counted on, to pass to releasePreviewJobs so a
+ * hand-back after midnight still goes to the right day. Returns null when
+ * nothing was counted.
  */
 export async function reservePreviewJobs(
   jobs: number,
   now: Date = new Date()
-): Promise<void> {
-  if (jobs <= 0) return;
+): Promise<string | null> {
+  if (jobs <= 0) return null;
   const cap = config.dailyPreviewJobCap;
   const day = utcDay(now);
   const key = `usage:preview-jobs:${day}`;
@@ -189,7 +204,7 @@ export async function reservePreviewJobs(
     used = await withinLimit(redisClient.incrby(key, jobs));
   } catch (err) {
     logger.warn({ err }, "Daily preview cap unavailable; allowing the jobs");
-    return;
+    return null;
   }
 
   if (used > cap) {
@@ -209,18 +224,26 @@ export async function reservePreviewJobs(
   else if (used >= Math.ceil(cap * PREVIEW_CAP_WARNING_SHARE)) {
     void alertOnce(day, "warning", used, cap);
   }
+  return day;
 }
 
-/** Gives back jobs taken by reservePreviewJobs that were then not started. Never throws. */
+/**
+ * Gives back jobs taken by reservePreviewJobs that were then not started. Pass
+ * the day that reservePreviewJobs returned; with null nothing was counted, so
+ * nothing is handed back. Never throws.
+ */
 export async function releasePreviewJobs(
   jobs: number,
-  now: Date = new Date()
+  day: string | null
 ): Promise<void> {
-  if (jobs <= 0) return;
+  if (jobs <= 0 || !day) return;
+  const key = `usage:preview-jobs:${day}`;
   try {
-    await withinLimit(
-      redisClient.decrby(`usage:preview-jobs:${utcDay(now)}`, jobs)
-    );
+    const left = await withinLimit(redisClient.decrby(key, jobs));
+    // Never leave a negative count, and never a count without an expiry.
+    if (left < 0) {
+      await withinLimit(redisClient.set(key, 0, "EX", PREVIEW_CAP_KEY_SECONDS));
+    }
   } catch (err) {
     logger.warn({ err }, "Could not hand back unused preview job count");
   }

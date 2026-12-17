@@ -19,10 +19,7 @@ vi.mock("../../src/utils/usageLimiter.js", async () => {
   return { ...real, hitLimit: limiter.hitLimit };
 });
 
-import {
-  limitUploadUrlPerSession,
-  limitUsage,
-} from "../../src/middlewares/limitUsage.js";
+import { limitUsage } from "../../src/middlewares/limitUsage.js";
 import { errorHandler } from "../../src/middlewares/errorHandler.js";
 import { TooManyRequestsError } from "../../src/utils/errors.js";
 import { USAGE_LIMITS } from "../../src/config/usageLimits.js";
@@ -89,36 +86,6 @@ describe("limitUsage (per visitor address)", () => {
     } as never;
     await limitUsage("generate")(forged, {} as never, next);
     expect(limiter.hitLimit.mock.calls[0]![1]).toBe("1.2.3.4");
-  });
-});
-
-describe("limitUploadUrlPerSession", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    limiter.hitLimit.mockResolvedValue({ allowed: true, retryAfterSeconds: 0 });
-  });
-
-  it("is on even when the address switch is off, and keyed by session not address", async () => {
-    settings.usageLimitIpEnabled = false;
-    const next = vi.fn();
-    await limitUploadUrlPerSession(req("1.2.3.4", "sess-9"), {} as never, next);
-    expect(limiter.hitLimit).toHaveBeenCalledWith(
-      "upload-url-session",
-      "sess-9",
-      10,
-      3600
-    );
-    expect(next).toHaveBeenCalledWith();
-  });
-
-  it("refuses the eleventh link for one session", async () => {
-    limiter.hitLimit.mockResolvedValue({
-      allowed: false,
-      retryAfterSeconds: 30,
-    });
-    const next = vi.fn();
-    await limitUploadUrlPerSession(req("1.2.3.4"), {} as never, next);
-    expect(next.mock.calls[0]![0]).toBeInstanceOf(TooManyRequestsError);
   });
 });
 

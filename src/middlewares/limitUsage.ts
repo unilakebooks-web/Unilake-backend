@@ -1,9 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { config } from "../config/env.js";
 import {
-  MAX_UPLOAD_URLS_PER_SESSION,
   TOO_MANY_REQUESTS_MESSAGE,
-  UPLOAD_URL_SESSION_WINDOW_SECONDS,
   USAGE_LIMITS,
   type UsageLimitName,
 } from "../config/usageLimits.js";
@@ -38,35 +36,3 @@ export const limitUsage =
       next(err);
     }
   };
-
-/**
- * Limits upload links per book. Always on: it counts the session, not the
- * address, so it holds even when the address cannot be trusted.
- */
-export async function limitUploadUrlPerSession(
-  req: Request,
-  _res: Response,
-  next: NextFunction
-) {
-  try {
-    const sessionId = String(req.params.sessionId ?? "");
-    if (!sessionId) return next();
-    const result = await hitLimit(
-      "upload-url-session",
-      sessionId,
-      MAX_UPLOAD_URLS_PER_SESSION,
-      UPLOAD_URL_SESSION_WINDOW_SECONDS
-    );
-    if (!result.allowed) {
-      return next(
-        new TooManyRequestsError(
-          TOO_MANY_REQUESTS_MESSAGE,
-          result.retryAfterSeconds
-        )
-      );
-    }
-    next();
-  } catch (err) {
-    next(err);
-  }
-}
