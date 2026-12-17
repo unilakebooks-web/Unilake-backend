@@ -18,6 +18,10 @@ export const USAGE_LIMITS = {
   createSession: { max: 20, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
   uploadUrl: { max: 30, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
   generate: { max: 10, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+  // The feedback and contact forms: a real person sends one or two a day, and
+  // an office or a mobile network can share one address.
+  feedbackForm: { max: 5, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+  contactForm: { max: 5, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
 } as const;
 
 export type UsageLimitName = keyof typeof USAGE_LIMITS;
@@ -48,10 +52,31 @@ export const PREVIEW_CAP_WARNING_SHARE = 0.8;
 export const PREVIEW_CAP_KEY_SECONDS = 2 * 24 * 60 * 60;
 
 // ============================================================
+// FEEDBACK AND CONTACT FORMS
+// ============================================================
+//
+// The most rows each form can add per day over all visitors (always on). The
+// day is a fixed window that starts at the first message and ends 24 hours
+// later, not a sliding window. So a flood cannot fill the database, whoever
+// is sending it.
+export const FORM_DAILY_CAP = 300;
+export const FORM_DAILY_WINDOW_SECONDS = 24 * 60 * 60;
+
+// A form sent faster than a person can read and type is a script. The page
+// reports how long it was open; this is a weak signal, so it is only used to
+// quietly drop the message, never to show an error. It is kept low on purpose:
+// the time runs from when the form appears, and a phone that autofills the
+// contact details plus a pasted message can send in under 3 seconds, and that
+// real customer must not be dropped. An instant script is still caught.
+export const FORM_MIN_FILL_MILLISECONDS = 1000;
+
+// ============================================================
 // WORDING
 // ============================================================
 export const TOO_MANY_REQUESTS_MESSAGE =
   "Too many requests, please try again in a few minutes.";
+export const FORM_BUSY_MESSAGE =
+  "We are receiving a lot of messages right now. Please email us at support@unilakekids.com instead.";
 export const BUSY_TODAY_MESSAGE =
   "We are very busy today. Please try again tomorrow, or contact us through the Contact page.";
 
