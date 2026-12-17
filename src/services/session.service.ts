@@ -94,6 +94,38 @@ export const EXPIRY_EXEMPT_STATUSES: OrderSessionStatus[] = [
   "COMPLETED",
 ];
 
+/**
+ * Statuses in which the book's details (name, cover, address, notification
+ * email) can no longer be changed through the book link: the customer has paid
+ * and the book is printing or shipped. Kept apart from POST_PAYMENT_STATUSES
+ * and EXPIRY_EXEMPT_STATUSES on purpose, because those also drive the
+ * regeneration cap and expiry. A FAILED session is locked too when its order
+ * has moved past CREATED (checked in updateOrderSession). To change which
+ * statuses are locked, change this list only.
+ */
+export const FIELDS_LOCKED_STATUSES: OrderSessionStatus[] = [
+  ...POST_PAYMENT_STATUSES,
+  "COMPILING_PDF",
+  "PDF_FAILED",
+  "SHIPMENT_QUEUED",
+  "SHIPMENT_FAILED",
+  "COMPLETED",
+];
+
+/**
+ * Statuses in which updateOrderSession writes only if the status is still the
+ * one it read. Payment can only start from AWAITING_PAYMENT, and checkout moves
+ * PREVIEW_READY to AWAITING_PAYMENT, so these are the statuses where an edit can
+ * race a payment. In the earlier statuses a background worker moves the session
+ * on its own (PHOTO_UPLOADED to GENERATING_PREVIEW to PREVIEW_READY), and that
+ * must not turn an ordinary edit into a conflict.
+ */
+const STATUS_GUARDED_EDIT_STATUSES: OrderSessionStatus[] = [
+  "PREVIEW_READY",
+  "AWAITING_PAYMENT",
+  "FAILED",
+];
+
 /** BullMQ's hard ceiling on `priority` (2^21 − 1). Anything above throws on add. */
 const MAX_BULLMQ_PRIORITY = 2_097_151;
 
@@ -433,14 +465,29 @@ export async function updateOrderSession(
   // Post-payment lock: once the customer has paid (or is at the Razorpay modal),
   // these fields are frozen. childName/pronounKey/age are baked into the paid
   // images, coverType was priced at checkout, shipping was snapshotted onto the
-  // Order row. notificationEmail stays editable - it's never printed.
+  // Order row. notificationEmail stays editable until payment (it's never
+  // printed), then it is frozen too: see isPaidLocked below.
   // At the modal (AWAITING_PAYMENT) only the delivery address may still change, in the
   // same country: changeAddressOfUnpaidOrder above handles that before this block.
   const isLocked =
     session.status === "AWAITING_PAYMENT" ||
     POST_PAYMENT_STATUSES.includes(session.status);
 
-  if (isLocked) {
+  // Paid or later: nothing at all may change through the book link, including
+  // the notification email. A FAILED session may be a paid book whose pages
+  // failed, so it counts as paid when its order has moved past CREATED. This is
+  // wider than isFailedAfterPayment (regeneration caps) on purpose: an order that
+  // is cancelled or confirmed must not have its name or address rewritten either.
+  let isPaidLocked = FIELDS_LOCKED_STATUSES.includes(session.status);
+  if (!isPaidLocked && session.status === "FAILED") {
+    const order = await prisma.order.findUnique({
+      where: { orderSessionId: session.id },
+      select: { status: true },
+    });
+    isPaidLocked = order !== null && order.status !== "CREATED";
+  }
+
+  if (isLocked || isPaidLocked) {
     // These names also exist in ADDRESS_FIELDS and in the copy lines further down: keep them in step.
     const lockedFields: (keyof UpdateSessionInput)[] = [
       "childName",
@@ -455,6 +502,7 @@ export async function updateOrderSession(
       "shippingZip",
       "shippingCountry",
       "shippingPhone",
+      ...(isPaidLocked ? (["notificationEmail"] as const) : []),
     ];
 
     const attemptedLockedEdits = lockedFields.filter(
@@ -462,6 +510,12 @@ export async function updateOrderSession(
     );
 
     if (attemptedLockedEdits.length > 0) {
+      if (isPaidLocked) {
+        // The customer sees this text, so it names no status or field.
+        throw new ConflictError(
+          "This order can no longer be changed here. Please contact us if something needs to change."
+        );
+      }
       throw new ConflictError(
         `Cannot edit ${attemptedLockedEdits.join(", ")}: session is at status ${session.status} and these fields are locked at checkout. Only notificationEmail can be updated.`
       );
@@ -489,10 +543,21 @@ export async function updateOrderSession(
   if (input.shippingPhone !== undefined)
     data.shippingPhone = input.shippingPhone;
 
-  return prisma.orderSession.update({
-    where: { id: sessionId },
+  // Guarded by the status the lock decision used, so an edit that raced a
+  // payment or a status change is refused instead of written after the lock.
+  // Only in the statuses listed in STATUS_GUARDED_EDIT_STATUSES.
+  const { count } = await prisma.orderSession.updateMany({
+    where: STATUS_GUARDED_EDIT_STATUSES.includes(session.status)
+      ? { id: sessionId, status: session.status }
+      : { id: sessionId },
     data,
   });
+  if (count !== 1) {
+    throw new ConflictError(
+      "This order changed while the details were being saved. Please reload the page and try again."
+    );
+  }
+  return prisma.orderSession.findUniqueOrThrow({ where: { id: sessionId } });
 }
 
 export const getOrderSessionId = async (sessionId: string) => {
