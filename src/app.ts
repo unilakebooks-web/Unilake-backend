@@ -13,6 +13,8 @@ import userRouter from "./routes/user.js";
 import { requireLoggedIn } from "./middlewares/requireLoggedIn.js";
 import webhookRouter from "./routes/webhooks.js";
 import internalRouter from "./routes/internal.js";
+import { isAllowedOrigin } from "./utils/corsOrigin.js";
+import { config } from "./config/env.js";
 
 (BigInt.prototype as any).toJSON = function () {
   return this.toString();
@@ -20,12 +22,6 @@ import internalRouter from "./routes/internal.js";
 
 const app = express();
 app.set("trust proxy", 1);
-
-const allowedOrigins = [
-  "https://www.unilakekids.com",   // canonical production frontend
-  "https://unilakekids.com",       // apex - redirects to www, but be safe
-  "http://localhost:3000",         // local dev
-];
 
 // app.use(
 //   pinoHttp({
@@ -37,17 +33,11 @@ app.use(
     origin(origin, callback) {
       // No Origin header = same-origin navigation, curl, or Render's health check.
       if (!origin) return callback(null, true);
-      if (allowedOrigins.includes(origin)) return callback(null, true);
+      if (isAllowedOrigin(origin, config.nodeEnv)) return callback(null, true);
 
-      // Vercel preview deployments get a fresh URL per branch.
-      // Public endpoints will work from these; anything needing a login will not
-      // (the cookie is scoped to .unilakekids.com). Drop this block if you don't
-      // want previews talking to production data.
-      if (/^https:\/\/unilake-frontend-[a-z0-9-]+\.vercel\.app$/.test(origin)) {
-        return callback(null, true);
-      }
-
-      return callback(new Error(`Not allowed by CORS: ${origin}`));
+      // Unknown address: answer without CORS headers so the browser refuses to
+      // share the reply. Not an error, so it is not logged as one.
+      return callback(null, false);
     },
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     credentials: true,
