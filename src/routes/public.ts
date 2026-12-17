@@ -6,6 +6,7 @@ import {
 import { validateBody } from "../middlewares/validateBody.js";
 import { requireLoggedIn } from "../middlewares/requireLoggedIn.js";
 import { limitUsage } from "../middlewares/limitUsage.js";
+import { guardForm } from "../middlewares/guardForm.js";
 import { createSessionSchema, photoUploadUrlSchema, photoConfirmSchema, updateSessionSchema   } from "../validators/session.schema.js";
 import { createPhotoUploadUrlHandler, createSessionHandler,getSessionHandler, updateSessionHandler, confirmSessionPhotoHandler, generateSessionHandler, regeneratePageHandler, attachUserHandler } from "../controllers/session.controller.js";
 import { initiateCheckoutHandler } from "../controllers/checkout.controller.js";
@@ -134,7 +135,7 @@ router.get("/site-settings", getPublicSiteSettingHandler);
 
 // feedback - anonymous book suggestions from the homepage block. No contact
 // details by design; see contact-enquiries below for the /contact form.
-router.post("/feedbacks", validateBody(createFeedbackSchema), createFeedbackHandler);
+router.post("/feedbacks", validateBody(createFeedbackSchema), guardForm("feedbackForm"), createFeedbackHandler);
 
 
 // contact enquiries - the /contact form. Separate endpoint and separate table
@@ -142,6 +143,7 @@ router.post("/feedbacks", validateBody(createFeedbackSchema), createFeedbackHand
 router.post(
   "/contact-enquiries",
   validateBody(createContactEnquirySchema),
+  guardForm("contactForm"),
   createContactEnquiryHandler
 );
 
