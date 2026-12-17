@@ -52,7 +52,7 @@ export const auth = betterAuth({
       : { enabled: false },
   },
   trustedOrigins: [
-    "http://localhost:3000",
+    ...(isProd ? [] : ["http://localhost:3000"]),
     "https://www.unilakekids.com",
     "https://unilakekids.com",
   ],
