@@ -116,9 +116,11 @@ describe("connection caps", () => {
   });
 
   it("frees a slot when a socket closes", async () => {
-    const first = [await connect(), await connect(), await connect()];
-    const gone = closed(first[0].ws!);
-    first[0].ws!.close();
+    const [a, b, c] = [await connect(), await connect(), await connect()];
+    expect(b!.ws).toBeDefined();
+    expect(c!.ws).toBeDefined();
+    const gone = closed(a!.ws!);
+    a!.ws!.close();
     await gone;
     await wait(20);
     expect((await connect()).ws).toBeDefined();

@@ -37,7 +37,6 @@ export function isForeignWrite(
   return !isAllowedOrigin(origin, nodeEnv);
 }
 
-
 // True for a request a page on another website sent, judged by the Sec-Fetch-Site
 // header that browsers add themselves and pages cannot change. It covers browsers
 // that leave Origin off some requests. Data-changing requests are refused, and so

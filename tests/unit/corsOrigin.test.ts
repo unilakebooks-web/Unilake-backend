@@ -117,10 +117,14 @@ describe("cross-site marked requests", () => {
     expect(isCrossSiteRequest("cross-site", "GET", "/api/admin")).toBe(true);
   });
 
+  it("refuses every read under the admin routes, a preflight included", async () => {
+    const { isCrossSiteRequest } = await import("../../src/utils/corsOrigin.js");
+    expect(isCrossSiteRequest("cross-site", "OPTIONS", "/api/admin/x")).toBe(true);
+  });
+
   it("allows everything else", async () => {
     const { isCrossSiteRequest } = await import("../../src/utils/corsOrigin.js");
     expect(isCrossSiteRequest("cross-site", "GET", "/api/public/comics")).toBe(false);
-    expect(isCrossSiteRequest("cross-site", "OPTIONS", "/api/admin/x")).toBe(false);
     expect(isCrossSiteRequest("cross-site", "GET", "/api/administrator")).toBe(false);
     expect(isCrossSiteRequest("same-site", "POST", "/api/admin/x")).toBe(false);
     expect(isCrossSiteRequest("none", "POST", "/api/admin/x")).toBe(false);
