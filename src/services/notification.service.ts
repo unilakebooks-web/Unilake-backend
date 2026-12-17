@@ -843,3 +843,29 @@ export async function notifyPaidAfterDeletion(
     renderEmailShell(renderPaidAfterDeletionBody({ childName: session.childName }))
   );
 }
+
+
+/**
+ * Tells the team that the day's free preview page count has reached a share of
+ * the daily cap ("warning") or the cap itself ("reached"). Goes to the support
+ * inbox, never throws.
+ */
+export async function notifyPreviewCapAlert(
+  kind: "warning" | "reached",
+  used: number,
+  cap: number
+): Promise<NotifyResult> {
+  const headline =
+    kind === "reached"
+      ? "The daily limit of free preview pages has been reached"
+      : "Free preview pages today are close to the daily limit";
+  const body = `
+    <p style="margin:0 0 16px 0;">${escapeHtml(headline)}.</p>
+    <p style="margin:0 0 16px 0;">Free preview pages accepted today (UTC): <strong>${escapeHtml(String(used))}</strong> of <strong>${escapeHtml(String(cap))}</strong>.</p>
+    <p style="margin:0;">${
+      kind === "reached"
+        ? "New free previews and regenerations are refused until tomorrow (UTC). Paid books are not affected. To allow more, raise the daily limit setting."
+        : "If this is a normal busy day, consider raising the daily limit setting before it is reached."
+    }</p>`;
+  return safeSend(SUPPORT_EMAIL, headline, renderEmailShell(body));
+}

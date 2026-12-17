@@ -15,6 +15,10 @@ vi.mock("../../src/lib/logger.js", () => ({
 }));
 vi.mock("../../src/lib/r2.js", () => ({}));
 vi.mock("../../src/services/notification.service.js", () => ({}));
+vi.mock("../../src/utils/usageLimiter.js", () => ({
+  reservePreviewJobs: vi.fn(),
+  releasePreviewJobs: vi.fn(),
+}));
 vi.mock("../../src/jobs/queues.js", () => ({
   sdGenerationQueue: queueMock,
   shiprocketQueue: queueMock,

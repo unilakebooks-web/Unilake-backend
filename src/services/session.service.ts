@@ -28,6 +28,7 @@ import {
 import { pdfCompilationQueue } from "../jobs/queues.js";
 import type { SendToPrintInput } from "../validators/sendToPrint.schema.js";
 import { notifySentToPrint } from "./notification.service.js";
+import { releasePreviewJobs, reservePreviewJobs } from "../utils/usageLimiter.js";
 import { couponSummary } from "../utils/couponSummary.js";
 import { SAMPLE_REFUSAL_MESSAGE } from "../config/sample.js";
 import {
@@ -870,6 +871,10 @@ async function enqueuePreviewGenerationJobs(
   // previewPages would silently attach the wrong priority to the wrong page.
   const pageById = new Map(previewPages.map((page) => [page.id, page]));
 
+  // Free preview pages share one daily allowance. A refusal here leaves the
+  // rows QUEUED and the session status unchanged, so the customer can retry.
+  await reservePreviewJobs(rowsToEnqueue.length);
+
   await addPageJobs(
     rowsToEnqueue.map((row) => ({
       pageVersionId: row.id,
@@ -1013,6 +1018,10 @@ export async function regeneratePage(sessionId: string, pageNumber: number) {
     ? MAX_VARIANTS_AFTER_PAYMENT
     : MAX_VARIANTS_BEFORE_PAYMENT;
 
+  // Free preview pages share one daily allowance; the pages of a paid book never count.
+  // Taken before the row is created so a refusal leaves nothing behind.
+  if (!hasPaid) await reservePreviewJobs(1);
+
   // Count + cap check + row creation all in one transaction.
   // Prevents variantIndex races if the user double-clicks regenerate.
 
@@ -1035,6 +1044,10 @@ export async function regeneratePage(sessionId: string, pageNumber: number) {
         status: "QUEUED",
       },
     });
+  }).catch(async (err) => {
+    // No new page was started, so the allowance is handed back.
+    if (!hasPaid) await releasePreviewJobs(1);
+    throw err;
   });
 
   // A FAILED session is regeneratable, but maybeMarkPreviewComplete only flips

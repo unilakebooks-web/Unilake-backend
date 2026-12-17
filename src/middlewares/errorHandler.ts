@@ -40,6 +40,12 @@ export const errorHandler = (
    ? "An unexpected error occurred on the server."
    : err.message
 
+   // A refused request says when to try again.
+   const retryAfterSeconds = (err as { retryAfterSeconds?: number }).retryAfterSeconds;
+   if (statusCode === 429 && retryAfterSeconds) {
+       res.setHeader("Retry-After", String(Math.ceil(retryAfterSeconds)));
+   }
+
    // 5. return the request
    res.status(statusCode).json({
     success : false,

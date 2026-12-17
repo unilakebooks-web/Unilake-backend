@@ -65,3 +65,19 @@ export class ConflictError extends AppError {
     super(message, 409, "CONFLICT");
   }
 }
+
+/**
+ * 429 Too Many Requests - A visitor, or all visitors together, used up a usage limit.
+ * retryAfterSeconds becomes the Retry-After header (see errorHandler).
+ */
+export class TooManyRequestsError extends AppError {
+  public readonly retryAfterSeconds: number;
+
+  constructor(
+    message = "Too many requests, please try again in a few minutes.",
+    retryAfterSeconds = 60
+  ) {
+    super(message, 429, "RATE_LIMITED");
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
