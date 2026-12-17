@@ -1,0 +1,133 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+const prismaMock = vi.hoisted(() => ({
+  orderSession: { findUnique: vi.fn(), update: vi.fn() },
+}));
+const r2Mock = vi.hoisted(() => ({
+  getObjectInfo: vi.fn(),
+  readObjectHead: vi.fn(),
+  deleteFile: vi.fn(),
+}));
+const queueMock = vi.hoisted(() => ({ addBulk: vi.fn(), add: vi.fn() }));
+
+vi.mock("../../src/lib/prisma.js", () => ({ prisma: prismaMock }));
+vi.mock("../../src/lib/logger.js", () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}));
+vi.mock("../../src/lib/r2.js", () => r2Mock);
+vi.mock("../../src/services/notification.service.js", () => ({}));
+vi.mock("../../src/jobs/queues.js", () => ({
+  sdGenerationQueue: queueMock,
+  shiprocketQueue: queueMock,
+  pdfCompilationQueue: queueMock,
+}));
+
+import { confirmSessionPhoto } from "../../src/services/session.service.js";
+import {
+  MAX_PHOTO_BYTES,
+  MIN_PHOTO_BYTES,
+} from "../../src/config/photoUpload.js";
+import { ValidationError } from "../../src/utils/errors.js";
+
+const key = "sessions/s1/photo-1.jpg";
+const jpegHead = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46]);
+const pngHead = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  prismaMock.orderSession.findUnique.mockResolvedValue({
+    id: "s1",
+    status: "CREATED",
+    expiresAt: new Date(Date.now() + 3600_000),
+    filesDeletedAt: null,
+    photoDeletedAt: null,
+  });
+  prismaMock.orderSession.update.mockResolvedValue({
+    id: "s1",
+    status: "PHOTO_UPLOADED",
+  });
+  r2Mock.getObjectInfo.mockResolvedValue({ contentLength: 3_000_000 });
+  r2Mock.readObjectHead.mockResolvedValue(jpegHead);
+  r2Mock.deleteFile.mockResolvedValue(undefined);
+});
+
+describe("confirmSessionPhoto stored file checks", () => {
+  it("accepts a real photo and saves it", async () => {
+    const result = await confirmSessionPhoto("s1", key);
+    expect(result.session.status).toBe("PHOTO_UPLOADED");
+    expect(prismaMock.orderSession.update).toHaveBeenCalledTimes(1);
+    expect(r2Mock.deleteFile).not.toHaveBeenCalled();
+  });
+
+  it("refuses when nothing was uploaded and leaves the session unchanged", async () => {
+    r2Mock.getObjectInfo.mockResolvedValue(null);
+    await expect(confirmSessionPhoto("s1", key)).rejects.toThrow(
+      ValidationError
+    );
+    expect(prismaMock.orderSession.update).not.toHaveBeenCalled();
+  });
+
+  it("accepts exactly the minimum and maximum sizes", async () => {
+    for (const size of [MIN_PHOTO_BYTES, MAX_PHOTO_BYTES]) {
+      r2Mock.getObjectInfo.mockResolvedValue({ contentLength: size });
+      await expect(confirmSessionPhoto("s1", key)).resolves.toBeDefined();
+    }
+  });
+
+  it.each([0, 1, MIN_PHOTO_BYTES - 1, MAX_PHOTO_BYTES + 1])(
+    "refuses size %i and deletes the file",
+    async (size) => {
+      r2Mock.getObjectInfo.mockResolvedValue({ contentLength: size });
+      await expect(confirmSessionPhoto("s1", key)).rejects.toThrow(
+        ValidationError
+      );
+      expect(r2Mock.deleteFile).toHaveBeenCalledWith("private", key);
+      expect(prismaMock.orderSession.update).not.toHaveBeenCalled();
+    }
+  );
+
+  it("refuses a file whose bytes are not a photo and deletes it", async () => {
+    r2Mock.readObjectHead.mockResolvedValue(
+      Buffer.from("<svg xmlns='x'></svg>")
+    );
+    await expect(confirmSessionPhoto("s1", key)).rejects.toThrow(
+      ValidationError
+    );
+    expect(r2Mock.deleteFile).toHaveBeenCalledWith("private", key);
+    expect(prismaMock.orderSession.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses when the bytes do not match the extension in the key", async () => {
+    r2Mock.readObjectHead.mockResolvedValue(pngHead);
+    await expect(confirmSessionPhoto("s1", key)).rejects.toThrow(
+      ValidationError
+    );
+    expect(r2Mock.deleteFile).toHaveBeenCalled();
+  });
+
+  it("still refuses when the best effort delete fails", async () => {
+    r2Mock.getObjectInfo.mockResolvedValue({
+      contentLength: MAX_PHOTO_BYTES + 1,
+    });
+    r2Mock.deleteFile.mockRejectedValue(new Error("down"));
+    await expect(confirmSessionPhoto("s1", key)).rejects.toThrow(
+      ValidationError
+    );
+  });
+
+  it("refuses a key from another session before touching storage", async () => {
+    await expect(
+      confirmSessionPhoto("s1", "sessions/other/photo-1.jpg")
+    ).rejects.toThrow(ValidationError);
+    expect(r2Mock.getObjectInfo).not.toHaveBeenCalled();
+  });
+
+  it("surfaces a storage error other than not found and changes nothing", async () => {
+    r2Mock.getObjectInfo.mockRejectedValue(new Error("storage unavailable"));
+    await expect(confirmSessionPhoto("s1", key)).rejects.toThrow(
+      "storage unavailable"
+    );
+    expect(prismaMock.orderSession.update).not.toHaveBeenCalled();
+    expect(r2Mock.deleteFile).not.toHaveBeenCalled();
+  });
+});

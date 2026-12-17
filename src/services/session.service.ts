@@ -14,7 +14,9 @@ import type {
 import { Prisma } from "../generated/prisma/client.js";
 import { PDFDocument } from "pdf-lib";
 import sharp from "sharp";
-import { downloadFileToBuffer, getKeyFromPublicUrl,  uploadFile, getPublicUrl, getSignedUploadUrl } from "../lib/r2.js";
+import { downloadFileToBuffer, getKeyFromPublicUrl,  uploadFile, getPublicUrl, getSignedUploadUrl, deleteFile, getObjectInfo, readObjectHead } from "../lib/r2.js";
+import { MAX_PHOTO_BYTES, MIN_PHOTO_BYTES, PHOTO_SIGNATURE_BYTES } from "../config/photoUpload.js";
+import { detectPhotoKind, photoKindFromKey } from "../utils/imageSignature.js";
 import { shiprocketQueue } from "../jobs/queues.js";
 import type {
   OrderSession,
@@ -723,6 +725,33 @@ export async function confirmSessionPhoto(sessionId: string, key: string) {
     throw new ValidationError(
       "The provided key does not belong to this session."
     );
+  }
+
+  // R2 cannot limit an upload's size or type when the browser sends it, so the stored
+  // file is checked here. A refused file is deleted so it does not sit in storage.
+  const refusePhoto = async (message: string): Promise<never> => {
+    try {
+      await deleteFile("private", key);
+    } catch (error) {
+      logger.warn({ sessionId, key, err: error }, "confirmSessionPhoto: could not delete a refused photo");
+    }
+    throw new ValidationError(message);
+  };
+
+  const info = await getObjectInfo("private", key);
+  if (!info) {
+    throw new ValidationError("The photo was not uploaded. Please try again.");
+  }
+  if (info.contentLength > MAX_PHOTO_BYTES) {
+    return refusePhoto("The photo is too large. Please choose a smaller photo.");
+  }
+  if (info.contentLength < MIN_PHOTO_BYTES) {
+    return refusePhoto("The photo could not be read. Please choose another photo.");
+  }
+  const head = await readObjectHead("private", key, PHOTO_SIGNATURE_BYTES);
+  const detectedKind = detectPhotoKind(head);
+  if (!detectedKind || detectedKind !== photoKindFromKey(key)) {
+    return refusePhoto("Please upload a JPG, PNG or WebP photo.");
   }
 
   const updatedSession = await prisma.orderSession.update({
