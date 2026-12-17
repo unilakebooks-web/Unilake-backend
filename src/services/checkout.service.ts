@@ -154,9 +154,16 @@ export async function initiateCheckout(
       // else changed the session after this point.
       const convergedAt = new Date();
       const { count: converged } = await prisma.orderSession.updateMany({
-        where: { id: sessionId, status: "PREVIEW_READY" },
+        where: { id: sessionId, status: "PREVIEW_READY", updatedAt: session.updatedAt },
         data: { status: "AWAITING_PAYMENT", updatedAt: convergedAt },
       });
+      // Nothing matched although the session was read as PREVIEW_READY: it was edited since the
+      // read, so the customer retries instead of this write hiding that edit from the repricing.
+      if (!converged && session.status === "PREVIEW_READY") {
+        throw new ConflictError(
+          "Your details changed while the payment was being prepared. Reload the page and try again."
+        );
+      }
 
       logger.info(
         { sessionId, orderId: session.order.id, razorpayOrderId: session.order.razorpayOrderId },

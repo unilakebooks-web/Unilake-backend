@@ -3,16 +3,17 @@ import { Prisma } from "../../src/generated/prisma/client.js";
 
 const prismaMock = vi.hoisted(() => ({
   orderSession: { findUnique: vi.fn(), updateMany: vi.fn() },
-  order: { create: vi.fn(), updateMany: vi.fn(), findUniqueOrThrow: vi.fn() },
+  order: { create: vi.fn() },
   siteSetting: { findUnique: vi.fn() },
   country: { findUnique: vi.fn() },
   pricingRule: { findUnique: vi.fn() },
-  couponRedemption: { findUnique: vi.fn(), updateMany: vi.fn() },
   $transaction: vi.fn(),
-  $queryRaw: vi.fn(),
 }));
 const razorpayMock = vi.hoisted(() => ({ orders: { create: vi.fn() } }));
-const repriceMock = vi.hoisted(() => ({ repriceUnpaidOrder: vi.fn() }));
+const repriceMock = vi.hoisted(() => ({
+  repriceUnpaidOrder: vi.fn(),
+  couponResponseFields: () => ({}),
+}));
 
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: prismaMock }));
 vi.mock("../../src/lib/logger.js", () => ({
@@ -35,6 +36,7 @@ vi.mock("../../src/services/session.service.js", () => ({
   assertFilesNotDeleted: vi.fn(),
 }));
 vi.mock("../../src/jobs/queues.js", () => ({}));
+vi.mock("../../src/services/couponCheckout.service.js", () => repriceMock);
 
 import { initiateCheckout } from "../../src/services/checkout.service.js";
 import { ConflictError } from "../../src/utils/errors.js";
@@ -148,5 +150,54 @@ describe("checkout while the session is edited", () => {
     expect(out.razorpayOrderId).toBe("rzp_1");
     expect(prismaMock.$transaction).not.toHaveBeenCalled();
     expect(razorpayMock.orders.create).not.toHaveBeenCalled();
+  });
+
+  describe("an existing unpaid order that drifted back to PREVIEW_READY", () => {
+    function arrangeDrifted() {
+      prismaMock.orderSession.findUnique.mockResolvedValue(
+        session({
+          order: {
+            id: "o1",
+            status: "CREATED",
+            razorpayOrderId: "rzp_1",
+            amount: new Prisma.Decimal("999"),
+            currency: "INR",
+            notificationEmail: "a@example.com",
+            couponCode: null,
+            listAmount: null,
+            discountAmount: new Prisma.Decimal("0"),
+          },
+        })
+      );
+    }
+
+    it("hands the repricing the stamped updatedAt when a coupon code is passed", async () => {
+      arrangeDrifted();
+      prismaMock.orderSession.updateMany.mockResolvedValue({ count: 1 });
+      repriceMock.repriceUnpaidOrder.mockResolvedValue({ orderId: "o1" });
+
+      await initiateCheckout("s1", { couponCode: "SAVE" });
+
+      const write = prismaMock.orderSession.updateMany.mock.calls[0]![0];
+      expect(write.where).toEqual({
+        id: "s1",
+        status: "PREVIEW_READY",
+        updatedAt: readAt,
+      });
+      const stamped = write.data.updatedAt as Date;
+      expect(stamped).toBeInstanceOf(Date);
+      const args = repriceMock.repriceUnpaidOrder.mock.calls[0]![0];
+      expect(args.session.updatedAt).toBe(stamped);
+    });
+
+    it("refuses with a conflict when the session changed since it was read", async () => {
+      arrangeDrifted();
+      prismaMock.orderSession.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(
+        initiateCheckout("s1", { couponCode: "SAVE" })
+      ).rejects.toBeInstanceOf(ConflictError);
+      expect(repriceMock.repriceUnpaidOrder).not.toHaveBeenCalled();
+    });
   });
 });
