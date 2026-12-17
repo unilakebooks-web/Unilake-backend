@@ -39,6 +39,7 @@ vi.mock("../../src/jobs/queues.js", () => ({}));
 vi.mock("../../src/services/couponCheckout.service.js", () => repriceMock);
 
 import { initiateCheckout } from "../../src/services/checkout.service.js";
+import { logger } from "../../src/lib/logger.js";
 import { ConflictError } from "../../src/utils/errors.js";
 
 const readAt = new Date("2026-12-17T10:00:00.000Z");
@@ -153,21 +154,20 @@ describe("checkout while the session is edited", () => {
   });
 
   describe("an existing unpaid order that drifted back to PREVIEW_READY", () => {
+    const orderRow = {
+      id: "o1",
+      status: "CREATED",
+      razorpayOrderId: "rzp_1",
+      amount: new Prisma.Decimal("999"),
+      currency: "INR",
+      notificationEmail: "a@example.com",
+      couponCode: null,
+      listAmount: null,
+      discountAmount: new Prisma.Decimal("0"),
+    };
     function arrangeDrifted() {
       prismaMock.orderSession.findUnique.mockResolvedValue(
-        session({
-          order: {
-            id: "o1",
-            status: "CREATED",
-            razorpayOrderId: "rzp_1",
-            amount: new Prisma.Decimal("999"),
-            currency: "INR",
-            notificationEmail: "a@example.com",
-            couponCode: null,
-            listAmount: null,
-            discountAmount: new Prisma.Decimal("0"),
-          },
-        })
+        session({ order: orderRow })
       );
     }
 
@@ -199,5 +199,70 @@ describe("checkout while the session is edited", () => {
       ).rejects.toBeInstanceOf(ConflictError);
       expect(repriceMock.repriceUnpaidOrder).not.toHaveBeenCalled();
     });
+
+    it("carries on with the fresh row when a second resume finds it already converged", async () => {
+      arrangeDrifted();
+      const convergedAt = new Date("2026-12-17T10:00:01.000Z");
+      prismaMock.orderSession.findUnique
+        .mockResolvedValueOnce(session({ order: orderRow }))
+        .mockResolvedValueOnce(
+          session({
+            status: "AWAITING_PAYMENT",
+            updatedAt: convergedAt,
+            order: orderRow,
+          })
+        );
+      prismaMock.orderSession.updateMany.mockResolvedValue({ count: 0 });
+      repriceMock.repriceUnpaidOrder.mockResolvedValue(null);
+
+      const out = await initiateCheckout("s1", { couponCode: "SAVE" });
+
+      expect(out.orderId).toBe("o1");
+      expect(out.razorpayOrderId).toBe("rzp_1");
+      expect(out.amount).toBe(99900);
+      expect(prismaMock.orderSession.findUnique).toHaveBeenCalledTimes(2);
+      expect(
+        repriceMock.repriceUnpaidOrder.mock.calls[0]![0].session.updatedAt
+      ).toBe(convergedAt);
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+    });
+
+    it("still refuses when the re-read shows the session is still PREVIEW_READY", async () => {
+      arrangeDrifted();
+      prismaMock.orderSession.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(initiateCheckout("s1")).rejects.toBeInstanceOf(
+        ConflictError
+      );
+      expect(prismaMock.orderSession.findUnique).toHaveBeenCalledTimes(2);
+    });
+
+    it("refuses when the re-read shows a different state or order", async () => {
+      arrangeDrifted();
+      prismaMock.orderSession.findUnique
+        .mockResolvedValueOnce(session({ order: orderRow }))
+        .mockResolvedValueOnce(
+          session({
+            status: "AWAITING_PAYMENT",
+            order: { ...orderRow, id: "o2" },
+          })
+        );
+      prismaMock.orderSession.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(initiateCheckout("s1")).rejects.toBeInstanceOf(
+        ConflictError
+      );
+    });
+  });
+});
+
+describe("a conflict after the payment order was created", () => {
+  it("is logged as a warning, not an error", async () => {
+    arrangeFresh();
+    prismaMock.orderSession.updateMany.mockResolvedValue({ count: 0 });
+
+    await expect(initiateCheckout("s1")).rejects.toBeInstanceOf(ConflictError);
+    expect(logger.warn).toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
   });
 });
