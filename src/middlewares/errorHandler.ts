@@ -36,7 +36,8 @@ export const errorHandler = (
 
 
    // A request body that is not valid JSON, or is too large, is the caller's mistake: answer 400 or 413, not 500.
-   if (bodyMistake) {
+   const bodyErrorType = (err as { type?: string }).type;
+   if (bodyErrorType === "entity.parse.failed" || bodyErrorType === "entity.too.large") {
        const tooLarge = bodyErrorType === "entity.too.large";
        res.status(tooLarge ? 413 : 400).json({
            success: false,

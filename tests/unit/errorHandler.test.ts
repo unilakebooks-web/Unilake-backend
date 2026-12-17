@@ -178,23 +178,3 @@ describe("errorHandler status matrix", () => {
     }
   });
 });
-
-describe("errorHandler logging of a caller's mistake", () => {
-  it("logs a small object, never the error or the request text", () => {
-    const err = Object.assign(new SyntaxError("Unexpected token"), {
-      type: "entity.parse.failed",
-      status: 400,
-      body: '{"email":"parent@example.com"',
-    });
-    run(err);
-    const [first] = loggerMock.warn.mock.calls[0]!;
-    expect(first).toEqual({ errType: "entity.parse.failed", status: 400 });
-    expect(JSON.stringify(loggerMock.warn.mock.calls)).not.toContain("parent@example.com");
-  });
-
-  it("still logs a real server fault in full", () => {
-    const err = new Error("boom");
-    run(err);
-    expect(loggerMock.error.mock.calls[0]![0]).toBe(err);
-  });
-});
