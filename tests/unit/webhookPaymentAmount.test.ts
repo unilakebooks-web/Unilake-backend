@@ -165,6 +165,14 @@ describe("payment.captured amount check", () => {
     expect(loggerMock.error).not.toHaveBeenCalled();
   });
 
+  it("stores the message without the payer's details and still applies the payment", async () => {
+    await capture({ amount: 99900, currency: "INR", email: "a@example.com", contact: "+919999999999" });
+    const stored = prismaMock.webhookEvent.create.mock.calls[0]?.[0].data.payloadJson;
+    expect(stored.payload.payment.entity).toMatchObject({ order_id: RZP_ORDER, amount: 99900 });
+    expect(JSON.stringify(stored)).not.toMatch(/email|contact/);
+    expect(txMock.order.updateMany).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ["one unit lower", { amount: 99899, currency: "INR" }],
     ["one unit higher", { amount: 99901, currency: "INR" }],
