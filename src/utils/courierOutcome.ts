@@ -59,7 +59,8 @@ export function courierOutcome(
  * stays. Scans can arrive late or out of order: a stale "IN TRANSIT" (or a text
  * we do not know) must not wipe "cancelled" or "returned", and a parcel already
  * back with us is not "on its way back" again. A new outcome replaces the old
- * one, and so does "delivered", except for a parcel that is already back.
+ * one, and so does "delivered", except for a parcel that is already back. A
+ * failed order that already reads "delivered" keeps it too, until a new outcome.
  */
 export function keepsStoredOutcome(
   order: {
@@ -69,8 +70,15 @@ export function keepsStoredOutcome(
   incoming: string
 ): boolean {
   const current = courierOutcomeOfOrder(order);
-  if (!current) return false;
   const next = courierOutcome(incoming);
+  if (!current) {
+    // Delivered after all: staff must not go back to being told to refund.
+    return (
+      order.status === "SHIPROCKET_FAILED" &&
+      normaliseWord(order.trackingStatus ?? "") === "DELIVERED" &&
+      !next
+    );
+  }
   if (next) return current === "RETURNED" && next === "RETURNING";
   return current === "RETURNED" || normaliseWord(incoming) !== "DELIVERED";
 }

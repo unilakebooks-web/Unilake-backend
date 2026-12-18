@@ -245,6 +245,28 @@ describe("late scans on a parcel the courier ended", () => {
     });
   });
 
+  it.each([
+    ["IN TRANSIT", "DELIVERED"],
+    ["SOMETHING NEW", "DELIVERED"],
+    ["RTO INITIATED", "RTO INITIATED"],
+  ])(
+    "webhook %s on a failed order already delivered leaves %s",
+    async (scan, stored) => {
+      prismaMock.order.findFirst.mockResolvedValue(
+        failedOrder({ trackingStatus: "DELIVERED", awbNumber: "AWB1" })
+      );
+      prismaMock.order.updateMany.mockResolvedValue({ count: 0 });
+      await processShiprocketStatusUpdate({
+        awb: "AWB1",
+        current_status: scan,
+      });
+      expect(prismaMock.order.update).toHaveBeenCalledWith({
+        where: { id: ORDER_ID },
+        data: expect.objectContaining({ trackingStatus: stored }),
+      });
+    }
+  );
+
   it("refresh does not move a returned parcel back to on its way", async () => {
     prismaMock.order.findUnique.mockResolvedValue(
       failedOrder({ trackingStatus: "RTO DELIVERED", awbNumber: "AWB1" })
