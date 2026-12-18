@@ -25,6 +25,11 @@ import {
 import type { CoverType, OrderStatus } from "../generated/prisma/client.js";
 import { notifyAwbGenerated, notifyOrderDelivered } from "./notification.service.js";
 import {
+  courierEndedShipment,
+  keepsStoredOutcome,
+  normaliseWord,
+} from "../utils/courierOutcome.js";
+import {
   assertAddressSyncedForAwb,
   assertNoAddressChangeSince,
   closeAddressChangesAfterAwb,
@@ -327,6 +332,8 @@ export async function retryPhaseAForFailedOrder(orderId: string): Promise<{
       shiprocketOrderId: true,
       shiprocketShipmentId: true,
       orderSessionId: true,
+      trackingStatus: true,
+      awbNumber: true,
     },
   });
 
@@ -337,6 +344,16 @@ export async function retryPhaseAForFailedOrder(orderId: string): Promise<{
   if (order.status !== "SHIPROCKET_FAILED") {
     throw new ConflictError(
       `Order ${orderId} is ${order.status}, retry is only allowed on SHIPROCKET_FAILED`
+    );
+  }
+
+  // The courier cancelled, returned or lost the parcel: Shiprocket already has
+  // the order, so the recovery path below would flip it back to READY_TO_SHIP
+  // and the book would look ready to go while it is coming back. Nothing here
+  // can fix that; the admin decides what to do with the order.
+  if (courierEndedShipment(order)) {
+    throw new ConflictError(
+      "This parcel is already with the courier. Retrying Shiprocket would mark it ready to ship again. Check its tracking, then contact Shiprocket or refund the customer."
     );
   }
 
@@ -748,7 +765,7 @@ export async function processShiprocketStatusUpdate(
   }
 
   const rawStatus = (p.current_status ?? "").trim();
-  const normalized = rawStatus.toUpperCase();
+  const normalized = normaliseWord(rawStatus);
   const mappedStatus: OrderStatus | undefined =
     SHIPROCKET_STATUS_MAP[normalized];
   const eventTimestamp =
@@ -772,7 +789,10 @@ export async function processShiprocketStatusUpdate(
   await prisma.order.update({
     where: { id: order.id },
     data: {
-      trackingStatus: rawStatus,
+      // A late scan does not wipe what the courier already did to the parcel.
+      trackingStatus: keepsStoredOutcome(order, rawStatus)
+        ? order.trackingStatus
+        : rawStatus,
       trackingUpdatedAt: eventTimestamp,
     },
   });
@@ -992,7 +1012,9 @@ const TRACKING_FORWARD_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   GENERATED: [],
   CONFIRMED: [],
   READY_TO_SHIP: [],
-  SHIPROCKET_FAILED: [],
+  // Same sources as the webhook, so a return or cancellation whose webhook
+  // never arrived is caught when an admin refreshes tracking.
+  SHIPROCKET_FAILED: ["READY_TO_SHIP", "SHIPPED"],
   SHIPPED: ["READY_TO_SHIP"], // can only advance to SHIPPED from READY_TO_SHIP
   DELIVERED: ["READY_TO_SHIP", "SHIPPED"], // can advance to DELIVERED from either
   CANCELLED: [],
@@ -1021,6 +1043,7 @@ export async function refreshTrackingForOrder(
       id: true,
       status: true,
       awbNumber: true,
+      trackingStatus: true,
       shippedAt: true,
       deliveredAt: true,
     },
@@ -1070,7 +1093,7 @@ export async function refreshTrackingForOrder(
 
   // Tracked state: real data. Figure out what to write.
   const rawStatus = shiprocket.currentStatus;
-  const mappedStatus = SHIPROCKET_STATUS_MAP[rawStatus.toUpperCase()] ?? null;
+  const mappedStatus = SHIPROCKET_STATUS_MAP[normaliseWord(rawStatus)] ?? null;
 
   if (rawStatus && mappedStatus === null) {
     logger.warn(
@@ -1078,6 +1101,11 @@ export async function refreshTrackingForOrder(
       "[Shiprocket Service] Refresh tracking: Shiprocket status not in map, Order.status left unchanged"
     );
   }
+
+  // Same rule as the webhook: an older scan leaves the courier outcome in place.
+  const storedStatus = keepsStoredOutcome(order, rawStatus)
+    ? order.trackingStatus
+    : rawStatus || null;
 
   // Determine whether the mapped status is a valid forward transition.
   const canFlipStatus =
@@ -1089,13 +1117,13 @@ export async function refreshTrackingForOrder(
     await tx.order.update({
       where: { id: orderId },
       data: {
-        trackingStatus: rawStatus || null,
+        trackingStatus: storedStatus,
         courierName: shiprocket.courierName || null,
         trackingUrl: shiprocket.trackUrl || null,
         trackingUpdatedAt: now,
       },
     });
-    updated.trackingStatus = rawStatus || null;
+    updated.trackingStatus = storedStatus;
     updated.courierName = shiprocket.courierName || null;
     updated.trackingUrl = shiprocket.trackUrl || null;
 

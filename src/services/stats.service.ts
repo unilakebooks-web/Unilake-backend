@@ -29,6 +29,7 @@
 
 import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
+import { courierEndedShipment } from "../utils/courierOutcome.js";
 import {
   ABANDONED_CHECKOUT_HOURS,
   ALL_ORDER_STATUSES,
@@ -303,6 +304,7 @@ export async function getStatsSummary(range: StatsRange) {
     openEnquiries,
     recentOrderRows,
     topComics,
+    failedShipmentRows,
   ] = await Promise.all([
     // --- Money, range-filtered, split per currency -------------------------
     prisma.order.groupBy({
@@ -391,6 +393,14 @@ export async function getStatsSummary(range: StatsRange) {
     }),
 
     getTopComics(since),
+
+    // --- Failed shipments, to tell a courier cancel, return or loss from a
+    //     booking that never went through. Few rows by nature; the raw status
+    //     text is the only place the difference is stored.
+    prisma.order.findMany({
+      where: { status: "SHIPROCKET_FAILED" },
+      select: { status: true, trackingStatus: true, awbNumber: true },
+    }),
   ]);
 
   // --- Revenue, per currency -----------------------------------------------
@@ -460,6 +470,9 @@ export async function getStatsSummary(range: StatsRange) {
       // Both of these are read off the pipeline snapshot rather than costing
       // their own COUNT queries.
       shiprocketFailed: ordersByStatus.SHIPROCKET_FAILED,
+      // Part of shiprocketFailed, not added to it: the courier cancelled,
+      // returned or lost the parcel, so retrying Shiprocket is no use.
+      courierProblem: failedShipmentRows.filter(courierEndedShipment).length,
       awaitingCustomerSelection: ordersByStatus.GENERATED,
 
       awaitingDimensions,

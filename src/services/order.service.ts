@@ -1,14 +1,17 @@
 import { prisma } from "../lib/prisma.js";
 import { NotFoundError, ForbiddenError, ConflictError } from "../utils/errors.js";
 import { logger } from "../lib/logger.js";
-import {
-  toPublicStatus,
-  type PublicOrderStatus,
-} from "../utils/orderStatusMapping.js";
+import type { PublicOrderStatus } from "../utils/orderStatusMapping.js";
 import type { ListAdminOrdersQueryInput } from "../validators/order.schema.js";
 import type { Prisma } from "../generated/prisma/client.js";
 import { ADDRESS_HISTORY_SELECT, getAddressEditState } from "./orderAddress.service.js";
 import { AWAITING_CUSTOMER_PRINT } from "../config/reminders.js";
+import {
+  courierOutcomeOfOrder,
+  deliveredAfterFailure,
+  publicStatusOfOrder,
+  toShipmentIssue,
+} from "../utils/courierOutcome.js";
 
 /**
  * List all orders belonging to a user, most recent first.
@@ -145,7 +148,9 @@ export async function listUserOrders(userId: string) {
     coverType: order.coverType,
     amount: order.amount.toString(),
     currency: order.currency,
-    publicStatus: toPublicStatus(order.status),
+    publicStatus: publicStatusOfOrder(order),
+    // Set only when the courier cancelled, returned or lost the parcel.
+    shipmentIssue: toShipmentIssue(order),
     trackingStatus: order.trackingStatus,
     createdAt: order.createdAt,
     photoDeleted: !!order.orderSession.photoDeletedAt,
@@ -207,7 +212,8 @@ export async function getUserOrder(orderId: string, userId: string) {
     couponCode: order.couponCode,
     discountAmount: order.discountAmount.toString(),
     listAmount: order.listAmount?.toString() ?? null,
-    publicStatus: toPublicStatus(order.status),
+    publicStatus: publicStatusOfOrder(order),
+    shipmentIssue: toShipmentIssue(order),
     shipping: {
       name: order.shippingName,
       line1: order.shippingLine1,
@@ -265,6 +271,7 @@ export async function getTrackingForUser(
     where: { id: orderId },
     select: {
       status: true,
+      trackingStatus: true,
       courierName: true,
       shippedAt: true,
       deliveredAt: true,
@@ -285,7 +292,7 @@ export async function getTrackingForUser(
   }
 
   return {
-    status: toPublicStatus(order.status),
+    status: publicStatusOfOrder(order),
     courierName: order.courierName,
     shippedAt: order.shippedAt,
     deliveredAt: order.deliveredAt,
@@ -531,6 +538,8 @@ export async function listAdminOrders(filters: ListAdminOrdersQueryInput) {
       (paymentsByOrder.get(o.id) ?? 0) >= 2,
     currency: o.currency,
     status: o.status,
+    courierOutcome: courierOutcomeOfOrder(o),
+    courierDelivered: deliveredAfterFailure(o),
     trackingStatus: o.trackingStatus,
     awbNumber: o.awbNumber,
     courierName: o.courierName,
@@ -650,7 +659,9 @@ export async function getAdminOrderDetail(orderId: string) {
     coverType: order.coverType,
 
     status: order.status,
-    publicStatus: toPublicStatus(order.status),
+    courierOutcome: courierOutcomeOfOrder(order),
+    courierDelivered: deliveredAfterFailure(order),
+    publicStatus: publicStatusOfOrder(order),
 
     customer: {
       notificationEmail: order.notificationEmail,
