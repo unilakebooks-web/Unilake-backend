@@ -24,7 +24,10 @@ import {
 } from "../config/shipping.js";
 import type { CoverType, OrderStatus } from "../generated/prisma/client.js";
 import { notifyAwbGenerated, notifyOrderDelivered } from "./notification.service.js";
-import { courierEndedShipment } from "../utils/courierOutcome.js";
+import {
+  courierEndedShipment,
+  keepsStoredOutcome,
+} from "../utils/courierOutcome.js";
 import {
   assertAddressSyncedForAwb,
   assertNoAddressChangeSince,
@@ -349,7 +352,7 @@ export async function retryPhaseAForFailedOrder(orderId: string): Promise<{
   // can fix that; the admin decides what to do with the order.
   if (courierEndedShipment(order)) {
     throw new ConflictError(
-      "The courier cancelled or returned this parcel. Retrying Shiprocket would mark it ready to ship again. Refund the customer or contact Shiprocket instead."
+      "This parcel is already with the courier. Retrying Shiprocket would mark it ready to ship again. Check its tracking, then contact Shiprocket or refund the customer."
     );
   }
 
@@ -785,7 +788,10 @@ export async function processShiprocketStatusUpdate(
   await prisma.order.update({
     where: { id: order.id },
     data: {
-      trackingStatus: rawStatus,
+      // A late scan does not wipe what the courier already did to the parcel.
+      trackingStatus: keepsStoredOutcome(order, rawStatus)
+        ? order.trackingStatus
+        : rawStatus,
       trackingUpdatedAt: eventTimestamp,
     },
   });
@@ -1036,6 +1042,7 @@ export async function refreshTrackingForOrder(
       id: true,
       status: true,
       awbNumber: true,
+      trackingStatus: true,
       shippedAt: true,
       deliveredAt: true,
     },
@@ -1094,6 +1101,11 @@ export async function refreshTrackingForOrder(
     );
   }
 
+  // Same rule as the webhook: an older scan leaves the courier outcome in place.
+  const storedStatus = keepsStoredOutcome(order, rawStatus)
+    ? order.trackingStatus
+    : rawStatus || null;
+
   // Determine whether the mapped status is a valid forward transition.
   const canFlipStatus =
     mappedStatus !== null &&
@@ -1104,13 +1116,13 @@ export async function refreshTrackingForOrder(
     await tx.order.update({
       where: { id: orderId },
       data: {
-        trackingStatus: rawStatus || null,
+        trackingStatus: storedStatus,
         courierName: shiprocket.courierName || null,
         trackingUrl: shiprocket.trackUrl || null,
         trackingUpdatedAt: now,
       },
     });
-    updated.trackingStatus = rawStatus || null;
+    updated.trackingStatus = storedStatus;
     updated.courierName = shiprocket.courierName || null;
     updated.trackingUrl = shiprocket.trackUrl || null;
 

@@ -4,6 +4,7 @@ import { describe, it, expect } from "vitest";
 import {
   courierOutcome,
   courierOutcomeOfOrder,
+  keepsStoredOutcome,
   toShipmentIssue,
 } from "../../src/utils/courierOutcome.js";
 import { SHIPROCKET_STATUS_MAP } from "../../src/config/shipping.js";
@@ -115,5 +116,52 @@ describe("courierOutcomeOfOrder and toShipmentIssue", () => {
       toShipmentIssue({ status: "SHIPROCKET_FAILED", trackingStatus: "LOST" })
         ?.code
     ).toBe("LOST");
+  });
+});
+
+describe("return spellings", () => {
+  it.each([
+    ["RTO_DELIVERED", "RETURNED"],
+    ["rto-delivered", "RETURNED"],
+    ["RTO_INITIATED", "RETURNING"],
+    ["RTO-IN-TRANSIT", "RETURNING"],
+    ["RTO UNDELIVERED", "RETURNING"],
+    ["RTO_UNDELIVERED", "RETURNING"],
+    ["RTO NOT DELIVERED", "RETURNING"],
+  ])("reads %s as %s", (word, expected) => {
+    expect(courierOutcome(word)).toBe(expected);
+  });
+});
+
+describe("keepsStoredOutcome", () => {
+  const failed = (trackingStatus: string | null) => ({
+    status: "SHIPROCKET_FAILED" as const,
+    trackingStatus,
+  });
+
+  it.each([
+    ["CANCELED", "IN TRANSIT", true],
+    ["RTO INITIATED", "PICKED UP", true],
+    ["LOST", "SHIPMENT DELAYED", true],
+    ["CANCELED", "", true],
+    ["CANCELED", "DELIVERED", false],
+    ["LOST", "Delivered", false],
+    ["RTO DELIVERED", "DELIVERED", true],
+    ["RTO DELIVERED", "RTO ACKNOWLEDGED", true],
+    ["RTO DELIVERED", "RTO IN TRANSIT", true],
+    ["RTO INITIATED", "RTO DELIVERED", false],
+    ["CANCELED", "RTO INITIATED", false],
+  ])("stored %s, then %s: keeps %s", (stored, incoming, kept) => {
+    expect(keepsStoredOutcome(failed(stored), incoming)).toBe(kept);
+  });
+
+  it("never holds back a scan where there is no outcome to protect", () => {
+    expect(keepsStoredOutcome(failed(null), "IN TRANSIT")).toBe(false);
+    expect(
+      keepsStoredOutcome(
+        { status: "SHIPPED", trackingStatus: "CANCELED" },
+        "IN TRANSIT"
+      )
+    ).toBe(false);
   });
 });
