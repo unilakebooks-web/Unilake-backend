@@ -26,25 +26,53 @@ const OUTCOME_BY_WORD: Record<string, CourierOutcome> = {
   LOST: "LOST",
 };
 
+const normaliseWord = (text: string) =>
+  text.trim().replace(/[\s_-]+/g, " ").toUpperCase();
+
 /**
- * Same casing and spacing tolerance as the webhook: trimmed and upper-cased.
+ * Same casing tolerance as the webhook (trimmed and upper-cased), and "RTO_..."
+ * or "RTO-..." spellings read the same as the spaced ones.
  *
  * Shiprocket keeps sending further return scans after the first one ("RTO IN
  * TRANSIT" and similar). Those are not in the failure map, but they replace the
  * stored text on an order that is already failed, so any text that starts with
- * RTO still counts as a return rather than silently becoming "unknown".
+ * RTO still counts as a return rather than silently becoming "unknown". Only a
+ * scan that ends in "delivered", and not in "not delivered" or "undelivered",
+ * means the parcel is back.
  */
 export function courierOutcome(
   trackingStatus: string | null | undefined
 ): CourierOutcome | null {
   if (!trackingStatus) return null;
-  const word = trackingStatus.trim().replace(/\s+/g, " ").toUpperCase();
+  const word = normaliseWord(trackingStatus);
   const exact = OUTCOME_BY_WORD[word];
   if (exact) return exact;
   if (word.startsWith("RTO ")) {
-    return word.endsWith("DELIVERED") ? "RETURNED" : "RETURNING";
+    const back = word.endsWith(" DELIVERED") && !word.endsWith(" NOT DELIVERED");
+    return back ? "RETURNED" : "RETURNING";
   }
   return null;
+}
+
+/**
+ * Whether a newer scan text should be left out, so the stored courier outcome
+ * stays. Scans can arrive late or out of order: a stale "IN TRANSIT" (or a text
+ * we do not know) must not wipe "cancelled" or "returned", and a parcel already
+ * back with us is not "on its way back" again. A new outcome replaces the old
+ * one, and so does "delivered", except for a parcel that is already back.
+ */
+export function keepsStoredOutcome(
+  order: {
+    status: OrderStatus;
+    trackingStatus: string | null | undefined;
+  },
+  incoming: string
+): boolean {
+  const current = courierOutcomeOfOrder(order);
+  if (!current) return false;
+  const next = courierOutcome(incoming);
+  if (next) return current === "RETURNED" && next === "RETURNING";
+  return current === "RETURNED" || normaliseWord(incoming) !== "DELIVERED";
 }
 
 /**

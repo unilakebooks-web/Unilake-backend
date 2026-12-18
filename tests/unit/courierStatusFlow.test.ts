@@ -233,6 +233,37 @@ describe("Shiprocket webhook for a returned parcel", () => {
   });
 });
 
+describe("late scans on a parcel the courier ended", () => {
+  it.each([
+    ["IN TRANSIT", "CANCELED"],
+    ["DELIVERED", "DELIVERED"],
+  ])("webhook %s leaves the stored text as %s", async (scan, stored) => {
+    prismaMock.order.findFirst.mockResolvedValue(
+      failedOrder({ trackingStatus: "CANCELED", awbNumber: "AWB1" })
+    );
+    prismaMock.order.updateMany.mockResolvedValue({ count: 0 });
+    await processShiprocketStatusUpdate({ awb: "AWB1", current_status: scan });
+    expect(prismaMock.order.update).toHaveBeenCalledWith({
+      where: { id: ORDER_ID },
+      data: expect.objectContaining({ trackingStatus: stored }),
+    });
+  });
+
+  it("refresh does not move a returned parcel back to on its way", async () => {
+    prismaMock.order.findUnique.mockResolvedValue(
+      failedOrder({ trackingStatus: "RTO DELIVERED", awbNumber: "AWB1" })
+    );
+    courierMock.trackByAwb.mockResolvedValue({
+      state: "tracked",
+      currentStatus: "RTO ACKNOWLEDGED",
+      courierName: "Courier",
+      trackUrl: null,
+    });
+    const result = await refreshTrackingForOrder(ORDER_ID);
+    expect(result.updated.trackingStatus).toBe("RTO DELIVERED");
+  });
+});
+
 describe("Overview needs-attention count", () => {
   it("counts courier problems as part of the failed count, not on top of it", async () => {
     prismaMock.order.groupBy.mockImplementation(
