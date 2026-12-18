@@ -53,7 +53,16 @@ export async function listStaffActivityLog(
     : [];
   const byId = new Map(users.map((user) => [user.id, user]));
 
+  // Everyone who can appear in the log, for the staff filter on the page (the page does not need the
+  // account list, whose reads are themselves logged).
+  const staff = await prisma.user.findMany({
+    where: { role: { in: ["ADMIN", "SUB_ADMIN"] } },
+    select: { id: true, name: true, email: true },
+    orderBy: { name: "asc" },
+  });
+
   return {
+    staff,
     entries: rows.map((row) => ({
       ...row,
       userName: byId.get(row.userId)?.name ?? null,

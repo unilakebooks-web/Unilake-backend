@@ -89,6 +89,44 @@ describe("staffActivityLog middleware", () => {
     });
   });
 
+  it("keeps the record id when the router empties req.params on a failing request", async () => {
+    const req: Record<string, unknown> = {
+      method: "PATCH",
+      ip: "203.0.113.9",
+      params: {},
+      route: { path: "/orders/:orderId/shipping-address" },
+      user: { id: "staff-1", role: "ADMIN" },
+    };
+    const res = Object.assign(new EventEmitter(), { statusCode: 400 });
+    staffActivityLog(req as never, res as never, vi.fn());
+    req.params = { orderId: "ord-9" }; // route matched
+    req.params = {}; // error path resets it
+    res.emit("finish");
+    await Promise.resolve();
+    expect(db.create.mock.calls[0]![0].data).toMatchObject({
+      status: 400,
+      targets: { orderId: "ord-9" },
+    });
+    expect(req.params).toEqual({});
+  });
+
+  it("keeps the record id for a request that succeeds", async () => {
+    const req: Record<string, unknown> = {
+      method: "PATCH",
+      params: {},
+      route: { path: "/orders/:orderId/sent-to-printer" },
+      user: { id: "staff-1", role: "ADMIN" },
+    };
+    const res = Object.assign(new EventEmitter(), { statusCode: 200 });
+    staffActivityLog(req as never, res as never, vi.fn());
+    req.params = { orderId: "ord-2" };
+    res.emit("finish");
+    await Promise.resolve();
+    expect(db.create.mock.calls[0]![0].data.targets).toEqual({
+      orderId: "ord-2",
+    });
+  });
+
   it("writes nothing before the response has finished", () => {
     const res = Object.assign(new EventEmitter(), { statusCode: 200 });
     staffActivityLog(
@@ -274,7 +312,12 @@ describe("activity log page", () => {
 
   it("paginates and rejects a bad date", async () => {
     db.transaction.mockResolvedValue([[], 0]);
-    await listStaffActivityLog({ page: 3, pageSize: 20 });
+    db.userFindMany.mockResolvedValue([{ id: "s1", name: "A", email: "a@x.in" }]);
+    const result = await listStaffActivityLog({ page: 3, pageSize: 20 });
+    expect(result.staff).toEqual([{ id: "s1", name: "A", email: "a@x.in" }]);
+    expect(db.userFindMany.mock.calls[0]![0].where).toEqual({
+      role: { in: ["ADMIN", "SUB_ADMIN"] },
+    });
     expect(db.findMany.mock.calls[0]![0]).toMatchObject({ skip: 40, take: 20 });
     const next = vi.fn();
     listStaffActivityLogHandler(

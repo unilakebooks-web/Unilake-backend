@@ -46,6 +46,20 @@ export const staffActivityLog = (
   res: Response,
   next: NextFunction
 ) => {
+  // Express empties req.params again when a request fails after its route matched (the error path), so
+  // the ids are read the moment the router sets them and kept here until the response is done.
+  let targets = pickTargets(req.params);
+  let currentParams: Request["params"] = req.params;
+  Object.defineProperty(req, "params", {
+    configurable: true,
+    enumerable: true,
+    get: () => currentParams,
+    set: (value: Request["params"]) => {
+      currentParams = value;
+      targets = pickTargets(value) ?? targets;
+    },
+  });
+
   res.on("finish", () => {
     try {
       const user = req.user as { id?: string; role?: string } | undefined;
@@ -61,7 +75,7 @@ export const staffActivityLog = (
             role: user.role ?? "",
             method: req.method.toUpperCase(),
             route,
-            targets: pickTargets(req.params) ?? undefined,
+            targets: targets ?? undefined,
             status: res.statusCode,
             ip: req.ip ? req.ip.slice(0, MAX_IP_LENGTH) : null,
           },
