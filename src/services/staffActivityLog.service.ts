@@ -9,7 +9,7 @@ import {
   STAFF_LOG_PURGE_MAX_BATCHES,
   STAFF_LOG_RETENTION_DAYS,
 } from "../config/staffActivityLog.js";
-import type { Prisma } from "../generated/prisma/client.js";
+import { Prisma } from "../generated/prisma/client.js";
 import type { ListStaffActivityLogQueryInput } from "../validators/staffActivityLog.schema.js";
 
 // The staff activity log: the page for Master admins and the purge of old rows. Rows are written by
@@ -46,13 +46,15 @@ export async function listStaffActivityLog(
     }),
     prisma.staffActionLog.count({ where }),
     // Everyone who appears in the log, including staff whose access was removed since: the latest row of
-    // each account (so its latest role), capped.
-    prisma.staffActionLog.findMany({
-      distinct: ["userId"],
-      orderBy: [{ userId: "asc" }, { createdAt: "desc" }],
-      select: { userId: true, role: true },
-      take: MAX_STAFF_FILTER,
-    }),
+    // each account (so its latest role), capped. The cap is a safety bound: accounts beyond it, by user id,
+    // are left out of the filter list.
+    // One row per account, chosen in the database: Prisma's own `distinct` reads every row and filters in
+    // memory, and applies the limit before it.
+    prisma.$queryRaw<{ userId: string; role: string }[]>`
+      SELECT DISTINCT ON ("userId") "userId", "role"
+      FROM "staff_action_log"
+      ORDER BY "userId" ASC, "createdAt" DESC
+      LIMIT ${Prisma.raw(String(MAX_STAFF_FILTER))}`,
   ]);
 
   // The log keeps only the id; the name and email are looked up for display, so a renamed account shows

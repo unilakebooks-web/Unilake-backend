@@ -9,6 +9,7 @@ const db = vi.hoisted(() => ({
   userFindMany: vi.fn(),
   groupBy: vi.fn(),
   transaction: vi.fn(),
+  queryRaw: vi.fn(),
 }));
 const settings = vi.hoisted(() => ({ staffLogPurgeEnabled: false }));
 
@@ -24,6 +25,7 @@ vi.mock("../../src/lib/prisma.js", () => ({
     },
     user: { findMany: db.userFindMany },
     $transaction: db.transaction,
+    $queryRaw: db.queryRaw,
   },
 }));
 vi.mock("../../src/lib/logger.js", () => ({
@@ -338,8 +340,7 @@ describe("activity log page", () => {
       { id: "s1", name: "A", email: "a@x.in", role: "ADMIN" },
     ]);
     expect(db.userFindMany).toHaveBeenCalledTimes(1);
-    const staffQuery = db.findMany.mock.calls.find((c) => c[0].distinct)![0];
-    expect(staffQuery).toMatchObject({ distinct: ["userId"], take: 200 });
+    expect(db.queryRaw).toHaveBeenCalledTimes(1);
     expect(db.groupBy).not.toHaveBeenCalled();
     expect(db.findMany.mock.calls[0]![0]).toMatchObject({ skip: 40, take: 20 });
     const next = vi.fn();
@@ -462,6 +463,21 @@ describe("review fixes", () => {
     ]);
   });
 
+  it("reads the staff list with one DISTINCT ON query, newest row per account, capped, no parameters", async () => {
+    db.transaction.mockResolvedValue([[], 0, []]);
+    await listStaffActivityLog({ page: 1, pageSize: 50 });
+    expect(db.queryRaw).toHaveBeenCalledTimes(1);
+    const [strings, ...values] = db.queryRaw.mock.calls[0]!;
+    const sql = (strings as string[]).join("?");
+    expect(sql).toContain('DISTINCT ON ("userId")');
+    expect(sql).toContain('ORDER BY "userId" ASC, "createdAt" DESC');
+    expect(sql).toMatch(/LIMIT/);
+    expect(values).toHaveLength(1);
+    expect(String((values[0] as { strings: string[] }).strings.join(""))).toBe(
+      "200"
+    );
+  });
+
   it("masks addresses", () => {
     expect(maskEmail("anurag@gmail.com")).toBe("a***@gmail.com");
     expect(maskEmail("nonsense")).toBe("***");
@@ -551,6 +567,15 @@ describe("review round 2 fixes", () => {
     res.emit("finish");
     expect(db.create).toHaveBeenCalledTimes(1);
     expect(db.create.mock.calls[0]![0].data.status).toBe(499);
+  });
+
+  it("keeps the real status when the connection closed after the headers were sent", () => {
+    const res = dropped();
+    res.statusCode = 200;
+    Object.assign(res, { headersSent: true });
+    res.emit("close");
+    expect(db.create).toHaveBeenCalledTimes(1);
+    expect(db.create.mock.calls[0]![0].data.status).toBe(200);
   });
 
   it("stores the real status when the response finished", () => {

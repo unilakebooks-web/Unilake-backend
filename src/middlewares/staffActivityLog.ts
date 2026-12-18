@@ -107,8 +107,9 @@ export const staffActivityLog = (
   });
 
   // "finish" is the normal end; "close" without it means the connection dropped first. Both write the row,
-  // and only once (a finished response emits "close" as well). A dropped connection is stored as 499, so a
-  // request that never got its answer cannot look like a success.
+  // and only once (a finished response emits "close" as well). A connection that dropped before the
+  // response got going is stored as 499, so a request that never got its answer cannot look like a success;
+  // once the headers were sent the real status is kept.
   let recorded = false;
   const record = (dropped: boolean) => {
     if (recorded) return;
@@ -132,7 +133,10 @@ export const staffActivityLog = (
               targets || extra
                 ? { ...(targets ?? {}), ...(extra ?? {}) }
                 : undefined,
-            status: dropped ? STATUS_CLIENT_CLOSED : res.statusCode,
+            status:
+              dropped && !res.headersSent
+                ? STATUS_CLIENT_CLOSED
+                : res.statusCode,
             ip: req.ip ? req.ip.slice(0, MAX_IP_LENGTH) : null,
           },
         })
