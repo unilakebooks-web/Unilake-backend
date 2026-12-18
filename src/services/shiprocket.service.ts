@@ -27,6 +27,7 @@ import { notifyAwbGenerated, notifyOrderDelivered } from "./notification.service
 import {
   courierEndedShipment,
   keepsStoredOutcome,
+  normaliseWord,
 } from "../utils/courierOutcome.js";
 import {
   assertAddressSyncedForAwb,
@@ -764,7 +765,7 @@ export async function processShiprocketStatusUpdate(
   }
 
   const rawStatus = (p.current_status ?? "").trim();
-  const normalized = rawStatus.toUpperCase();
+  const normalized = normaliseWord(rawStatus);
   const mappedStatus: OrderStatus | undefined =
     SHIPROCKET_STATUS_MAP[normalized];
   const eventTimestamp =
@@ -1092,7 +1093,7 @@ export async function refreshTrackingForOrder(
 
   // Tracked state: real data. Figure out what to write.
   const rawStatus = shiprocket.currentStatus;
-  const mappedStatus = SHIPROCKET_STATUS_MAP[rawStatus.toUpperCase()] ?? null;
+  const mappedStatus = SHIPROCKET_STATUS_MAP[normaliseWord(rawStatus)] ?? null;
 
   if (rawStatus && mappedStatus === null) {
     logger.warn(

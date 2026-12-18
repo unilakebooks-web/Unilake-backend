@@ -96,3 +96,24 @@ describe("customer order shape", () => {
     expect((await getUserOrder(ORDER_ID, "u1")).shipmentIssue).toBeNull();
   });
 });
+
+describe("delivered after a courier failure", () => {
+  it("shows delivered to the customer, on the list and the order page", async () => {
+    prismaMock.order.findMany.mockResolvedValue([
+      row("SHIPROCKET_FAILED", "Delivered"),
+    ]);
+    const [order] = await listUserOrders("u1");
+    expect(order?.publicStatus).toEqual({
+      code: "DELIVERED",
+      label: "Delivered",
+    });
+    expect(order?.shipmentIssue).toBeNull();
+
+    prismaMock.order.findUnique.mockResolvedValue(
+      row("SHIPROCKET_FAILED", "DELIVERED")
+    );
+    expect((await getUserOrder(ORDER_ID, "u1")).publicStatus.code).toBe(
+      "DELIVERED"
+    );
+  });
+});

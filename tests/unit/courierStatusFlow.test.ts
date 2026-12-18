@@ -342,3 +342,28 @@ describe("Overview needs-attention count", () => {
     expect(summary.needsAttention.courierProblem).toBeUndefined();
   });
 });
+
+describe("separator spellings", () => {
+  it.each(["RTO_INITIATED", "RTO-DELIVERED"])(
+    "flips a shipped order on %s, keeping the raw text",
+    async (word) => {
+      prismaMock.order.findFirst.mockResolvedValue(
+        failedOrder({ status: "SHIPPED", awbNumber: "AWB1" })
+      );
+      prismaMock.order.updateMany.mockResolvedValue({ count: 1 });
+      const result = await processShiprocketStatusUpdate({
+        awb: "AWB1",
+        current_status: word,
+      });
+      expect(result).toMatchObject({ statusFlipped: true });
+      expect(prismaMock.order.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ trackingStatus: word }),
+        })
+      );
+      expect(prismaMock.order.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { status: "SHIPROCKET_FAILED" } })
+      );
+    }
+  );
+});
