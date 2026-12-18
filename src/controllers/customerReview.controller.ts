@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/response.js";
 import { createCustomerReview, deleteCustomerReview, getActiveCustomerReviews, getAllCustomerReviews, getCustomerReviewUploadUrl, toggleCustomerReviewStatus } from "../services/customerReview.service.js";
+import { allowShortBrowserCache, publicCache } from "../utils/publicCache.js";
 
 
 
@@ -45,7 +46,8 @@ export const getAllCustomerReviewsHandler = asyncHandler(
 
 export const getActiveCustomerReviewsHandler = asyncHandler(
   async (req: Request, res: Response) => {
-    const reviews = await getActiveCustomerReviews();
+    const reviews = await publicCache.get("customer-reviews", getActiveCustomerReviews);
+    allowShortBrowserCache(res);
     sendSuccess(res, 200, reviews);
   }
 );

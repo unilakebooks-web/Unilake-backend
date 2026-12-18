@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/response.js";
 import { createTeamMember, deleteTeamMember, getActiveTeamMembers, getAllTeamMembers, getTeamMemberUploadUrl, reorderTeamMembers, toggleTeamMemberStatus, updateTeamMember } from "../services/teamMember.service.js";
+import { allowShortBrowserCache, publicCache } from "../utils/publicCache.js";
 
 export const getTeamMemberUploadUrlHandler = asyncHandler(
   async (req: Request, res: Response) => {
@@ -62,7 +63,8 @@ export const reorderTeamMembersHandler = asyncHandler(
 
 export const getActiveTeamMembersHandler = asyncHandler(
   async (req: Request, res: Response) => {
-    const teamMembers = await getActiveTeamMembers();
+    const teamMembers = await publicCache.get("team-members", getActiveTeamMembers);
+    allowShortBrowserCache(res);
     sendSuccess(res, 200, teamMembers);
   }
 );

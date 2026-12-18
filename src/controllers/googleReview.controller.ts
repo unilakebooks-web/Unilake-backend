@@ -10,6 +10,7 @@ import {
   toggleGoogleReviewStatus,
   updateGoogleReview,
 } from "../services/googleReview.service.js";
+import { allowShortBrowserCache, publicCache } from "../utils/publicCache.js";
 
 export const getGoogleReviewUploadUrlHandler = asyncHandler(
   async (req: Request, res: Response) => {
@@ -58,7 +59,8 @@ export const getAllGoogleReviewsHandler = asyncHandler(
 
 export const getActiveGoogleReviewsHandler = asyncHandler(
   async (req: Request, res: Response) => {
-    const reviews = await getActiveGoogleReviews();
+    const reviews = await publicCache.get("google-reviews", getActiveGoogleReviews);
+    allowShortBrowserCache(res);
     sendSuccess(res, 200, reviews);
   }
 );

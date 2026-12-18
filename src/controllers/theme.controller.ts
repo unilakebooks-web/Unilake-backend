@@ -22,8 +22,9 @@ export const deleteThemeHandler = asyncHandler(async (req: Request, res: Respons
 
 
 import { getAllThemes } from "../services/theme.service.js";
+import { publicCache } from "../utils/publicCache.js";
 
 export const getAllThemesHandler = asyncHandler(async (req: Request, res: Response) => {
-  const themes = await getAllThemes();
+  const themes = await publicCache.get("themes", getAllThemes);
   sendSuccess(res, 200, themes);
 });

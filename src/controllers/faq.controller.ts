@@ -16,6 +16,7 @@ import {
   toggleFaqStatus,
   updateFaq,
 } from "../services/faq.service.js";
+import { allowShortBrowserCache, publicCache } from "../utils/publicCache.js";
 
 function parseQueryOrThrow<T>(schema: { parse: (data: unknown) => T }, query: unknown): T {
   try {
@@ -55,7 +56,10 @@ export const getAllFaqsHandler = asyncHandler(
 export const getActiveFaqsHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const query = parseQueryOrThrow(publicFaqQuerySchema, req.query);
-    const faqs = await getActiveFaqs(query.placement);
+    const faqs = await publicCache.get(`faqs:${query.placement}`, () =>
+      getActiveFaqs(query.placement)
+    );
+    allowShortBrowserCache(res);
     sendSuccess(res, 200, faqs);
   }
 );

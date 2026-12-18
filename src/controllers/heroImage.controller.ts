@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/response.js";
 import { createHeroImage, deleteHeroImage, getActiveHeroImages, getAllHeroImages, getHeroImageUploadUrl, toggleHeroImageStatus, updateHeroImage } from "../services/heroImage.service.js";
+import { allowShortBrowserCache, publicCache } from "../utils/publicCache.js";
 
 export const getHeroImageUploadUrlHandler = asyncHandler(
   async (req: Request, res: Response) => {
@@ -45,7 +46,8 @@ export const getAllHeroImagesHandler = asyncHandler(
 
 export const getActiveHeroImagesHandler = asyncHandler(
   async (req: Request, res: Response) => {
-    const heroImages = await getActiveHeroImages();
+    const heroImages = await publicCache.get("hero-images", getActiveHeroImages);
+    allowShortBrowserCache(res);
     sendSuccess(res, 200, heroImages);
   }
 );

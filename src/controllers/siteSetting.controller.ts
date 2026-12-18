@@ -6,10 +6,12 @@ import {
   getSiteSettingPublic,
   updateSiteSetting,
 } from "../services/siteSetting.service.js";
+import { allowShortBrowserCache, publicCache } from "../utils/publicCache.js";
 
 export const getPublicSiteSettingHandler = asyncHandler(
   async (req: Request, res: Response) => {
-    const setting = await getSiteSettingPublic();
+    const setting = await publicCache.get("site-settings", getSiteSettingPublic);
+    allowShortBrowserCache(res);
     sendSuccess(res, 200, setting);
   }
 );

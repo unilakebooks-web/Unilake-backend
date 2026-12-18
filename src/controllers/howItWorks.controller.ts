@@ -7,10 +7,12 @@ import {
   getPublicHowItWorks,
   updateHowItWorks,
 } from "../services/howItWorks.service.js";
+import { allowShortBrowserCache, publicCache } from "../utils/publicCache.js";
 
 export const getPublicHowItWorksHandler = asyncHandler(
   async (req: Request, res: Response) => {
-    const result = await getPublicHowItWorks();
+    const result = await publicCache.get("how-it-works", getPublicHowItWorks);
+    allowShortBrowserCache(res);
     sendSuccess(res, 200, result);
   }
 );

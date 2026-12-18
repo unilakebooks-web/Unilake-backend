@@ -16,6 +16,7 @@ import {
   createCountrySchema,
   updateCountrySchema,
 } from "../validators/country.schema.js";
+import { allowShortBrowserCache, publicCache } from "../utils/publicCache.js";
 
 const uploadUrlRequestSchema = z.object({
   fileName: z
@@ -136,8 +137,9 @@ export const getActiveCountriesHandler = asyncHandler(
   async (req: Request, res: Response) => {
     logger.debug("Incoming request to fetch active countries");
 
-    const countries = await getActiveCountries();
+    const countries = await publicCache.get("countries", getActiveCountries);
 
+    allowShortBrowserCache(res);
     sendSuccess(res, 200, countries);
   }
 );

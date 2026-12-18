@@ -27,6 +27,7 @@ import {
   getLoraUploadUrlSchema,
   uploadThumbnailsBatchSchema,
 } from "../validators/comic.schema.js";
+import { allowShortBrowserCache, publicCache } from "../utils/publicCache.js";
 
 const uploadThumbnailRequestSchema = z.object({
   fileName: z.string().min(1, "File name is required"),
@@ -212,8 +213,16 @@ export const getPublicComicsHandler = asyncHandler(
     try {
       const validatedQuery = comicFilterQuerySchema.parse(req.query);
 
-      const comics = await getPublicComicsList(validatedQuery);
+      // The title search ignores case and outer spaces, so variants of one term share one kept answer.
+      const query = {
+        ...validatedQuery,
+        search: validatedQuery.search?.trim().toLowerCase() || undefined,
+      };
+      const comics = await publicCache.get(`comics:${JSON.stringify(query)}`, () =>
+        getPublicComicsList(query)
+      );
 
+      allowShortBrowserCache(res);
       sendSuccess(res, 200, comics);
     } catch (error: any) {
       if (error instanceof ZodError) {
@@ -236,8 +245,12 @@ export const getPublicComicDetailsHandler = asyncHandler(async (req: Request, re
     throw new ValidationError("Comic ID is required.");
   }
 
-  const comic = await getPublicComicDetails(comicId);
+  // Ids and book addresses are matched without regard to case.
+  const comic = await publicCache.get(`comic:${comicId.toLowerCase()}`, () =>
+    getPublicComicDetails(comicId)
+  );
 
+  allowShortBrowserCache(res);
   sendSuccess(res, 200, comic);
 });
 
