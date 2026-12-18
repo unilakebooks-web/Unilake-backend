@@ -23,6 +23,13 @@ import {
   setMarketingConsentHandler,
 } from "../controllers/emailPreferences.controller.js";
 import { marketingConsentSchema } from "../validators/marketingConsent.schema.js";
+import {
+  cancelOwnErasureHandler,
+  exportOwnDataHandler,
+  getOwnErasureHandler,
+  requestOwnErasureHandler,
+} from "../controllers/dataRequest.controller.js";
+import { requestErasureSchema } from "../validators/dataRequest.schema.js";
 
 const router = Router();
 
@@ -48,5 +55,11 @@ router.get("/orders/:orderId/tracking", getUserOrderTrackingHandler);
 // Send-to-print - customer commits variant selections, session locks,
 // PDF compilation kicks off. Idempotent: safe to re-hit.
 router.post("/sessions/:sessionId/send-to-print", sendToPrintHandler);
+
+// Your data - a copy of it, and asking for it to be deleted.
+router.get("/data-export", exportOwnDataHandler);
+router.get("/data-erasure", getOwnErasureHandler);
+router.post("/data-erasure", validateBody(requestErasureSchema), requestOwnErasureHandler);
+router.delete("/data-erasure", cancelOwnErasureHandler);
 
 export default router;

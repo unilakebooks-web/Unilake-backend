@@ -1598,3 +1598,54 @@ model StaffActionLog {
   @@index([route, createdAt])
   @@map("staff_action_log")
 }
+
+// ---------------------------------------------------------------------------------------------
+// Customer data requests (export and erase). userId is a plain id on purpose: the row is the proof
+// that a request was handled and must outlive any change to the account.
+// ---------------------------------------------------------------------------------------------
+
+enum DataRequestType {
+  EXPORT
+  ERASE
+}
+
+enum DataRequestStatus {
+  SCHEDULED // waiting for the cooling-off period to end
+  WAITING // something blocks it for now (waitReason), tried again later
+  RUNNING
+  DONE
+  FAILED // a step failed, safe to run again
+  REFUSED
+  CANCELLED
+}
+
+model DataRequest {
+  id     String  @id @default(uuid())
+  userId String?
+
+  // Lowercase address of the requester. Replaced by a one-way hash once the data is erased.
+  emailAtRequest String
+  // True when control of the address is proven (verified sign-in, or confirmed by the team). Only then
+  // are records that are found by the address alone included.
+  emailConfirmed Boolean @default(false)
+
+  type   DataRequestType
+  status DataRequestStatus @default(SCHEDULED)
+
+  requestedAt DateTime  @default(now())
+  dueAt       DateTime // requestedAt plus 30 days
+  runAfter    DateTime? // end of the cooling-off period (erasure only)
+  runStartedAt   DateTime?
+  filesStartedAt DateTime? // set when deletion has begun: it can no longer be cancelled
+  doneAt      DateTime?
+
+  resultJson Json? // counts only, never personal values
+  waitReason String?
+  handledBy  String? // staff user id
+
+  updatedAt DateTime @updatedAt
+
+  @@index([type, status, runAfter])
+  @@index([userId, type])
+  @@map("data_requests")
+}

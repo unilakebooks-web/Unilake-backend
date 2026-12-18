@@ -1,0 +1,704 @@
+import { createHash } from "node:crypto";
+import { prisma } from "../lib/prisma.js";
+import { logger } from "../lib/logger.js";
+import { Prisma } from "../generated/prisma/client.js";
+import type { DataRequest } from "../generated/prisma/client.js";
+import {
+  countPrefix,
+  deleteKeyChecked,
+  deletePrefix,
+  objectExists,
+  pdfKeyFor,
+} from "../lib/r2.js";
+import {
+  isInSessionFolder,
+  recordedSessionKeys,
+} from "../utils/deletionKeys.js";
+import { scrubPaymentPayload } from "../utils/scrubPaymentPayload.js";
+import {
+  PAYMENT_IN_FLIGHT_MS,
+  RAZORPAY_CALLS_PER_RUN,
+} from "../config/dataDeletion.js";
+import {
+  ERASED_NAME,
+  ERASURE_STALE_RUN_MS,
+  ERASURE_SWEEP_BATCH,
+  erasedEmail,
+} from "../config/dataRequests.js";
+import {
+  checkRazorpay,
+  eventHitRazorpayIds,
+  linkedPaymentEventCount,
+  realRazorpayReader,
+  type RazorpayReader,
+} from "./dataDeletionGuard.service.js";
+import {
+  findContactEnquiryIds,
+  findSubjectSessionIds,
+  subjectAddresses,
+  type DataSubject,
+} from "./dataSubject.service.js";
+import { notifyDataErased } from "./notification.service.js";
+import { ConflictError, NotFoundError } from "../utils/errors.js";
+
+// Erasure of one person's data. Order rows stay (amounts, dates, bill number, state, city, pin code)
+// and lose name, street, phone and email; the account row stays, emptied, because coupon uses point
+// at it. Files go first, rows last, and every step can be repeated, so a run that stopped half way is
+// simply run again. No storage or Razorpay call is made inside a transaction.
+
+export interface ErasureDeps {
+  now: () => Date;
+  rzp: RazorpayReader;
+}
+
+export const defaultErasureDeps: ErasureDeps = {
+  now: () => new Date(),
+  rzp: realRazorpayReader,
+};
+
+export interface Blocker {
+  code:
+    | "STAFF_ACCOUNT"
+    | "ORDER_NOT_DELIVERED"
+    | "PAYMENT_OPEN"
+    | "BOOK_BEING_MADE";
+  message: string;
+  orderId?: string;
+}
+
+/** Order statuses after which the delivery address is no longer needed, or that never needed it yet. */
+const CLOSED_STATUSES = ["DELIVERED", "CANCELLED", "CREATED"];
+
+const TX_OPTIONS = { maxWait: 20_000, timeout: 30_000 };
+
+export const subjectOfRequest = (
+  request: Pick<DataRequest, "userId" | "emailAtRequest" | "emailConfirmed">
+): DataSubject => ({
+  userId: request.userId,
+  email: request.emailAtRequest,
+  emailConfirmed: request.emailConfirmed,
+});
+
+export const hashEmail = (email: string): string =>
+  `sha256:${createHash("sha256").update(email).digest("hex")}`;
+
+const orderSelect = {
+  id: true,
+  orderSessionId: true,
+  status: true,
+  updatedAt: true,
+  razorpayOrderId: true,
+  supersededRazorpayOrderIds: true,
+} satisfies Prisma.OrderSelect;
+
+type ErasureOrder = Prisma.OrderGetPayload<{ select: typeof orderSelect }>;
+
+const razorpayIdsOf = (order: {
+  razorpayOrderId: string | null;
+  supersededRazorpayOrderIds: string[];
+}): string[] =>
+  [order.razorpayOrderId, ...order.supersededRazorpayOrderIds].filter(
+    (v): v is string => !!v
+  );
+
+const loadOrders = (
+  sessionIds: string[],
+  db: Prisma.TransactionClient | typeof prisma = prisma
+): Promise<ErasureOrder[]> =>
+  db.order.findMany({
+    where: { orderSessionId: { in: sessionIds } },
+    select: orderSelect,
+  });
+
+/** What the database alone says stands in the way. Asked again under the row locks. */
+async function databaseBlockers(
+  subject: DataSubject,
+  sessionIds: string[],
+  orders: ErasureOrder[],
+  now: Date,
+  db: Prisma.TransactionClient | typeof prisma,
+  eventsSince?: Date
+): Promise<Blocker[]> {
+  const blockers: Blocker[] = [];
+  if (subject.userId) {
+    const user = await db.user.findUnique({
+      where: { id: subject.userId },
+      select: { role: true },
+    });
+    if (user && user.role !== "USER") {
+      blockers.push({
+        code: "STAFF_ACCOUNT",
+        message: "This is a team account. Remove its admin role first.",
+      });
+    }
+  }
+  for (const order of orders) {
+    if (!CLOSED_STATUSES.includes(order.status)) {
+      blockers.push({
+        code: "ORDER_NOT_DELIVERED",
+        message:
+          "An order has not been delivered yet. Its address is still needed.",
+        orderId: order.id,
+      });
+      continue;
+    }
+    if (order.status !== "CREATED") continue;
+    const ids = razorpayIdsOf(order);
+    const paid =
+      (await linkedPaymentEventCount(order.id, db)) > 0 ||
+      (await eventHitRazorpayIds(ids, eventsSince, db)).size > 0;
+    const justStarted =
+      !!order.razorpayOrderId &&
+      now.getTime() - order.updatedAt.getTime() < PAYMENT_IN_FLIGHT_MS;
+    if (paid || justStarted) {
+      blockers.push({
+        code: "PAYMENT_OPEN",
+        message: paid
+          ? "A payment was received for an order that is not yet marked paid."
+          : "A payment for an order was started a short while ago.",
+        orderId: order.id,
+      });
+    }
+  }
+  // A page still being made could be written after the files are deleted.
+  const live = await db.pageVersion.count({
+    where: {
+      orderSessionId: { in: sessionIds },
+      status: { notIn: ["SD_READY", "FAILED"] },
+    },
+  });
+  if (live > 0) {
+    blockers.push({
+      code: "BOOK_BEING_MADE",
+      message: "A book is being made at the moment.",
+    });
+  }
+  return blockers;
+}
+
+/** Everything that stands in the way, Razorpay included. Call outside any transaction. */
+export async function findErasureBlockers(
+  subject: DataSubject,
+  deps: ErasureDeps = defaultErasureDeps
+): Promise<Blocker[]> {
+  const now = deps.now();
+  const sessionIds = await findSubjectSessionIds(subject);
+  const orders = await loadOrders(sessionIds);
+  const blockers = await databaseBlockers(
+    subject,
+    sessionIds,
+    orders,
+    now,
+    prisma
+  );
+  const blocked = new Set(blockers.map((b) => b.orderId));
+  const budget = { left: RAZORPAY_CALLS_PER_RUN };
+  for (const order of orders) {
+    if (order.status !== "CREATED" || blocked.has(order.id)) continue;
+    if (!order.razorpayOrderId) continue;
+    const verdict = await checkRazorpay(order, now, false, budget, deps.rzp);
+    if (verdict.kind !== "clear") {
+      blockers.push({
+        code: "PAYMENT_OPEN",
+        message:
+          verdict.kind === "blocked"
+            ? "A payment for an order is open or was recently tried."
+            : "The payment status of an order could not be checked. Please try again later.",
+        orderId: order.id,
+      });
+    }
+  }
+  return blockers;
+}
+
+/** The dry run: what an erasure would change, as counts, with whatever blocks it. Changes nothing. */
+export async function previewErasure(
+  subject: DataSubject,
+  deps: ErasureDeps = defaultErasureDeps
+) {
+  const sessionIds = await findSubjectSessionIds(subject);
+  const orders = await loadOrders(sessionIds);
+  const orderIds = orders.map((o) => o.id);
+  const addresses = await subjectAddresses(subject);
+  const userId = subject.userId;
+
+  let photoFiles = 0;
+  let pageFiles = 0;
+  let pdfFiles = 0;
+  for (const id of sessionIds) {
+    photoFiles += await countPrefix("private", `sessions/${id}/`);
+    pageFiles += await countPrefix("public", `sessions/${id}/`);
+    if (await objectExists("public", pdfKeyFor(id))) pdfFiles += 1;
+  }
+
+  return {
+    blockers: await findErasureBlockers(subject, deps),
+    changes: {
+      account: userId ? 1 : 0,
+      books: sessionIds.length,
+      ordersAnonymised: orders.length,
+      addressHistory: await prisma.orderAddressChange.count({
+        where: { orderId: { in: orderIds } },
+      }),
+      savedAddresses: userId
+        ? await prisma.savedAddress.count({ where: { userId } })
+        : 0,
+      sharedLinks: await prisma.sessionShare.count({
+        where: { orderSessionId: { in: sessionIds } },
+      }),
+      contactMessages: (await findContactEnquiryIds(subject)).length,
+      emailRecords:
+        (await prisma.reminderSend.count({
+          where: {
+            OR: [
+              { orderSessionId: { in: sessionIds } },
+              { email: { in: addresses } },
+            ],
+          },
+        })) +
+        (await prisma.broadcastRecipient.count({
+          where: { email: { in: addresses } },
+        })),
+    },
+    files: { photos: photoFiles, pages: pageFiles, pdfs: pdfFiles },
+    kept: [
+      "Order amounts, dates, bill number, coupon, payment ids, state, city, pin code and country",
+      "Coupon uses",
+      "The list of addresses that asked us to stop emails",
+    ],
+  };
+}
+
+class Blocked extends Error {
+  constructor(public readonly blockers: Blocker[]) {
+    super("blocked");
+  }
+}
+
+/**
+ * Locks the orders and sessions, checks them again, and marks the files as deleted before any is
+ * touched. The marks are the ones automatic deletion sets: a payment that lands later is flagged to
+ * the team, no new checkout can start, and automatic deletion leaves these books alone.
+ */
+async function claimBooks(
+  request: DataRequest,
+  subject: DataSubject,
+  sessionIds: string[],
+  now: Date
+): Promise<void> {
+  await prisma.$transaction(async (tx) => {
+    // Orders first, then sessions: the order the payment webhook locks them in.
+    await tx.$queryRaw`SELECT "id" FROM "orders" WHERE "orderSessionId" = ANY(${sessionIds}::text[]) FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "order_sessions" WHERE "id" = ANY(${sessionIds}::text[]) FOR UPDATE`;
+    const orders = await loadOrders(sessionIds, tx);
+    const blockers = await databaseBlockers(
+      subject,
+      sessionIds,
+      orders,
+      now,
+      tx
+    );
+    if (blockers.length > 0) throw new Blocked(blockers);
+
+    await tx.$executeRaw`UPDATE "order_sessions" SET "photoDeletedAt" = COALESCE("photoDeletedAt", ${now}), "filesDeletedAt" = COALESCE("filesDeletedAt", ${now}), "expiresAt" = LEAST("expiresAt", ${now}) WHERE "id" = ANY(${sessionIds}::text[])`;
+    await tx.$executeRaw`UPDATE "orders" SET "pdfDeletedAt" = ${now} WHERE "orderSessionId" = ANY(${sessionIds}::text[]) AND "pdfUrl" IS NOT NULL AND "pdfDeletedAt" IS NULL`;
+    await tx.sessionShare.deleteMany({
+      where: { orderSessionId: { in: sessionIds } },
+    });
+    // An unfinished automatic deletion of these books would find them empty and report missing files.
+    await tx.deletionItem.updateMany({
+      where: {
+        subjectId: { in: [...sessionIds, ...orders.map((o) => o.id)] },
+        state: { in: ["CLAIMED", "FAILED"] },
+      },
+      data: { state: "DONE", doneAt: now, lastError: "erased_on_request" },
+    });
+    await tx.dataRequest.update({
+      where: { id: request.id },
+      data: { filesStartedAt: request.filesStartedAt ?? now },
+    });
+  }, TX_OPTIONS);
+}
+
+/** Deletes each book's photos, pages and PDF, and checks that nothing is left. */
+async function deleteBookFiles(sessionIds: string[]): Promise<number> {
+  let deleted = 0;
+  for (const id of sessionIds) {
+    const session = await prisma.orderSession.findUnique({
+      where: { id },
+      select: {
+        rawPhotoUrls: true,
+        bestPhotoUrl: true,
+        pageVersions: {
+          select: {
+            textStampedUrl: true,
+            displayImageUrl: true,
+            finalImageUrl: true,
+          },
+        },
+      },
+    });
+    if (!session) continue;
+    // A recorded file outside the book's own folder would be missed: stop and let a person look.
+    const recorded = recordedSessionKeys(session);
+    for (const [bucket, keys] of [
+      ["private", recorded.privateKeys],
+      ["public", recorded.publicKeys],
+    ] as const) {
+      for (const key of keys) {
+        if (!isInSessionFolder(id, key) && (await objectExists(bucket, key))) {
+          throw new Error("a recorded file is outside the book's folder");
+        }
+      }
+    }
+    const folder = `sessions/${id}/`;
+    deleted += await deletePrefix("private", folder);
+    deleted += await deletePrefix("public", folder);
+    const pdf = pdfKeyFor(id);
+    if (await objectExists("public", pdf)) {
+      await deleteKeyChecked("public", pdf);
+      deleted += 1;
+    }
+    const left =
+      (await countPrefix("private", folder)) +
+      (await countPrefix("public", folder));
+    if (left > 0 || (await objectExists("public", pdf))) {
+      throw new Error("files are left after deleting");
+    }
+  }
+  return deleted;
+}
+
+/** Stored payment and courier messages about these orders, linked to them or not. */
+async function scrubMessages(
+  tx: Prisma.TransactionClient,
+  orders: {
+    id: string;
+    razorpayOrderId: string | null;
+    supersededRazorpayOrderIds: string[];
+    awbNumber: string | null;
+  }[]
+): Promise<number> {
+  const orderIds = orders.map((o) => o.id);
+  if (orderIds.length === 0) return 0;
+  const razorpayIds = orders.flatMap(razorpayIdsOf);
+  const awbs = orders.flatMap((o) => (o.awbNumber ? [o.awbNumber] : []));
+  const rows = await tx.$queryRaw<{ id: string; payloadJson: unknown }[]>`
+    SELECT "id", "payloadJson" FROM "webhook_events"
+    WHERE "orderId" = ANY(${orderIds}::text[])
+      OR COALESCE(
+        "payloadJson"->'payload'->'payment'->'entity'->>'order_id',
+        "payloadJson"->'payload'->'order'->'entity'->>'id'
+      ) = ANY(${razorpayIds}::text[])
+      OR ("source" = 'shiprocket' AND "payloadJson"->>'awb' = ANY(${awbs}::text[]))
+  `;
+  for (const row of rows) {
+    await tx.webhookEvent.update({
+      where: { id: row.id },
+      data: {
+        payloadJson: scrubPaymentPayload(
+          row.payloadJson
+        ) as Prisma.InputJsonValue,
+      },
+    });
+  }
+  return rows.length;
+}
+
+/** Every database change, and the request marked done, in one transaction. */
+async function eraseRecords(
+  request: DataRequest,
+  subject: DataSubject,
+  claimedSessionIds: string[],
+  filesDeleted: number,
+  now: Date
+): Promise<void> {
+  const userId = subject.userId;
+  await prisma.$transaction(async (tx) => {
+    const sessionIds = await findSubjectSessionIds(subject, tx);
+    // A book started while the files were being deleted still has its files: run again.
+    if (sessionIds.some((id) => !claimedSessionIds.includes(id))) {
+      throw new Error("a new book appeared during the run");
+    }
+    const orders = await tx.order.findMany({
+      where: { orderSessionId: { in: sessionIds } },
+      select: {
+        id: true,
+        orderSessionId: true,
+        razorpayOrderId: true,
+        supersededRazorpayOrderIds: true,
+        awbNumber: true,
+      },
+    });
+    const orderIds = orders.map((o) => o.id);
+    const ordered = orders.map((o) => o.orderSessionId);
+    const addresses = await subjectAddresses(subject, tx);
+    const placeholder = erasedEmail(userId ?? request.id);
+    const person = {
+      notificationEmail: null,
+      shippingName: null,
+      shippingLine1: null,
+      shippingLine2: null,
+      shippingPhone: null,
+    };
+    const book = {
+      ...person,
+      childName: null,
+      pronounKey: null,
+      age: null,
+      rawPhotoUrls: [],
+      bestPhotoUrl: null,
+      photoScoreJson: Prisma.DbNull,
+    };
+
+    // A book with an order keeps city, state, pin code and country, as its order does.
+    await tx.orderSession.updateMany({
+      where: { id: { in: ordered } },
+      data: book,
+    });
+    await tx.orderSession.updateMany({
+      where: { id: { in: sessionIds.filter((id) => !ordered.includes(id)) } },
+      data: {
+        ...book,
+        shippingCity: null,
+        shippingState: null,
+        shippingZip: null,
+        shippingCountry: null,
+      },
+    });
+    const messages = await scrubMessages(tx, orders);
+    await tx.order.updateMany({
+      where: { id: { in: orderIds } },
+      data: { ...person, pdfDownloadUrl: null, pdfDownloadExpiry: null },
+    });
+    await tx.orderAddressChange.updateMany({
+      where: { orderId: { in: orderIds } },
+      data: { before: {}, after: {}, syncNote: null },
+    });
+
+    const savedAddresses = userId
+      ? (await tx.savedAddress.deleteMany({ where: { userId } })).count
+      : 0;
+    // The reminder rows stay, so that no reminder goes out a second time; only the address goes.
+    await tx.reminderSend.updateMany({
+      where: {
+        OR: [
+          { orderSessionId: { in: sessionIds } },
+          { email: { in: addresses } },
+        ],
+      },
+      data: { email: placeholder },
+    });
+    await tx.broadcastRecipient.deleteMany({
+      where: { email: { in: addresses } },
+    });
+    await tx.emailUnsubscribeToken.deleteMany({
+      where: {
+        OR: [
+          { email: { in: addresses } },
+          { orderSessionId: { in: sessionIds } },
+        ],
+      },
+    });
+    for (const where of [
+      ...(userId ? [{ userId }] : []),
+      ...addresses.map((email) => ({ email })),
+    ]) {
+      await tx.marketingConsent.updateMany({
+        where: { ...where, withdrawnAt: null },
+        data: { withdrawnAt: now },
+      });
+    }
+    if (userId) {
+      await tx.marketingConsent.updateMany({
+        where: { userId },
+        data: { email: hashEmail(subject.email) },
+      });
+    }
+    // Keeps the emptied account out of every reminder and offer that would pick it by its orders.
+    await tx.emailOptOut.upsert({
+      where: { email: placeholder },
+      create: { email: placeholder },
+      update: {},
+    });
+    const contactMessages = (
+      await tx.contactEnquiry.deleteMany({
+        where: { id: { in: await findContactEnquiryIds(subject, tx) } },
+      })
+    ).count;
+    await tx.verification.deleteMany({
+      where: {
+        OR: [
+          { identifier: { in: addresses } },
+          ...(userId ? [{ value: userId }, { identifier: userId }] : []),
+        ],
+      },
+    });
+    if (userId) {
+      await tx.session.deleteMany({ where: { userId } });
+      await tx.account.deleteMany({ where: { userId } });
+      const emptied = await tx.user.updateMany({
+        where: { id: userId, role: "USER" },
+        data: {
+          name: ERASED_NAME,
+          email: placeholder,
+          emailVerified: false,
+          image: null,
+        },
+      });
+      // Made a team account during the run: undo everything, the next run says why it waits.
+      if (emptied.count !== 1)
+        throw new Error("the account could not be emptied");
+    }
+    await tx.dataRequest.update({
+      where: { id: request.id },
+      data: {
+        status: "DONE",
+        doneAt: now,
+        emailAtRequest: hashEmail(subject.email),
+        waitReason: null,
+        resultJson: {
+          books: sessionIds.length,
+          orders: orderIds.length,
+          files: filesDeleted,
+          savedAddresses,
+          contactMessages,
+          paymentMessages: messages,
+        },
+      },
+    });
+  }, TX_OPTIONS);
+}
+
+export interface ErasureOutcome {
+  status: DataRequest["status"];
+  blockers?: Blocker[];
+}
+
+/**
+ * Runs one erasure request. Safe to call again at any point: a finished request does nothing, and a
+ * request another run holds is left to it.
+ */
+export async function runErasure(
+  requestId: string,
+  deps: ErasureDeps = defaultErasureDeps,
+  handledBy?: string
+): Promise<ErasureOutcome> {
+  const now = deps.now();
+  const request = await prisma.dataRequest.findUnique({
+    where: { id: requestId },
+  });
+  if (!request || request.type !== "ERASE") {
+    throw new NotFoundError("Erasure request not found");
+  }
+  if (request.status === "DONE") return { status: "DONE" };
+  if (request.status === "CANCELLED" || request.status === "REFUSED") {
+    throw new ConflictError("This request is closed");
+  }
+  if (request.runAfter && now < request.runAfter) {
+    throw new ConflictError(
+      "The waiting period of this request has not ended yet"
+    );
+  }
+  const stale = new Date(now.getTime() - ERASURE_STALE_RUN_MS);
+  const { count } = await prisma.dataRequest.updateMany({
+    where: {
+      id: requestId,
+      OR: [
+        { status: { in: ["SCHEDULED", "WAITING", "FAILED"] } },
+        { status: "RUNNING", runStartedAt: { lt: stale } },
+      ],
+    },
+    data: {
+      status: "RUNNING",
+      runStartedAt: now,
+      ...(handledBy ? { handledBy } : {}),
+    },
+  });
+  if (count === 0) return { status: "RUNNING" };
+
+  const subject = subjectOfRequest(request);
+  let step = "check";
+  try {
+    const blockers = await findErasureBlockers(subject, deps);
+    if (blockers.length > 0) throw new Blocked(blockers);
+    const sessionIds = await findSubjectSessionIds(subject);
+    step = "lock";
+    await claimBooks(request, subject, sessionIds, deps.now());
+    step = "files";
+    const files = await deleteBookFiles(sessionIds);
+    step = "records";
+    await eraseRecords(request, subject, sessionIds, files, deps.now());
+  } catch (error) {
+    if (error instanceof Blocked) {
+      await prisma.dataRequest.updateMany({
+        where: { id: requestId, status: "RUNNING" },
+        data: {
+          status: "WAITING",
+          waitReason: [...new Set(error.blockers.map((b) => b.message))].join(
+            " "
+          ),
+        },
+      });
+      return { status: "WAITING", blockers: error.blockers };
+    }
+    logger.error(
+      { err: error, requestId, step },
+      "[Data requests] erasure failed"
+    );
+    await prisma.dataRequest.updateMany({
+      where: { id: requestId, status: "RUNNING" },
+      data: {
+        status: "FAILED",
+        waitReason: `Failed at step: ${step}. Run it again.`,
+      },
+    });
+    return { status: "FAILED" };
+  }
+  logger.info({ requestId }, "[Data requests] erasure done");
+  // The last mail, to the address held in memory: the stored one is gone.
+  await notifyDataErased(request.emailAtRequest);
+  return { status: "DONE" };
+}
+
+/** The scheduled step: runs the erasures whose waiting period has ended. */
+export async function sweepDataErasure(
+  deps: ErasureDeps = defaultErasureDeps
+): Promise<number> {
+  const now = deps.now();
+  const due = await prisma.dataRequest.findMany({
+    where: {
+      type: "ERASE",
+      runAfter: { lte: now },
+      OR: [
+        { status: { in: ["SCHEDULED", "WAITING"] } },
+        {
+          status: "RUNNING",
+          runStartedAt: { lt: new Date(now.getTime() - ERASURE_STALE_RUN_MS) },
+        },
+      ],
+    },
+    select: { id: true },
+    orderBy: { updatedAt: "asc" },
+    take: ERASURE_SWEEP_BATCH,
+  });
+  let done = 0;
+  let failed = 0;
+  for (const { id } of due) {
+    try {
+      const outcome = await runErasure(id, deps);
+      if (outcome.status === "DONE") done += 1;
+      if (outcome.status === "FAILED") failed += 1;
+    } catch (err) {
+      // Cancelled or refused since it was listed: nothing to do.
+      if (!(err instanceof ConflictError)) {
+        failed += 1;
+        logger.error({ err, requestId: id }, "[Data requests] erasure failed");
+      }
+    }
+  }
+  if (failed > 0) {
+    throw new Error(`[Data requests] ${failed} erasure(s) failed`);
+  }
+  return done;
+}

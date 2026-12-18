@@ -114,6 +114,9 @@ export const config = {
   // Optional. "on" lets the hourly purge sweep delete staff activity log rows older than the retention period (config/staffActivityLog.ts).
   // Anything else means report only: the sweep counts and logs the rows that are due and deletes none.
   staffLogPurgeEnabled: process.env.STAFF_LOG_PURGE === "on",
+  // Optional. "on" lets the scheduled sweep run customers' erasure requests once their waiting period has ended.
+  // Anything else means they run only when an admin runs them.
+  dataErasureAutoRunEnabled: process.env.DATA_ERASURE_AUTO_RUN === "on",
   // Development only (optional, comma separated): the only addresses that may receive mail when NODE_ENV is not "production".
   // Empty means no real mail leaves a development or test run. Ignored in production (lib/email.ts).
   devEmailAllowlist: (process.env.DEV_EMAIL_ALLOWLIST ?? "")
