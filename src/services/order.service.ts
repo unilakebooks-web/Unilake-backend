@@ -9,6 +9,7 @@ import type { ListAdminOrdersQueryInput } from "../validators/order.schema.js";
 import type { Prisma } from "../generated/prisma/client.js";
 import { ADDRESS_HISTORY_SELECT, getAddressEditState } from "./orderAddress.service.js";
 import { AWAITING_CUSTOMER_PRINT } from "../config/reminders.js";
+import { canRetryPdf } from "../utils/canRetryPdf.js";
 import { courierOutcomeOfOrder, toShipmentIssue } from "../utils/courierOutcome.js";
 
 /**
@@ -590,6 +591,7 @@ export async function getAdminOrderDetail(orderId: string) {
       orderSession: {
         select: {
           id: true,
+          status: true,
           photoDeletedAt: true,
           filesDeletedAt: true,
           childName: true,
@@ -731,6 +733,7 @@ export async function getAdminOrderDetail(orderId: string) {
     },
 
     canMarkSentToPrinter: canMarkSentToPrinter(order),
+    canRetryPdf: canRetryPdf(order),
 
     session: {
       id: order.orderSession.id,

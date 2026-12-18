@@ -192,7 +192,7 @@ import {
   toggleBlogStatusHandler,
   updateBlogHandler,
 } from "../controllers/blog.controller.js";
-import { listAdminOrdersHandler, getAdminOrderDetailHandler, confirmDimensionsHandler, retryShiprocketHandler, getOrderLabelHandler, refreshTrackingHandler, getBillOfSupplyHandler, setSentToPrinterHandler } from "../controllers/order.controller.js";
+import { listAdminOrdersHandler, getAdminOrderDetailHandler, confirmDimensionsHandler, retryShiprocketHandler, getOrderLabelHandler, refreshTrackingHandler, getBillOfSupplyHandler, setSentToPrinterHandler, listOrdersNeedingAttentionHandler, retryPdfHandler, rerunPaidStepsHandler } from "../controllers/order.controller.js";
 import { confirmDimensionsBodySchema, setSentToPrinterBodySchema } from "../validators/order.schema.js";
 import { changeNotificationEmailHandler, editOrderAddressHandler, retryAddressSyncHandler, markAddressSyncedHandler } from "../controllers/order.controller.js";
 import { changeNotificationEmailBodySchema, editOrderAddressBodySchema, markAddressSyncedBodySchema } from "../validators/order.schema.js";
@@ -644,6 +644,7 @@ router.delete("/blogs/:id", deleteBlogHandler);
 // Route ordering note: literal paths (/orders/failed) will be registered
 // ABOVE /orders/:orderId when we get to endpoint 8. Follow that rule.
 router.get("/orders", listAdminOrdersHandler);
+router.get("/orders/attention", listOrdersNeedingAttentionHandler); // above :orderId
 router.get("/orders/:orderId", getAdminOrderDetailHandler);
 router.get("/orders/:orderId/label", getOrderLabelHandler);
 router.get("/orders/:orderId/bill-of-supply", getBillOfSupplyHandler); // Bill of Supply PDF, built on demand, never stored
@@ -654,6 +655,8 @@ router.post(
 );
 router.post("/orders/:orderId/retry-shiprocket", retryShiprocketHandler);
 router.post("/orders/:orderId/refresh-tracking", refreshTrackingHandler);
+router.post("/orders/:orderId/retry-pdf", retryPdfHandler);
+router.post("/orders/:orderId/rerun-paid-steps", rerunPaidStepsHandler);
 router.patch(
   "/orders/:orderId/sent-to-printer",
   validateBody(setSentToPrinterBodySchema),

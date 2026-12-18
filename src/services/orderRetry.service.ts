@@ -1,0 +1,116 @@
+// The two admin buttons that move a stuck order on: retry a failed print file,
+// and run a paid order's missed steps again.
+import { prisma } from "../lib/prisma.js";
+import { logger } from "../lib/logger.js";
+import { pdfCompilationQueue } from "../jobs/queues.js";
+import { ConflictError, NotFoundError } from "../utils/errors.js";
+import { canRetryPdf } from "../utils/canRetryPdf.js";
+import { applyCapturedPayment } from "./webhook.service.js";
+
+/** Queues the print file again for an order whose compilation failed for good. */
+export async function retryPdfForOrder(
+  orderId: string
+): Promise<{ orderId: string }> {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: {
+      id: true,
+      status: true,
+      orderSessionId: true,
+      orderSession: { select: { status: true, filesDeletedAt: true } },
+    },
+  });
+
+  if (!order) {
+    throw new NotFoundError(`Order ${orderId} not found`);
+  }
+
+  if (!canRetryPdf(order)) {
+    throw new ConflictError(
+      "The print file can only be retried for an order whose print file failed and whose pages still exist."
+    );
+  }
+
+  const sessionId = order.orderSessionId;
+
+  // Guarded so two clicks queue it once.
+  const { count } = await prisma.orderSession.updateMany({
+    where: { id: sessionId, status: "PDF_FAILED" },
+    data: { status: "CONFIRMED" },
+  });
+  if (count === 0) {
+    throw new ConflictError("This order changed, reload the page.");
+  }
+
+  try {
+    // The failed job is kept for a week under this same id, and the queue
+    // silently ignores an add whose id it already has.
+    const failed = await pdfCompilationQueue.getJob(sessionId);
+    if (failed) await failed.remove();
+    await pdfCompilationQueue.add(
+      "compile-pdf",
+      { orderSessionId: sessionId },
+      { jobId: sessionId }
+    );
+  } catch (err) {
+    // Nothing is queued: put the failed state back so the button stays usable.
+    await prisma.orderSession.updateMany({
+      where: { id: sessionId, status: "CONFIRMED" },
+      data: { status: "PDF_FAILED" },
+    });
+    logger.error(
+      { err, orderId, sessionId },
+      "[Order Attention] Could not queue the print file again"
+    );
+    throw err;
+  }
+
+  logger.info(
+    { orderId, sessionId },
+    "[Order Attention] Print file queued again"
+  );
+  return { orderId };
+}
+
+/**
+ * Runs the paid steps of an order again when its pages were never queued. Uses
+ * the same function as the payment webhook and the customer's own page, which is
+ * safe to run twice: a paid order is not flipped, billed or redeemed again.
+ */
+export async function rerunPaidStepsForOrder(
+  orderId: string
+): Promise<{ orderId: string }> {
+  const found = await prisma.order.findUnique({
+    where: { id: orderId },
+    include: { orderSession: true },
+  });
+
+  if (!found) {
+    throw new NotFoundError(`Order ${orderId} not found`);
+  }
+
+  if (
+    found.status !== "PAID" ||
+    found.paidAfterDeletionAt ||
+    (found.orderSession.status !== "PAID" &&
+      found.orderSession.status !== "AWAITING_PAYMENT")
+  ) {
+    throw new ConflictError(
+      "Only a paid order whose book has not started can be run again."
+    );
+  }
+
+  if (!found.razorpayOrderId || !found.razorpayPaymentId) {
+    throw new ConflictError(
+      "This order has no Razorpay payment recorded, check it in Razorpay."
+    );
+  }
+
+  await applyCapturedPayment(
+    found,
+    found.razorpayOrderId,
+    found.razorpayPaymentId,
+    null
+  );
+  return { orderId };
+}

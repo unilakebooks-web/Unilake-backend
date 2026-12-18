@@ -38,6 +38,10 @@ const courierMock = vi.hoisted(() => ({
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: prismaMock }));
 vi.mock("../../src/lib/logger.js", () => ({ logger: loggerMock }));
 vi.mock("../../src/lib/shiprocket.js", () => courierMock);
+// The stuck-order counts have their own test.
+vi.mock("../../src/services/orderAttention.service.js", () => ({
+  countOrdersNeedingAttention: vi.fn(async () => ({ pdfFailed: 1 })),
+}));
 vi.mock("../../src/services/notification.service.js", () => ({
   notifyAwbGenerated: vi.fn(),
   notifyOrderDelivered: vi.fn(async () => undefined),
@@ -260,5 +264,7 @@ describe("Overview needs-attention count", () => {
     const summary = await getStatsSummary("30d" as never);
     expect(summary.needsAttention.shiprocketFailed).toBe(4);
     expect(summary.needsAttention.courierProblem).toBe(3);
+    // The stuck-order counts are added beside the existing keys.
+    expect(summary.needsAttention).toMatchObject({ pdfFailed: 1 });
   });
 });

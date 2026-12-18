@@ -29,6 +29,7 @@
 
 import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
+import { countOrdersNeedingAttention } from "./orderAttention.service.js";
 import { courierEndedShipment } from "../utils/courierOutcome.js";
 import {
   ABANDONED_CHECKOUT_HOURS,
@@ -305,6 +306,7 @@ export async function getStatsSummary(range: StatsRange) {
     recentOrderRows,
     topComics,
     failedShipmentRows,
+    attention,
   ] = await Promise.all([
     // --- Money, range-filtered, split per currency -------------------------
     prisma.order.groupBy({
@@ -401,6 +403,8 @@ export async function getStatsSummary(range: StatsRange) {
       where: { status: "SHIPROCKET_FAILED" },
       select: { status: true, trackingStatus: true, awbNumber: true },
     }),
+
+    countOrdersNeedingAttention(now),
   ]);
 
   // --- Revenue, per currency -----------------------------------------------
@@ -480,6 +484,9 @@ export async function getStatsSummary(range: StatsRange) {
       staleTracking,
       openFeedback,
       openEnquiries,
+
+      // Stuck orders (services/orderAttention.service.ts).
+      ...attention,
     },
 
     topComics,

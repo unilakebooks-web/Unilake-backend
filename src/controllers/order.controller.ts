@@ -12,6 +12,11 @@ import {
 } from "../services/order.service.js";
 import { listAdminOrdersQuerySchema } from "../validators/order.schema.js";
 import { pushDimensionsAssignAwbAndSchedulePickup, retryPhaseAForFailedOrder, getLabelForOrder, refreshTrackingForOrder} from "../services/shiprocket.service.js";
+import { listOrdersNeedingAttention } from "../services/orderAttention.service.js";
+import {
+  retryPdfForOrder,
+  rerunPaidStepsForOrder,
+} from "../services/orderRetry.service.js";
 import { buildBillOfSupplyPdf } from "../services/billOfSupply.service.js";
 import { z } from "zod";
 import { maskEmail } from "../middlewares/staffActivityLog.js";
@@ -202,6 +207,49 @@ export const retryShiprocketHandler = asyncHandler(
   }
 );
 
+
+// GET /api/admin/orders/attention
+// Auth: requireStaff (router mount in app.ts; sub-admin ok)
+
+export const listOrdersNeedingAttentionHandler = asyncHandler(
+  async (_req: Request, res: Response) => {
+    sendSuccess(res, 200, { categories: await listOrdersNeedingAttention() });
+  }
+);
+
+// POST /api/admin/orders/:orderId/retry-pdf
+// POST /api/admin/orders/:orderId/rerun-paid-steps
+// Auth: requireStaff (router mount in app.ts; sub-admin ok)
+
+export const retryPdfHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const parseResult = retryShiprocketParamsSchema.safeParse(req.params);
+    if (!parseResult.success) {
+      throw new ValidationError(
+        parseResult.error.issues[0]?.message ?? "Invalid order ID"
+      );
+    }
+
+    const result = await retryPdfForOrder(parseResult.data.orderId);
+
+    sendSuccess(res, 200, result, "The print file is being built again");
+  }
+);
+
+export const rerunPaidStepsHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const parseResult = retryShiprocketParamsSchema.safeParse(req.params);
+    if (!parseResult.success) {
+      throw new ValidationError(
+        parseResult.error.issues[0]?.message ?? "Invalid order ID"
+      );
+    }
+
+    const result = await rerunPaidStepsForOrder(parseResult.data.orderId);
+
+    sendSuccess(res, 200, result, "The book has been started again");
+  }
+);
 
 // GET /api/admin/orders/:orderId/label
 // Auth: requireStaff (router mount in app.ts; sub-admin ok)
