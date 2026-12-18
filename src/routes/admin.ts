@@ -194,8 +194,8 @@ import {
 } from "../controllers/blog.controller.js";
 import { listAdminOrdersHandler, getAdminOrderDetailHandler, confirmDimensionsHandler, retryShiprocketHandler, getOrderLabelHandler, refreshTrackingHandler, getBillOfSupplyHandler, setSentToPrinterHandler } from "../controllers/order.controller.js";
 import { confirmDimensionsBodySchema, setSentToPrinterBodySchema } from "../validators/order.schema.js";
-import { editOrderAddressHandler, retryAddressSyncHandler, markAddressSyncedHandler } from "../controllers/order.controller.js";
-import { editOrderAddressBodySchema, markAddressSyncedBodySchema } from "../validators/order.schema.js";
+import { changeNotificationEmailHandler, editOrderAddressHandler, retryAddressSyncHandler, markAddressSyncedHandler } from "../controllers/order.controller.js";
+import { changeNotificationEmailBodySchema, editOrderAddressBodySchema, markAddressSyncedBodySchema } from "../validators/order.schema.js";
 import {
   getAdminSitePageHandler,
   getAdminSitePagesHandler,
@@ -288,6 +288,7 @@ import {
   updateUserRoleHandler,
 } from "../controllers/user.controller.js";
 import { updateUserRoleSchema } from "../validators/user.schema.js";
+import { listStaffActivityLogHandler } from "../controllers/staffActivityLog.controller.js";
 import {
   exportAdminCustomersHandler,
   listAdminCustomersHandler,
@@ -664,6 +665,11 @@ router.patch(
   editOrderAddressHandler
 );
 router.post("/orders/:orderId/shipping-address/retry-sync", retryAddressSyncHandler);
+router.patch(
+  "/orders/:orderId/notification-email",
+  validateBody(changeNotificationEmailBodySchema),
+  changeNotificationEmailHandler
+);
 // ⚠️ mark-synced switches off the "Generate AWB" address check, so it is for a Master admin only:
 // it must stay out of the sub-admin route list (src/config/subAdminRoutes.ts).
 router.post(
@@ -686,6 +692,9 @@ router.patch(
   validateBody(updateUserRoleSchema),
   updateUserRoleHandler
 );
+
+// STAFF ACTIVITY LOG (Master only: not on the sub-admin list, and the handler checks the role again)
+router.get("/activity-log", listStaffActivityLogHandler);
 
 // CUSTOMERS (accounts with at least one paid order)
 // Read-only. Both paths are literal - no /customers/:id route exists - so

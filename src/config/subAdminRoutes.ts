@@ -32,6 +32,7 @@ export const SUB_ADMIN_ROUTES: StaffRoute[] = [
   staffRoute("POST", `/orders/${ID}/regenerate-pages`),
   staffRoute("PATCH", `/orders/${ID}/shipping-address`),
   staffRoute("POST", `/orders/${ID}/shipping-address/retry-sync`),
+  staffRoute("PATCH", `/orders/${ID}/notification-email`),
 ];
 
 /** True when a SUB_ADMIN may call this method and path (the path as seen below the /api/admin mount). */

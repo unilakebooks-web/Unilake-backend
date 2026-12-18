@@ -55,6 +55,7 @@ export const updateUserRoleHandler = asyncHandler(
     const { role } = req.body as UpdateUserRoleInput;
     const actorId = req.user!.id;
 
+    res.locals.staffLogTargets = { newRole: role };
     const user = await updateUserRole(actorId, parseResult.data.userId, role);
 
     sendSuccess(res, 200, user, "Role updated");

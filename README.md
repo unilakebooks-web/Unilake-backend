@@ -249,6 +249,8 @@ route  ──►  validateBody(schema)  ──►  controller  ──►  servic
 
 `requireStaff` guards the whole `/api/admin` router. A Master admin (`ADMIN`) passes everything; a `SUB_ADMIN` passes only the routes listed in `src/config/subAdminRoutes.ts` (the order routes, including changing a delivery address and retrying its carrier sync), and everything not listed is closed to them. Marking an address as synced and the sample-book routes are Master only. A role change applies on the next request (the role is read on every request). `tests/integration/adminRouteWalk.test.ts` walks every route the admin router registers (it needs the `.env.test` file but does not query the database), so a new route fails it until it is classified as staff or master in `tests/fixtures/adminRouteClassification.ts`. `requireAdmin` is kept but is no longer mounted.
 
+**Staff activity log.** Every staff request that changes something (POST, PUT, PATCH, DELETE), plus a short list of sensitive reads (the order detail, the label and bill downloads, the customer list and its export, the user list), is written to the `staff_action_log` table after the response is sent. A row holds the method, the route as written in the router (not the address called), the record ids from the path, the status code, the staff member's id and role, and the visitor address. Two changes also keep one extra value: the old and new notification address, masked (a***@gmail.com), and the new role. The row is written when the response finishes or, if the connection drops first, when it closes, with status 499 if the response had not started, so it cannot look like a success (if the headers were already sent, the real status is kept). It never holds request bodies or query strings, which carry customer names, addresses and phone numbers. A failed write is only logged and never breaks the request. A Master reads it with `GET /api/admin/activity-log` (newest first; filters `userId`, `route`, `from` and `to` as whole days `YYYY-MM-DD`, plus `page` and `pageSize`; days are Indian days, the page at most 100000, years 2000 to 2100, `from` not after `to`); sub-admins cannot reach it.
+
 The route files (`src/routes/*.ts`) are the index - each route has a one-line
 comment, and ordering notes where a literal path must come before a `:param`
 path.
@@ -361,6 +363,7 @@ call site sits behind a status change that only one caller can win.
 - The **expiry sweeper** runs hourly from `jobs/workers/index.ts`. The **sample sweeper** (every 5 minutes, also run by the scheduled-sweeps endpoint) deletes the files and rows of admin sample books once they are over.
 - The **reminder sweep** and the **broadcast sweep** (`services/reminder.service.ts`, `services/broadcast.service.ts`) also run from the scheduled-sweeps endpoint: customer reminder emails and the admin broadcast, claimed under a database lock and sent with an idempotency key, inside the daily budget and sending window set on the admin Emails page. Unsubscribe links are served by `routes/public.ts` (`/api/public/email/unsubscribe/:token`).
 - The **data deletion sweep** (`services/dataDeletion.service.ts`, also run by the scheduled-sweeps endpoint, before the email sweeps) deletes the files of unpaid previews (7 days), the photo of a delivered book (3 days after delivery), its pages and PDF (45 days) and the address-change history, and the files of a retired comic. It is judged by the order, claims each item under a row lock, deletes and verifies, and ships **report-only per group**: a Master reads the report on the admin Data deletion page and switches a group on (with a passed storage canary). Deleted files cannot be restored, so a backend **rollback is not allowed once a group has been switched on**: roll forward. The tables (`deletion_*`) are plain ids with no foreign keys.
+- The **staff log purge** (`purgeStaffActivityLog` in `services/staffActivityLog.service.ts`, run by the scheduled-sweeps endpoint) checks about once an hour for staff activity log rows older than 12 months and deletes them in a few bounded batches per run. It ships **report-only**: until `STAFF_LOG_PURGE=on` it only logs how many rows are due.
 - Workers shut down gracefully on `SIGTERM`/`SIGINT`, finishing in-flight jobs.
 
 ---
@@ -376,6 +379,7 @@ Defined in `prisma/schema.prisma`. The main groups:
 | Pricing | `Country`, `PricingRule` (per comic × country × cover type) |
 | Ordering | `OrderSession` → `PageVersion` (every generated variant); `Order`; `SavedAddress` |
 | Integrations | `WebhookEvent` (webhook dedupe log), `SystemConfig` (e.g. cached Shiprocket token) |
+| Staff | `StaffActionLog` (table `staff_action_log`, the staff activity log) |
 | CMS | `AnnouncementBar`, `HeroImage`, `CustomerReview`, `GoogleReview`, `TeamMember`, `HowItWorks`, `Faq`, `Blog`, `SitePage`, `SiteSetting`, `Feedback`, `ContactEnquiry` |
 
 Things worth knowing:

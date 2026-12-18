@@ -1573,3 +1573,28 @@ model DeletionBlock {
 
   @@map("deletion_blocks")
 }
+
+// One row for each action a staff member took in the admin area: who, which route, which records, when,
+// from which address and how it ended. Never the request body, query string or any customer detail.
+// Plain strings, no foreign key on purpose (same as OrderAddressChange): the history must outlive a
+// changed or removed account.
+model StaffActionLog {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+
+  userId String
+  role   String
+
+  method String
+  // The route as written in the router (for example /orders/:orderId/label), not the address called.
+  route  String
+  // Ids taken from the route's path parameters, for example { "orderId": "..." }.
+  targets Json?
+  status  Int
+  ip      String?
+
+  @@index([createdAt])
+  @@index([userId, createdAt])
+  @@index([route, createdAt])
+  @@map("staff_action_log")
+}
