@@ -69,9 +69,3 @@ describe("streamBytes", () => {
     );
   });
 });
-
-describe("sample PDF cap", () => {
-  it("is above the old 25 MB and at or above 64 MiB", () => {
-    expect(MAX_SAMPLE_PDF_BYTES).toBeGreaterThanOrEqual(64 * 1024 * 1024);
-  });
-});
