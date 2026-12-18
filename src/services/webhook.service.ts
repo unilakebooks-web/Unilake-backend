@@ -10,6 +10,7 @@ import { Prisma, type Order, type OrderSession } from "../generated/prisma/clien
 import { config } from "../config/env.js";
 import { isValidSweepSecret } from "../utils/sweepAuth.js";
 import { paymentMatchesOrder, type PaymentFields } from "../utils/paymentMatch.js";
+import { minimisePaymentPayload } from "../lib/webhookPayload.js";
 import { processShiprocketStatusUpdate } from "./shiprocket.service.js";
 import {
   notifyBookReady,
@@ -99,7 +100,8 @@ export async function handleRazorpayWebhook(
         source: "razorpay",
         eventId,
         eventType,
-        payloadJson: payload,
+        // Stored without the payer's personal details; the code below still reads the full message.
+        payloadJson: minimisePaymentPayload(payload),
         orderId: null, // filled in below if we can resolve it
       },
     });
