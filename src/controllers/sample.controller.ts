@@ -2,6 +2,7 @@ import type { Request, Response } from "express";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { ValidationError } from "../utils/errors.js";
 import { sendSuccess } from "../utils/response.js";
+import { streamBytes } from "../utils/streamBytes.js";
 import {
   buildSamplePdf,
   createSample,
@@ -54,6 +55,7 @@ export const downloadSamplePdfHandler = asyncHandler(
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", 'attachment; filename="sample.pdf"');
     res.setHeader("Cache-Control", "no-store");
-    res.status(200).send(bytes);
+    res.status(200);
+    await streamBytes(res, bytes);
   }
 );
