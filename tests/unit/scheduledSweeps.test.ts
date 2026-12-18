@@ -31,6 +31,7 @@ vi.mock("../../src/services/staffActivityLog.service.js", () => ({
 }));
 vi.mock("../../src/services/dataErasure.service.js", () => ({
   sweepDataErasure: sweeps.erasure,
+  recheckErasedFolders: vi.fn(async () => 0),
 }));
 const settings = vi.hoisted(() => ({ dataErasureAutoRunEnabled: false }));
 vi.mock("../../src/config/env.js", () => ({ config: settings }));

@@ -816,6 +816,21 @@ export async function confirmSessionPhoto(sessionId: string, key: string) {
     throw new NotFoundError("OrderSession not found");
   }
 
+  // The book's files were deleted: a late upload is removed, not kept. Before the expiry and status
+  // checks on purpose, because a deleted book is also expired. Only a key in this session's folder.
+  if (
+    (session.filesDeletedAt || session.photoDeletedAt) &&
+    key.startsWith(`sessions/${sessionId}/`) &&
+    !key.includes("..")
+  ) {
+    try {
+      await deleteFile("private", key);
+    } catch (error) {
+      logger.warn({ sessionId, key, err: error }, "confirmSessionPhoto: could not delete a late upload");
+    }
+    throw new PreviewDeletedError();
+  }
+
   await assertNotExpired(session);
 
   if (!PHOTO_MUTABLE_STATUSES.includes(session.status)) {
@@ -866,16 +881,6 @@ export async function confirmSessionPhoto(sessionId: string, key: string) {
     }
     throw new ValidationError(message);
   };
-
-  // The book's files were deleted: a late upload is removed, not kept.
-  if (session.filesDeletedAt || session.photoDeletedAt) {
-    try {
-      await deleteFile("private", key);
-    } catch (error) {
-      logger.warn({ sessionId, key, err: error }, "confirmSessionPhoto: could not delete a late upload");
-    }
-    throw new PreviewDeletedError();
-  }
 
   const info = await getObjectInfo("private", key);
   if (!info) {

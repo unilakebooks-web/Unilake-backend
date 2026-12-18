@@ -11,6 +11,10 @@ export const ERASURE_COOLING_OFF_MS = 7 * DAY_MS;
 export const EXPORT_INTERVAL_MS = DAY_MS;
 /** How long a photo link in an export works. */
 export const EXPORT_LINK_SECONDS = 15 * 60;
+/** How long after an erasure its folders are emptied again. Longer than a photo upload link lasts. */
+export const ERASURE_RECHECK_AFTER_MS = 15 * 60 * 1000;
+/** Finished erasures whose folders one scheduled run empties again. */
+export const ERASURE_RECHECK_BATCH = 5;
 /** A run that has not finished after this long is taken as dead and may be started again. */
 export const ERASURE_STALE_RUN_MS = 10 * 60 * 1000;
 /** Erasures one scheduled run works on. One, so that a long one never crowds out another job. */

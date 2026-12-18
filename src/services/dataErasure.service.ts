@@ -23,6 +23,8 @@ import {
   ERASED_NAME,
   ERASURE_MAX_ATTEMPTS,
   ERASURE_RAZORPAY_CALLS,
+  ERASURE_RECHECK_AFTER_MS,
+  ERASURE_RECHECK_BATCH,
   NOT_COVERED_UNVERIFIED,
   REFUND_CACHE_MS,
   ERASURE_STALE_RUN_MS,
@@ -107,6 +109,26 @@ const razorpayIdsOf = (order: {
   [order.razorpayOrderId, ...order.supersededRazorpayOrderIds].filter(
     (v): v is string => !!v
   );
+
+/**
+ * For an order the gateway does not know: true when each of its payment orders is either unknown too
+ * or shows nothing paid. Only for an order with no stored payment event.
+ */
+async function neverPaid(
+  order: ErasureOrder,
+  now: Date,
+  budget: { left: number },
+  reader: RazorpayReader
+): Promise<boolean> {
+  for (const id of razorpayIdsOf(order)) {
+    const one = { razorpayOrderId: id, supersededRazorpayOrderIds: [] };
+    const verdict = await checkRazorpay(one, now, false, budget, reader);
+    if (verdict.kind === "clear") continue;
+    if (verdict.kind !== "blocked" || verdict.reason !== "unknown_order")
+      return false;
+  }
+  return true;
+}
 
 /** Changes when the order does, so an answer about its money is not reused after that. */
 const orderStateKey = (order: ErasureOrder): string =>
@@ -284,6 +306,13 @@ async function checkStanding(
     if (!order.razorpayOrderId) continue;
     const verdict = await checkRazorpay(order, now, false, budget, deps.rzp);
     if (verdict.kind === "clear") continue;
+    // Unknown to the gateway and no payment message stored: nothing was paid, so it is closed.
+    if (
+      verdict.kind === "blocked" &&
+      verdict.reason === "unknown_order" &&
+      (await neverPaid(order, now, budget, deps.rzp))
+    )
+      continue;
     // A refund hides behind an earlier declined attempt, so any block is looked at again.
     if (verdict.kind === "blocked" && (await refunded(order))) {
       settled.add(orderStateKey(order));
@@ -294,9 +323,7 @@ async function checkStanding(
       message:
         verdict.kind !== "blocked"
           ? "The payment status of an order could not be checked. Please try again later."
-          : verdict.reason === "unknown_order"
-            ? "The payment record of an order was not found. Please contact support."
-            : "A payment for an order is open or was recently tried.",
+          : "A payment for an order is open or was recently tried.",
       orderId: order.id,
     });
   }
@@ -713,6 +740,9 @@ async function eraseRecords(
           savedAddresses,
           contactMessages,
           paymentMessages: messages,
+          // Kept until the folders are emptied once more, for an upload that arrived afterwards.
+          recheck: true,
+          sessionIds,
         },
       },
     });
@@ -829,6 +859,48 @@ export async function runErasure(
     subject.emailConfirmed ? [] : NOT_COVERED_UNVERIFIED
   );
   return { status: "DONE" };
+}
+
+/**
+ * A photo upload link issued just before an erasure still works for a few minutes, and an upload that
+ * is never confirmed leaves no trace in the database. So the folders are emptied once more a short
+ * while after. A failure is tried again on the next scheduled run.
+ */
+export async function recheckErasedFolders(
+  deps: ErasureDeps = defaultErasureDeps
+): Promise<number> {
+  const due = await prisma.dataRequest.findMany({
+    where: {
+      type: "ERASE",
+      status: "DONE",
+      doneAt: {
+        lte: new Date(deps.now().getTime() - ERASURE_RECHECK_AFTER_MS),
+      },
+      resultJson: { path: ["recheck"], equals: true },
+    },
+    select: { id: true, resultJson: true },
+    orderBy: { doneAt: "asc" },
+    take: ERASURE_RECHECK_BATCH,
+  });
+  let done = 0;
+  for (const { id, resultJson } of due) {
+    const { sessionIds, ...result } = resultJson as Prisma.JsonObject;
+    try {
+      let late = 0;
+      for (const sessionId of sessionIds as string[]) {
+        late += await deletePrefix("private", `sessions/${sessionId}/`);
+        late += await deletePrefix("public", `sessions/${sessionId}/`);
+      }
+      await prisma.dataRequest.update({
+        where: { id },
+        data: { resultJson: { ...result, recheck: false, lateFiles: late } },
+      });
+      done += 1;
+    } catch (err) {
+      logger.error({ err, requestId: id }, "[Data requests] recheck failed");
+    }
+  }
+  return done;
 }
 
 /** The scheduled step: runs the erasures whose waiting period has ended. */

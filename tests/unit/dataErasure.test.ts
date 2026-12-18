@@ -151,6 +151,7 @@ import {
   findErasureBlockers,
   hashEmail,
   previewErasure,
+  recheckErasedFolders,
   refundCache,
   runErasure,
   sweepDataErasure,
@@ -392,6 +393,8 @@ describe("runErasure: the whole run", () => {
       savedAddresses: 2,
       contactMessages: 1,
       paymentMessages: 0,
+      recheck: true,
+      sessionIds: [S1, S2],
     });
     expect(JSON.stringify(done)).not.toContain("parent@example.com");
   });
@@ -848,5 +851,76 @@ describe("retries", () => {
       status: "FAILED",
       attempts: { lt: 5 },
     });
+  });
+});
+
+describe("an order the gateway does not know", () => {
+  const unknown = { statusCode: 400 };
+
+  it("counts as closed when no payment message is stored", async () => {
+    world.orders = [order({ status: "CREATED" })];
+    rzp.fetchPayments.mockRejectedValue(unknown);
+    await expect(runErasure("req-1", deps)).resolves.toEqual({
+      status: "DONE",
+    });
+  });
+
+  it.each(["event", "linked", "PAID"])("stays blocked with %s", async (why) => {
+    world.orders = [order({ status: why === "PAID" ? "PAID" : "CREATED" })];
+    if (why === "event") world.eventHits = ["rzp_1"];
+    if (why === "linked") world.linkedEvents = 1;
+    rzp.fetchPayments.mockRejectedValue(unknown);
+    expect((await runErasure("req-1", deps)).status).toBe("WAITING");
+    noFilesTouched();
+  });
+
+  it("stays blocked when an older payment order of it was paid", async () => {
+    world.orders = [
+      order({ status: "CREATED", supersededRazorpayOrderIds: ["rzp_old"] }),
+    ];
+    rzp.fetchPayments.mockImplementation(async (id: string) => {
+      if (id === "rzp_old") return payments("captured");
+      throw unknown;
+    });
+    expect((await runErasure("req-1", deps)).status).toBe("WAITING");
+    noFilesTouched();
+  });
+});
+
+describe("emptying the folders once more", () => {
+  const due = () =>
+    (prisma as any).dataRequest.findMany.mockResolvedValueOnce([
+      { id: "req-1", resultJson: { books: 1, recheck: true, sessionIds: [S1] } },
+    ]);
+
+  it("is asked for by the finished run", async () => {
+    await runErasure("req-1", deps);
+    expect(finalStatus().resultJson).toMatchObject({
+      recheck: true,
+      sessionIds: [S1, S2],
+    });
+  });
+
+  it("deletes both folders of finished runs after a wait, once", async () => {
+    due();
+    await expect(recheckErasedFolders(deps)).resolves.toBe(1);
+    const [args] = (prisma as any).dataRequest.findMany.mock.calls[0];
+    expect(args.where.doneAt.lte).toEqual(
+      new Date(NOW.getTime() - 15 * 60 * 1000)
+    );
+    expect(world.events).toContain(`delete private sessions/${S1}/`);
+    expect(world.events).toContain(`delete public sessions/${S1}/`);
+    expect(writesOf("dataRequest.update")[0].data.resultJson).toEqual({
+      books: 1,
+      recheck: false,
+      lateFiles: 2,
+    });
+  });
+
+  it("keeps the request due when storage fails", async () => {
+    due();
+    r2.deletePrefix.mockRejectedValue(new Error("storage down"));
+    await expect(recheckErasedFolders(deps)).resolves.toBe(0);
+    expect(world.writes).toHaveLength(0);
   });
 });
