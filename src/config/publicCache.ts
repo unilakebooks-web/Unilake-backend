@@ -4,6 +4,10 @@
 // Set the time to 0 to switch the cache off.
 export const PUBLIC_CACHE_TTL_MS = 30_000;
 
+// How long visitors asking for the same thing share one database read. After this a read that has not come
+// back is given up on for sharing, so that the next visitor starts a new one.
+export const PUBLIC_CACHE_LOAD_TIMEOUT_MS = 5_000;
+
 // Search words and book addresses come from the visitor, so the number of kept answers is capped.
 export const PUBLIC_CACHE_MAX_ENTRIES = 200;
 

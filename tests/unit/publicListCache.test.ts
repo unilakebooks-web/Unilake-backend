@@ -17,7 +17,7 @@ import type { AddressInfo } from "node:net";
 const db = vi.hoisted(() => ({
   faq: { findMany: vi.fn() },
   theme: { findMany: vi.fn() },
-  comic: { findMany: vi.fn() },
+  comic: { findMany: vi.fn(), findFirst: vi.fn() },
 }));
 
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: db }));
@@ -110,6 +110,22 @@ describe("cached public lists", () => {
 
   it("sends no browser cache header for themes, which the admin screens read too", async () => {
     expect((await get("/themes")).headers.get("cache-control")).toBeNull();
+  });
+
+  it("treats variants of a search term or a book address as one", async () => {
+    db.comic.findMany.mockResolvedValue([]);
+    await get("/comics?search=Space");
+    await get("/comics?search=%20space%20");
+    expect(db.comic.findMany).toHaveBeenCalledTimes(1);
+    expect(db.comic.findMany.mock.calls[0]?.[0].where.title.contains).toBe(
+      "space"
+    );
+
+    const id = "abcdef00-0000-4000-8000-0000000000aa";
+    db.comic.findFirst.mockResolvedValue({ id, _count: { pages: 1 } });
+    expect((await get(`/comics/${id}`)).status).toBe(200);
+    expect((await get(`/comics/${id.toUpperCase()}`)).status).toBe(200);
+    expect(db.comic.findFirst).toHaveBeenCalledTimes(1);
   });
 
   it("an admin change empties the cache, an admin read does not", async () => {

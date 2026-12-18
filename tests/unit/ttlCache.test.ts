@@ -83,4 +83,20 @@ describe("createTtlCache", () => {
     await cache.get("k", load);
     expect(load).toHaveBeenCalledTimes(2);
   });
+
+  it("stops sharing a load that hangs, and never keeps its late answer", async () => {
+    const cache = createTtlCache(60_000, 10, 5000);
+    let finish!: (value: string) => void;
+    const load = vi.fn(() => new Promise<string>((r) => (finish = r)));
+    const first = cache.get("k", load);
+    vi.advanceTimersByTime(4999);
+    const second = cache.get("k", load);
+    expect(load).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(await cache.get("k", async () => "new")).toBe("new");
+    finish("late");
+    expect(await first).toBe("late");
+    expect(await second).toBe("late");
+    expect(await cache.get("k", async () => "unused")).toBe("new");
+  });
 });

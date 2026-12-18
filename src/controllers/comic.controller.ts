@@ -213,8 +213,13 @@ export const getPublicComicsHandler = asyncHandler(
     try {
       const validatedQuery = comicFilterQuerySchema.parse(req.query);
 
-      const comics = await publicCache.get(`comics:${JSON.stringify(validatedQuery)}`, () =>
-        getPublicComicsList(validatedQuery)
+      // The title search ignores case and outer spaces, so variants of one term share one kept answer.
+      const query = {
+        ...validatedQuery,
+        search: validatedQuery.search?.trim().toLowerCase() || undefined,
+      };
+      const comics = await publicCache.get(`comics:${JSON.stringify(query)}`, () =>
+        getPublicComicsList(query)
       );
 
       allowShortBrowserCache(res);
@@ -240,7 +245,10 @@ export const getPublicComicDetailsHandler = asyncHandler(async (req: Request, re
     throw new ValidationError("Comic ID is required.");
   }
 
-  const comic = await publicCache.get(`comic:${comicId}`, () => getPublicComicDetails(comicId));
+  // Ids and book addresses are matched without regard to case.
+  const comic = await publicCache.get(`comic:${comicId.toLowerCase()}`, () =>
+    getPublicComicDetails(comicId)
+  );
 
   allowShortBrowserCache(res);
   sendSuccess(res, 200, comic);

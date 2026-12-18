@@ -2,10 +2,11 @@ import type { Request, Response, NextFunction } from "express";
 import { publicCache } from "../utils/publicCache.js";
 
 /**
- * Empties the public cache after any admin request that can change data, so the change shows at once.
- * It empties everything rather than one list, so that a new admin action cannot be forgotten. It waits
- * for the response to close (so the change is saved) and ignores the status, since a failed request may
- * still have saved part of its work.
+ * Empties the public cache around any admin request that can change data, so the change shows at once.
+ * It empties everything rather than one list, so that a new admin action cannot be forgotten. It empties
+ * when the request starts and again when the answer is sent or the connection closes, whatever the status,
+ * since a failed request may still have saved part of its work. If the admin's browser drops the request,
+ * the change can be saved after both, and then shows only once the kept time runs out.
  */
 export function clearPublicCacheAfterWrite(
   req: Request,
@@ -17,7 +18,10 @@ export function clearPublicCacheAfterWrite(
     req.method !== "HEAD" &&
     req.method !== "OPTIONS"
   ) {
-    res.on("close", () => publicCache.clear());
+    const clear = () => publicCache.clear();
+    clear();
+    res.on("finish", clear);
+    res.on("close", clear);
   }
   next();
 }
