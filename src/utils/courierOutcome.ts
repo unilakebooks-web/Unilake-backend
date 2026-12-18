@@ -1,4 +1,5 @@
 import type { OrderStatus } from "../generated/prisma/client.js";
+import { toPublicStatus, type PublicOrderStatus } from "./orderStatusMapping.js";
 
 /**
  * What the courier did to a parcel that ended the shipment early.
@@ -26,7 +27,8 @@ const OUTCOME_BY_WORD: Record<string, CourierOutcome> = {
   LOST: "LOST",
 };
 
-const normaliseWord = (text: string) =>
+/** One spelling for a courier status: upper case, "_" and "-" read as spaces. */
+export const normaliseWord = (text: string) =>
   text.trim().replace(/[\s_-]+/g, " ").toUpperCase();
 
 /**
@@ -59,8 +61,9 @@ export function courierOutcome(
  * stays. Scans can arrive late or out of order: a stale "IN TRANSIT" (or a text
  * we do not know) must not wipe "cancelled" or "returned", and a parcel already
  * back with us is not "on its way back" again. A new outcome replaces the old
- * one, and so does "delivered", except for a parcel that is already back. A
- * failed order that already reads "delivered" keeps it too, until a new outcome.
+ * one, and so does "delivered", except for a parcel that is already back. An
+ * order that already reads "delivered", whatever its status, keeps it too,
+ * until a new outcome.
  */
 export function keepsStoredOutcome(
   order: {
@@ -72,12 +75,8 @@ export function keepsStoredOutcome(
   const current = courierOutcomeOfOrder(order);
   const next = courierOutcome(incoming);
   if (!current) {
-    // Delivered after all: staff must not go back to being told to refund.
-    return (
-      order.status === "SHIPROCKET_FAILED" &&
-      normaliseWord(order.trackingStatus ?? "") === "DELIVERED" &&
-      !next
-    );
+    // Delivered stays delivered: a late scan must not overwrite it.
+    return normaliseWord(order.trackingStatus ?? "") === "DELIVERED" && !next;
   }
   if (next) return current === "RETURNED" && next === "RETURNING";
   return current === "RETURNED" || normaliseWord(incoming) !== "DELIVERED";
@@ -111,6 +110,31 @@ export function courierEndedShipment(order: {
   return (
     order.status === "SHIPROCKET_FAILED" &&
     (courierOutcome(order.trackingStatus) !== null || !!order.awbNumber)
+  );
+}
+
+/**
+ * A parcel the courier first reported as cancelled, returning or lost and then
+ * delivered. The order stays SHIPROCKET_FAILED (no status change is allowed from
+ * there), so screens read "delivered" from the courier text instead.
+ */
+export function deliveredAfterFailure(order: {
+  status: OrderStatus;
+  trackingStatus: string | null | undefined;
+}): boolean {
+  return (
+    order.status === "SHIPROCKET_FAILED" &&
+    normaliseWord(order.trackingStatus ?? "") === "DELIVERED"
+  );
+}
+
+/** The customer-facing status, allowing for a delivery after a courier failure. */
+export function publicStatusOfOrder(order: {
+  status: OrderStatus;
+  trackingStatus: string | null | undefined;
+}): PublicOrderStatus {
+  return toPublicStatus(
+    deliveredAfterFailure(order) ? "DELIVERED" : order.status
   );
 }
 

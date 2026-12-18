@@ -165,3 +165,15 @@ describe("keepsStoredOutcome", () => {
     ).toBe(false);
   });
 });
+
+describe("a delivered report", () => {
+  it.each(["SHIPROCKET_FAILED", "DELIVERED"] as const)(
+    "is kept against a later ordinary scan (%s order)",
+    (status) => {
+      const order = { status, trackingStatus: "DELIVERED" };
+      expect(keepsStoredOutcome(order, "IN TRANSIT")).toBe(true);
+      expect(keepsStoredOutcome(order, "")).toBe(true);
+      expect(keepsStoredOutcome(order, "RTO INITIATED")).toBe(false);
+    }
+  );
+});
