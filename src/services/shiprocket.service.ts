@@ -24,6 +24,7 @@ import {
 } from "../config/shipping.js";
 import type { CoverType, OrderStatus } from "../generated/prisma/client.js";
 import { notifyAwbGenerated, notifyOrderDelivered } from "./notification.service.js";
+import { courierOutcome } from "../utils/courierOutcome.js";
 import {
   assertAddressSyncedForAwb,
   assertNoAddressChangeSince,
@@ -327,6 +328,8 @@ export async function retryPhaseAForFailedOrder(orderId: string): Promise<{
       shiprocketOrderId: true,
       shiprocketShipmentId: true,
       orderSessionId: true,
+      trackingStatus: true,
+      awbNumber: true,
     },
   });
 
@@ -337,6 +340,19 @@ export async function retryPhaseAForFailedOrder(orderId: string): Promise<{
   if (order.status !== "SHIPROCKET_FAILED") {
     throw new ConflictError(
       `Order ${orderId} is ${order.status}, retry is only allowed on SHIPROCKET_FAILED`
+    );
+  }
+
+  // The courier cancelled, returned or lost the parcel: Shiprocket already has
+  // the order, so the recovery path below would flip it back to READY_TO_SHIP
+  // and the book would look ready to go while it is coming back. Nothing here
+  // can fix that; the admin decides what to do with the order. An order that
+  // has an AWB got past booking, and only a booking that never reached
+  // Shiprocket fails before an AWB exists, so an AWB means a courier outcome
+  // even if the latest tracking text is one we do not recognise.
+  if (courierOutcome(order.trackingStatus) || order.awbNumber) {
+    throw new ConflictError(
+      "The courier cancelled or returned this parcel. Retrying Shiprocket would mark it ready to ship again. Refund the customer or contact Shiprocket instead."
     );
   }
 
@@ -992,7 +1008,9 @@ const TRACKING_FORWARD_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   GENERATED: [],
   CONFIRMED: [],
   READY_TO_SHIP: [],
-  SHIPROCKET_FAILED: [],
+  // Same sources as the webhook, so a return or cancellation whose webhook
+  // never arrived is caught when an admin refreshes tracking.
+  SHIPROCKET_FAILED: ["READY_TO_SHIP", "SHIPPED"],
   SHIPPED: ["READY_TO_SHIP"], // can only advance to SHIPPED from READY_TO_SHIP
   DELIVERED: ["READY_TO_SHIP", "SHIPPED"], // can advance to DELIVERED from either
   CANCELLED: [],

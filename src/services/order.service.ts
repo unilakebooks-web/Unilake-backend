@@ -9,6 +9,7 @@ import type { ListAdminOrdersQueryInput } from "../validators/order.schema.js";
 import type { Prisma } from "../generated/prisma/client.js";
 import { ADDRESS_HISTORY_SELECT, getAddressEditState } from "./orderAddress.service.js";
 import { AWAITING_CUSTOMER_PRINT } from "../config/reminders.js";
+import { courierOutcomeOfOrder, toShipmentIssue } from "../utils/courierOutcome.js";
 
 /**
  * List all orders belonging to a user, most recent first.
@@ -146,6 +147,8 @@ export async function listUserOrders(userId: string) {
     amount: order.amount.toString(),
     currency: order.currency,
     publicStatus: toPublicStatus(order.status),
+    // Set only when the courier cancelled, returned or lost the parcel.
+    shipmentIssue: toShipmentIssue(order),
     trackingStatus: order.trackingStatus,
     createdAt: order.createdAt,
     photoDeleted: !!order.orderSession.photoDeletedAt,
@@ -208,6 +211,7 @@ export async function getUserOrder(orderId: string, userId: string) {
     discountAmount: order.discountAmount.toString(),
     listAmount: order.listAmount?.toString() ?? null,
     publicStatus: toPublicStatus(order.status),
+    shipmentIssue: toShipmentIssue(order),
     shipping: {
       name: order.shippingName,
       line1: order.shippingLine1,
@@ -531,6 +535,7 @@ export async function listAdminOrders(filters: ListAdminOrdersQueryInput) {
       (paymentsByOrder.get(o.id) ?? 0) >= 2,
     currency: o.currency,
     status: o.status,
+    courierOutcome: courierOutcomeOfOrder(o),
     trackingStatus: o.trackingStatus,
     awbNumber: o.awbNumber,
     courierName: o.courierName,
@@ -650,6 +655,7 @@ export async function getAdminOrderDetail(orderId: string) {
     coverType: order.coverType,
 
     status: order.status,
+    courierOutcome: courierOutcomeOfOrder(order),
     publicStatus: toPublicStatus(order.status),
 
     customer: {
