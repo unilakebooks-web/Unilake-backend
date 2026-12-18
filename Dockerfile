@@ -23,6 +23,10 @@ RUN npm ci
 # Copy the rest of the source (src, prisma schema, config files, etc.)
 COPY . .
 
+# The server runs as a user that does not own these files, so make sure it
+# can read them (and not write them), whatever permissions the checkout had.
+RUN chmod -R a+rX,go-w src prisma package.json package-lock.json prisma.config.ts tsconfig.json
+
 # Generate the Prisma client.
 # prisma.config.ts reads DIRECT_URL from process.env directly (you already
 # decoupled it from env.ts for this exact reason). But Prisma still requires
@@ -57,6 +61,15 @@ COPY --from=builder /app/tsconfig.json ./tsconfig.json
 # NODE_ENV=production tells Express and other libraries to skip
 # dev-only work (verbose error pages, extra logging, etc.).
 ENV NODE_ENV=production
+
+# ----- Run as an unprivileged user -----
+# The base image ships a "node" user. Running as it means a flaw in the app
+# cannot change files in the image: the copied code and packages stay owned by
+# root and are read-only for it. tsx keeps its compile cache under the
+# system temporary folder (/tmp), which any user can write. HOME is set so
+# npm has a writable home folder for its own logs and cache.
+ENV HOME=/home/node
+USER node
 
 # ----- Port -----
 # Cloud Run injects a PORT env variable (usually 8080) and expects
