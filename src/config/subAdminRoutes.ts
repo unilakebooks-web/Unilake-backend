@@ -21,12 +21,15 @@ function staffRoute(method: string, path: string): StaffRoute {
 
 export const SUB_ADMIN_ROUTES: StaffRoute[] = [
   staffRoute("GET", "/orders"),
+  staffRoute("GET", "/orders/attention"),
   staffRoute("GET", `/orders/${ID}`),
   staffRoute("GET", `/orders/${ID}/label`),
   staffRoute("GET", `/orders/${ID}/bill-of-supply`),
   staffRoute("POST", `/orders/${ID}/confirm-dimensions`),
   staffRoute("POST", `/orders/${ID}/retry-shiprocket`),
   staffRoute("POST", `/orders/${ID}/refresh-tracking`),
+  staffRoute("POST", `/orders/${ID}/retry-pdf`),
+  staffRoute("POST", `/orders/${ID}/rerun-paid-steps`),
   staffRoute("PATCH", `/orders/${ID}/sent-to-printer`),
   staffRoute("GET", `/orders/${ID}/pages`),
   staffRoute("POST", `/orders/${ID}/regenerate-pages`),

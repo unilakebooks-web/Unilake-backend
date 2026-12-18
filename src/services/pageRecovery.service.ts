@@ -10,6 +10,7 @@ import {
   notifyPaymentReceived,
 } from "./notification.service.js";
 import { emitSessionPaidReady } from "../websocket/event.js";
+import { QueueTimeoutError, withinLimit } from "../utils/queueWait.js";
 import { AppError, ConflictError, NotFoundError } from "../utils/errors.js";
 import {
   classifyPage,
@@ -23,7 +24,6 @@ import {
   LONG_POLL_STEP_MS,
   MAX_WAIT_SECONDS,
   ORDER_POST_COOLDOWN_MS,
-  QUEUE_WAIT_MS,
 } from "../config/pageRecovery.js";
 import type {
   OrderSessionStatus,
@@ -49,8 +49,6 @@ const RESTORE_FROM: OrderSessionStatus[] = [
 // Redis helpers
 // ---------------------------------------------------------------------------
 
-class QueueTimeoutError extends Error {}
-
 /** A refusal because some pages are in their cooldown: the admin may repeat it with "Restart anyway". Its own code, so the screen never has to read the message. */
 class CoolingDownError extends AppError {
   constructor(message: string) {
@@ -67,21 +65,6 @@ class QueueDownBeforeWriteError extends AppError {
       "QUEUE_UNAVAILABLE"
     );
   }
-}
-
-/**
- * Stops the REQUEST waiting; it cannot cancel the command. redisClient is created with
- * maxRetriesPerRequest: null, so a command sent while Redis is down waits and runs later.
- */
-function withinLimit<T>(command: Promise<T>): Promise<T> {
-  let timer: NodeJS.Timeout;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new QueueTimeoutError("Redis did not answer in time")),
-      QUEUE_WAIT_MS
-    );
-  });
-  return Promise.race([command, timeout]).finally(() => clearTimeout(timer));
 }
 
 /** A command sent while the client is not ready would sit in its offline queue. */
