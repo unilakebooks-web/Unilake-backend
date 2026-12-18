@@ -731,22 +731,39 @@ describe("an address that was never verified", () => {
 });
 
 describe("orders that are over without being delivered", () => {
-  it.each(["RTO DELIVERED", "LOST", "CANCELED", "DELIVERED"])(
-    "runs when the courier ended with %s",
+  it("runs when a parcel was delivered after a courier failure", async () => {
+    world.orders = [
+      order({ status: "SHIPROCKET_FAILED", trackingStatus: "DELIVERED" }),
+    ];
+    await expect(runErasure("req-1", deps)).resolves.toEqual({
+      status: "DONE",
+    });
+  });
+
+  it.each(["RTO DELIVERED", "LOST", "CANCELED", "RTO IN TRANSIT", null])(
+    "waits while it is %s and the money is not given back",
     async (trackingStatus) => {
       world.orders = [order({ status: "SHIPROCKET_FAILED", trackingStatus })];
+      rzp.fetchPayments.mockResolvedValue(payments("captured"));
+      const outcome = await runErasure("req-1", deps);
+      expect(outcome.status).toBe("WAITING");
+      expect(outcome.blockers?.[0]?.message).toContain(
+        "not been delivered or refunded"
+      );
+      noFilesTouched();
+    }
+  );
+
+  it.each(["RTO DELIVERED", "LOST", "CANCELED"])(
+    "runs when it is %s and refunded in full",
+    async (trackingStatus) => {
+      world.orders = [order({ status: "SHIPROCKET_FAILED", trackingStatus })];
+      rzp.fetchPayments.mockResolvedValue(payments("refunded"));
       await expect(runErasure("req-1", deps)).resolves.toEqual({
         status: "DONE",
       });
     }
   );
-
-  it.each(["RTO IN TRANSIT", null])("waits while it is %s", async (word) => {
-    world.orders = [
-      order({ status: "SHIPROCKET_FAILED", trackingStatus: word }),
-    ];
-    expect((await runErasure("req-1", deps)).status).toBe("WAITING");
-  });
 
   it.each(["PAID", "CREATED"])(
     "runs for a %s order refunded in full",

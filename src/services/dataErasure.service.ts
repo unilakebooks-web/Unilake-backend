@@ -36,10 +36,7 @@ import {
   realRazorpayReader,
   type RazorpayReader,
 } from "./dataDeletionGuard.service.js";
-import {
-  courierOutcomeOfOrder,
-  deliveredAfterFailure,
-} from "../utils/courierOutcome.js";
+import { deliveredAfterFailure } from "../utils/courierOutcome.js";
 import { createTtlCache } from "../utils/ttlCache.js";
 import {
   findContactEnquiryIds,
@@ -110,13 +107,6 @@ const razorpayIdsOf = (order: {
   [order.razorpayOrderId, ...order.supersededRazorpayOrderIds].filter(
     (v): v is string => !!v
   );
-
-/** The courier has finished with the parcel: nothing more will be sent to the address. */
-const courierFinished = (order: ErasureOrder): boolean => {
-  if (deliveredAfterFailure(order)) return true;
-  const outcome = courierOutcomeOfOrder(order);
-  return outcome !== null && outcome !== "RETURNING";
-};
 
 /** Changes when the order does, so an answer about its money is not reused after that. */
 const orderStateKey = (order: ErasureOrder): string =>
@@ -196,12 +186,15 @@ async function databaseBlockers(
     }
   }
   for (const order of orders) {
-    if (settled.has(orderStateKey(order)) || courierFinished(order)) continue;
+    // A late delivery after a courier failure is a delivery. A returned, lost or cancelled parcel is
+    // not: it stays open until its money is given back.
+    if (settled.has(orderStateKey(order)) || deliveredAfterFailure(order))
+      continue;
     if (!CLOSED_STATUSES.includes(order.status)) {
       blockers.push({
         code: "ORDER_NOT_DELIVERED",
         message:
-          "An order has not been delivered yet. Its address is still needed.",
+          "An order has not been delivered or refunded yet. Its address is still needed.",
         orderId: order.id,
       });
       continue;
