@@ -168,8 +168,8 @@ describe("retryPdfForOrder", () => {
   it("puts the failed state back when the add hangs", async () => {
     vi.useFakeTimers();
     queueMock.add.mockReturnValue(new Promise(() => {}));
-    const result = expect(retryPdfForOrder("o1")).rejects.toThrow(
-      /did not answer/
+    const result = expect(retryPdfForOrder("o1")).rejects.toMatchObject(
+      { statusCode: 503, code: "QUEUE_UNAVAILABLE" }
     );
     await vi.advanceTimersByTimeAsync(6000);
     await result;

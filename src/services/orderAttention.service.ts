@@ -119,17 +119,35 @@ export async function attentionWhere(
   }
 }
 
-/** How many orders are in each category, for the overview. */
+/**
+ * How many orders are in each category, for the overview. `stuckOrders` counts
+ * each stuck order once, leaving out those the overview already counts as a
+ * failed shipment or as awaiting dimensions, so the three can be added up.
+ */
 export async function countOrdersNeedingAttention(
   now: Date = new Date()
-): Promise<Record<AttentionKey, number>> {
+): Promise<Record<AttentionKey | "stuckOrders", number>> {
+  const wheres: Prisma.OrderWhereInput[] = [];
   const entries = await Promise.all(
     ATTENTION_KEYS.map(async (key) => {
       const where = await attentionWhere(key, now);
+      wheres.push(where);
       return [key, await prisma.order.count({ where })] as const;
     })
   );
-  return Object.fromEntries(entries) as Record<AttentionKey, number>;
+  const stuckOrders = await prisma.order.count({
+    where: {
+      OR: wheres,
+      NOT: [
+        { status: "SHIPROCKET_FAILED" },
+        { status: "READY_TO_SHIP", awbNumber: null },
+      ],
+    },
+  });
+  return { ...Object.fromEntries(entries), stuckOrders } as Record<
+    AttentionKey | "stuckOrders",
+    number
+  >;
 }
 
 /**

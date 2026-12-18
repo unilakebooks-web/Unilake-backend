@@ -11,6 +11,13 @@ import { notifyBookReady } from "./notification.service.js";
 import { maybeMarkPaidReady } from "./session.service.js";
 import { applyCapturedPayment } from "./webhook.service.js";
 
+const queueUnreachable = () =>
+  new AppError(
+    "The queue is not reachable. Nothing was changed. Try again in a few minutes.",
+    503,
+    "QUEUE_UNAVAILABLE"
+  );
+
 /** The job kept in the queue for this print file, refused while it can still run. */
 async function finishedPdfJob(sessionId: string) {
   try {
@@ -25,11 +32,7 @@ async function finishedPdfJob(sessionId: string) {
     return job;
   } catch (err) {
     if (!(err instanceof QueueTimeoutError)) throw err;
-    throw new AppError(
-      "The queue is not reachable. Nothing was changed. Try again in a few minutes.",
-      503,
-      "QUEUE_UNAVAILABLE"
-    );
+    throw queueUnreachable();
   }
 }
 
@@ -97,6 +100,7 @@ export async function retryPdfForOrder(
       { err, orderId, sessionId },
       "[Order Attention] Could not queue the print file again"
     );
+    if (err instanceof QueueTimeoutError) throw queueUnreachable();
     throw err;
   }
 

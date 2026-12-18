@@ -104,8 +104,19 @@ describe("stuck order categories", () => {
 
   it("counts every category for the overview", async () => {
     const counts = await countOrdersNeedingAttention(NOW);
-    expect(Object.keys(counts)).toEqual(ATTENTION_KEYS);
+    expect(Object.keys(counts)).toEqual([...ATTENTION_KEYS, "stuckOrders"]);
     expect(counts.pdfFailed).toBe(2);
+  });
+
+  it("counts an order in several categories once, and not one counted elsewhere", async () => {
+    const counts = await countOrdersNeedingAttention(NOW);
+    expect(counts.stuckOrders).toBe(2);
+    const { where } = prismaMock.order.count.mock.calls.at(-1)![0];
+    expect(where.OR).toHaveLength(ATTENTION_KEYS.length);
+    expect(where.NOT).toEqual([
+      { status: "SHIPROCKET_FAILED" },
+      { status: "READY_TO_SHIP", awbNumber: null },
+    ]);
   });
 
   it("lists the newest first, capped, without names or contact details", async () => {
