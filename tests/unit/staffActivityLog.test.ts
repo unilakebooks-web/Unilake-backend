@@ -7,6 +7,7 @@ const db = vi.hoisted(() => ({
   findMany: vi.fn(),
   deleteMany: vi.fn(),
   userFindMany: vi.fn(),
+  groupBy: vi.fn(),
   transaction: vi.fn(),
 }));
 const settings = vi.hoisted(() => ({ staffLogPurgeEnabled: false }));
@@ -19,6 +20,7 @@ vi.mock("../../src/lib/prisma.js", () => ({
       count: db.count,
       findMany: db.findMany,
       deleteMany: db.deleteMany,
+      groupBy: db.groupBy,
     },
     user: { findMany: db.userFindMany },
     $transaction: db.transaction,
@@ -31,6 +33,7 @@ vi.mock("../../src/lib/logger.js", () => ({
 import { logger } from "../../src/lib/logger.js";
 import {
   isLoggedRequest,
+  maskEmail,
   pickTargets,
   staffActivityLog,
 } from "../../src/middlewares/staffActivityLog.js";
@@ -167,8 +170,8 @@ describe("staffActivityLog middleware", () => {
   });
 
   it("does not record an ordinary read", async () => {
-    await run({ method: "GET", route: { path: "/orders/:orderId" } });
     await run({ method: "GET", route: { path: "/orders" } });
+    await run({ method: "GET", route: { path: "/comics/:id" } });
     expect(db.create).not.toHaveBeenCalled();
   });
 
@@ -223,6 +226,9 @@ describe("staffActivityLog middleware", () => {
       true
     );
     expect(isLoggedRequest("GET", "/users")).toBe(true);
+    expect(isLoggedRequest("GET", "/orders/:orderId")).toBe(true);
+    expect(isLoggedRequest("HEAD", "/users")).toBe(true);
+    expect(isLoggedRequest("HEAD", "/comics")).toBe(false);
     expect(isLoggedRequest("GET", "/comics")).toBe(false);
     expect(isLoggedRequest("GET", "/activity-log")).toBe(false);
   });
@@ -263,6 +269,13 @@ describe("activity log page", () => {
         },
       ],
       1,
+      [
+        {
+          userId: "staff-1",
+          role: "ADMIN",
+          _max: { createdAt: new Date() },
+        },
+      ],
     ]);
     db.userFindMany.mockResolvedValue([
       { id: "staff-1", name: "Meera", email: "m@unilake.test" },
@@ -279,8 +292,8 @@ describe("activity log page", () => {
     await new Promise((r) => setImmediate(r));
     const where = db.findMany.mock.calls[0]![0].where;
     expect(where.userId).toBe("staff-1");
-    expect(where.createdAt.gte.toISOString()).toBe("2026-12-01T00:00:00.000Z");
-    expect(where.createdAt.lt.toISOString()).toBe("2026-12-03T00:00:00.000Z");
+    expect(where.createdAt.gte.toISOString()).toBe("2026-11-30T18:30:00.000Z");
+    expect(where.createdAt.lt.toISOString()).toBe("2026-12-02T18:30:00.000Z");
     expect(res.status).toHaveBeenCalledWith(200);
     const body = res.json.mock.calls[0]![0].data;
     expect(body.entries[0]).toMatchObject({
@@ -311,13 +324,21 @@ describe("activity log page", () => {
   });
 
   it("paginates and rejects a bad date", async () => {
-    db.transaction.mockResolvedValue([[], 0]);
-    db.userFindMany.mockResolvedValue([{ id: "s1", name: "A", email: "a@x.in" }]);
+    db.transaction.mockResolvedValue([[], 0, []]);
+    db.groupBy.mockReturnValue("groups");
+    db.transaction.mockResolvedValue([
+      [],
+      0,
+      [{ userId: "s1", role: "ADMIN", _max: { createdAt: new Date() } }],
+    ]);
+    db.userFindMany.mockResolvedValue([
+      { id: "s1", name: "A", email: "a@x.in" },
+    ]);
     const result = await listStaffActivityLog({ page: 3, pageSize: 20 });
-    expect(result.staff).toEqual([{ id: "s1", name: "A", email: "a@x.in" }]);
-    expect(db.userFindMany.mock.calls[0]![0].where).toEqual({
-      role: { in: ["ADMIN", "SUB_ADMIN"] },
-    });
+    expect(result.staff).toEqual([
+      { id: "s1", name: "A", email: "a@x.in", role: "ADMIN" },
+    ]);
+    expect(db.userFindMany).toHaveBeenCalledTimes(1);
     expect(db.findMany.mock.calls[0]![0]).toMatchObject({ skip: 40, take: 20 });
     const next = vi.fn();
     listStaffActivityLogHandler(
@@ -329,6 +350,153 @@ describe("activity log page", () => {
     expect(next).toHaveBeenCalledWith(
       expect.objectContaining({ statusCode: 400 })
     );
+  });
+});
+
+describe("review fixes", () => {
+  const day = (iso: string) => ({ from: iso, to: iso, page: 1, pageSize: 50 });
+  const bounds = async (iso: string) => {
+    db.transaction.mockResolvedValue([[], 0, []]);
+    await listStaffActivityLog(day(iso));
+    return db.findMany.mock.calls.at(-1)![0].where.createdAt as {
+      gte: Date;
+      lt: Date;
+    };
+  };
+
+  it("a day filter is an Indian day: 17 Dec 18:29:59Z is not 18 Dec, 18:30:00Z is", async () => {
+    const { gte, lt } = await bounds("2026-12-18");
+    const before = new Date("2026-12-17T18:29:59Z").getTime();
+    const start = new Date("2026-12-17T18:30:00Z").getTime();
+    const last = new Date("2026-12-18T18:29:59Z").getTime();
+    const next = new Date("2026-12-18T18:30:00Z").getTime();
+    expect(before >= gte.getTime()).toBe(false);
+    expect(start >= gte.getTime() && start < lt.getTime()).toBe(true);
+    expect(last < lt.getTime()).toBe(true);
+    expect(next < lt.getTime()).toBe(false);
+  });
+
+  it("writes on close when the response never finished, once only", async () => {
+    const res = Object.assign(new EventEmitter(), { statusCode: 200 });
+    staffActivityLog(
+      {
+        method: "POST",
+        params: {},
+        route: { path: "/x" },
+        user: { id: "u", role: "ADMIN" },
+      } as never,
+      res as never,
+      vi.fn()
+    );
+    res.emit("close");
+    res.emit("finish");
+    res.emit("close");
+    await Promise.resolve();
+    expect(db.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("a finished response writes one row although close follows", async () => {
+    const res = Object.assign(new EventEmitter(), { statusCode: 200 });
+    staffActivityLog(
+      {
+        method: "POST",
+        params: {},
+        route: { path: "/x" },
+        user: { id: "u", role: "ADMIN" },
+      } as never,
+      res as never,
+      vi.fn()
+    );
+    res.emit("finish");
+    res.emit("close");
+    expect(db.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("records a HEAD request for a logged read", async () => {
+    await run({ method: "HEAD", route: { path: "/customers" } });
+    expect(db.create.mock.calls[0]![0].data.method).toBe("HEAD");
+  });
+
+  it("bounds the inputs: no huge page, no odd years, no backwards range", async () => {
+    const bad = [
+      { page: "999999999999" },
+      { to: "9999-12-31" },
+      { from: "0000-01-01" },
+      { from: "2026-12-10", to: "2026-12-09" },
+    ];
+    for (const query of bad) {
+      const next = vi.fn();
+      listStaffActivityLogHandler(
+        { user: { role: "ADMIN" }, query } as never,
+        { status: vi.fn(), json: vi.fn() } as never,
+        next
+      );
+      await new Promise((r) => setImmediate(r));
+      expect(next).toHaveBeenCalledWith(
+        expect.objectContaining({ statusCode: 400 })
+      );
+    }
+    expect(db.transaction).not.toHaveBeenCalled();
+  });
+
+  it("the staff filter lists staff who are gone or demoted, from the log, with one account lookup", async () => {
+    db.transaction.mockResolvedValue([
+      [{ id: "l1", userId: "a" }],
+      1,
+      [
+        { userId: "a", role: "SUB_ADMIN", _max: { createdAt: new Date(1000) } },
+        { userId: "a", role: "ADMIN", _max: { createdAt: new Date(2000) } },
+        { userId: "gone", role: "SUB_ADMIN", _max: { createdAt: new Date(1) } },
+      ],
+    ]);
+    db.userFindMany.mockResolvedValue([
+      { id: "a", name: "Asha", email: "a@x.in" },
+    ]);
+    const result = await listStaffActivityLog({ page: 1, pageSize: 50 });
+    expect(db.userFindMany).toHaveBeenCalledTimes(1);
+    expect(result.staff).toEqual([
+      { id: "a", name: "Asha", email: "a@x.in", role: "ADMIN" },
+      { id: "gone", name: null, email: null, role: "SUB_ADMIN" },
+    ]);
+  });
+
+  it("masks addresses", () => {
+    expect(maskEmail("anurag@gmail.com")).toBe("a***@gmail.com");
+    expect(maskEmail("nonsense")).toBe("***");
+  });
+
+  it("stores only allowlisted extras, capped, and never a raw address", async () => {
+    const res = Object.assign(new EventEmitter(), {
+      statusCode: 200,
+      locals: {
+        staffLogTargets: {
+          oldEmailMasked: maskEmail("old@gmail.com"),
+          newEmailMasked: maskEmail("new@gmail.com"),
+          newRole: "R".repeat(300),
+          email: "new@gmail.com",
+          body: "x",
+        },
+      },
+    });
+    staffActivityLog(
+      {
+        method: "PATCH",
+        params: {},
+        route: { path: "/orders/:orderId/notification-email" },
+        user: { id: "u", role: "ADMIN" },
+      } as never,
+      res as never,
+      vi.fn()
+    );
+    res.emit("finish");
+    const data = db.create.mock.calls[0]![0].data;
+    expect(data.targets).toEqual({
+      oldEmailMasked: "o***@gmail.com",
+      newEmailMasked: "n***@gmail.com",
+      newRole: "R".repeat(100),
+    });
+    expect(JSON.stringify(data)).not.toContain("new@gmail.com");
+    expect(JSON.stringify(data)).not.toContain("old@gmail.com");
   });
 });
 

@@ -14,6 +14,7 @@ import { listAdminOrdersQuerySchema } from "../validators/order.schema.js";
 import { pushDimensionsAssignAwbAndSchedulePickup, retryPhaseAForFailedOrder, getLabelForOrder, refreshTrackingForOrder} from "../services/shiprocket.service.js";
 import { buildBillOfSupplyPdf } from "../services/billOfSupply.service.js";
 import { z } from "zod";
+import { maskEmail } from "../middlewares/staffActivityLog.js";
 import { changeOrderNotificationEmail } from "../services/orderNotificationEmail.service.js";
 import {
   editOrderAddress,
@@ -380,9 +381,16 @@ export const refreshTrackingHandler = asyncHandler(
 // Changes where the order's emails go, on the order and its session together. Refused for a cancelled order.
 export const changeNotificationEmailHandler = asyncHandler(
   async (req: Request, res: Response) => {
+    // The staff log keeps the old and new address masked, never in full.
     const result = await changeOrderNotificationEmail(
       parseAddressOrderId(req.params),
-      req.body
+      req.body,
+      (previous) => {
+        res.locals.staffLogTargets = {
+          oldEmailMasked: previous ? maskEmail(previous) : "",
+          newEmailMasked: maskEmail(String(req.body.email)),
+        };
+      }
     );
 
     sendSuccess(res, 200, result);

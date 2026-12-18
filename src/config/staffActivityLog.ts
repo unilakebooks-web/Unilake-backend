@@ -5,11 +5,13 @@ export const LOGGED_METHODS = ["POST", "PUT", "PATCH", "DELETE"];
 
 /**
  * Reading routes that are recorded too, because they hand out a customer's personal details in bulk or as a
- * document: the shipping label, the Bill of Supply, the customer list and its export, the account list.
- * Written as "GET " plus the route as written in the admin router. Every other read is left out: the order
- * and book screens are opened all day and would bury the changes.
+ * document: the order detail, the shipping label, the Bill of Supply, the customer list and its export, the
+ * account list. Written as "GET " plus the route as written in the admin router (a HEAD request counts as
+ * a GET). Every other read is left out: the order list and the book screens are opened all day and would
+ * bury the changes.
  */
 export const LOGGED_READ_ROUTES = [
+  "GET /orders/:orderId",
   "GET /orders/:orderId/label",
   "GET /orders/:orderId/bill-of-supply",
   "GET /customers",
@@ -28,3 +30,19 @@ export const STAFF_LOG_PURGE_MAX_BATCHES = 5;
 export const MAX_TARGET_VALUE_LENGTH = 100;
 export const MAX_TARGETS = 6;
 export const MAX_IP_LENGTH = 64;
+
+/**
+ * Extra values a controller may add to a row through res.locals.staffLogTargets. Only these keys are
+ * stored, each capped at MAX_TARGET_VALUE_LENGTH, and controllers pass masked addresses, never raw ones.
+ */
+export const LOGGED_EXTRA_TARGET_KEYS = [
+  "oldEmailMasked",
+  "newEmailMasked",
+  "newRole",
+];
+
+/** The most pages the log page can be asked for. */
+export const MAX_LOG_PAGE = 100000;
+
+/** Staff work in India: a day in the log filter is an Indian day. */
+export const LOG_DAY_UTC_OFFSET = "+05:30";

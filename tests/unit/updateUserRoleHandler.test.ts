@@ -17,7 +17,7 @@ function call(actor: { id: string; role?: unknown } | undefined, role: string) {
   const status = vi.fn(() => ({ json }));
   const next = vi.fn();
   const req = { user: actor, params: { userId: "target-1" }, body: { role } };
-  updateUserRoleHandler(req as never, { status } as never, next);
+  updateUserRoleHandler(req as never, { status, locals: {} } as never, next);
   return { status, json, next };
 }
 

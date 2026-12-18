@@ -3,6 +3,7 @@ import { logger } from "../lib/logger.js";
 import { config } from "../config/env.js";
 import { DAY_MS, HOUR_MS } from "../config/dataDeletion.js";
 import {
+  LOG_DAY_UTC_OFFSET,
   STAFF_LOG_PURGE_BATCH,
   STAFF_LOG_PURGE_MAX_BATCHES,
   STAFF_LOG_RETENTION_DAYS,
@@ -23,16 +24,19 @@ export async function listStaffActivityLog(
   if (filters.from !== undefined || filters.to !== undefined) {
     where.createdAt = {};
     if (filters.from !== undefined) {
-      where.createdAt.gte = new Date(`${filters.from}T00:00:00.000Z`);
+      where.createdAt.gte = new Date(
+        `${filters.from}T00:00:00.000${LOG_DAY_UTC_OFFSET}`
+      );
     }
     if (filters.to !== undefined) {
       where.createdAt.lt = new Date(
-        new Date(`${filters.to}T00:00:00.000Z`).getTime() + DAY_MS
+        new Date(`${filters.to}T00:00:00.000${LOG_DAY_UTC_OFFSET}`).getTime() +
+          DAY_MS
       );
     }
   }
 
-  const [rows, total] = await prisma.$transaction([
+  const [rows, total, actors] = await prisma.$transaction([
     prisma.staffActionLog.findMany({
       where,
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
@@ -40,11 +44,26 @@ export async function listStaffActivityLog(
       take: filters.pageSize,
     }),
     prisma.staffActionLog.count({ where }),
+    // Everyone who ever appears in the log, including staff whose access was removed since.
+    prisma.staffActionLog.groupBy({
+      by: ["userId", "role"],
+      _max: { createdAt: true },
+    }),
   ]);
 
   // The log keeps only the id; the name and email are looked up for display, so a renamed account shows
   // its current name and a removed account shows none.
-  const userIds = [...new Set(rows.map((row) => row.userId))];
+  // The staff filter lists every account found in the log; the same lookup serves the rows.
+  const latestRole = new Map<string, { role: string; at: number }>();
+  for (const actor of actors) {
+    const at = actor._max.createdAt?.getTime() ?? 0;
+    const seen = latestRole.get(actor.userId);
+    if (!seen || at > seen.at)
+      latestRole.set(actor.userId, { role: actor.role, at });
+  }
+  const userIds = [
+    ...new Set([...rows.map((row) => row.userId), ...latestRole.keys()]),
+  ];
   const users = userIds.length
     ? await prisma.user.findMany({
         where: { id: { in: userIds } },
@@ -53,13 +72,17 @@ export async function listStaffActivityLog(
     : [];
   const byId = new Map(users.map((user) => [user.id, user]));
 
-  // Everyone who can appear in the log, for the staff filter on the page (the page does not need the
-  // account list, whose reads are themselves logged).
-  const staff = await prisma.user.findMany({
-    where: { role: { in: ["ADMIN", "SUB_ADMIN"] } },
-    select: { id: true, name: true, email: true },
-    orderBy: { name: "asc" },
-  });
+  // An account that no longer exists is listed by id alone, with the role it had in the log.
+  const staff = [...latestRole.entries()]
+    .map(([id, seen]) => ({
+      id,
+      name: byId.get(id)?.name ?? null,
+      email: byId.get(id)?.email ?? null,
+      role: seen.role,
+    }))
+    .sort((a, b) =>
+      (a.name ?? a.email ?? a.id).localeCompare(b.name ?? b.email ?? b.id)
+    );
 
   return {
     staff,

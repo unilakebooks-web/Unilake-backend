@@ -39,6 +39,24 @@ describe("changeOrderNotificationEmail", () => {
     expect(result).toEqual({ orderId: "o1", notificationEmail: "a@b.com" });
   });
 
+  it("hands the previous address to the caller only after the change is saved", async () => {
+    tx.order.findUnique.mockResolvedValue({
+      id: "o1",
+      orderSessionId: "s1",
+      status: "PAID",
+      notificationEmail: "old@b.com",
+    });
+    const seen = vi.fn();
+    await changeOrderNotificationEmail("o1", { email: "a@b.com" }, seen);
+    expect(seen).toHaveBeenCalledWith("old@b.com");
+    tx.order.findUnique.mockResolvedValue(null);
+    seen.mockClear();
+    await expect(
+      changeOrderNotificationEmail("o1", { email: "a@b.com" }, seen)
+    ).rejects.toThrow();
+    expect(seen).not.toHaveBeenCalled();
+  });
+
   it("refuses a missing order", async () => {
     tx.order.findUnique.mockResolvedValue(null);
     await expect(

@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from "express";
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import {
+  LOGGED_EXTRA_TARGET_KEYS,
   LOGGED_METHODS,
   LOGGED_READ_ROUTES,
   MAX_IP_LENGTH,
@@ -32,12 +33,35 @@ export function pickTargets(
   return Object.keys(targets).length ? targets : null;
 }
 
+/** An address with only its first character and its domain left: a***@gmail.com. */
+export function maskEmail(email: string): string {
+  const at = email.lastIndexOf("@");
+  if (at < 1) return "***";
+  return `${email.charAt(0)}***${email.slice(at)}`;
+}
+
+/** The allowlisted extra values a controller left in res.locals, capped; anything else is dropped. */
+export function pickExtraTargets(
+  extra: unknown
+): Record<string, string> | null {
+  if (!extra || typeof extra !== "object") return null;
+  const picked: Record<string, string> = {};
+  for (const key of LOGGED_EXTRA_TARGET_KEYS) {
+    const value = (extra as Record<string, unknown>)[key];
+    if (typeof value === "string" && value !== "") {
+      picked[key] = value.slice(0, MAX_TARGET_VALUE_LENGTH);
+    }
+  }
+  return Object.keys(picked).length ? picked : null;
+}
+
 /** True when a request with this method and router path is written to the log. */
 export function isLoggedRequest(method: string, route: string): boolean {
   const upper = method.toUpperCase();
+  const readMethod = upper === "HEAD" ? "GET" : upper;
   return (
     LOGGED_METHODS.includes(upper) ||
-    LOGGED_READ_ROUTES.includes(`${upper} ${route}`)
+    LOGGED_READ_ROUTES.includes(`${readMethod} ${route}`)
   );
 }
 
@@ -60,8 +84,14 @@ export const staffActivityLog = (
     },
   });
 
-  res.on("finish", () => {
+  // "finish" is the normal end; "close" without it means the connection dropped first. Both write the row,
+  // and only once (a finished response emits "close" as well).
+  let recorded = false;
+  const record = () => {
+    if (recorded) return;
+    recorded = true;
     try {
+      const extra = pickExtraTargets(res.locals?.staffLogTargets);
       const user = req.user as { id?: string; role?: string } | undefined;
       // A request that matched no route has no pattern; it is not recorded (nothing was done).
       const route: unknown = req.route?.path;
@@ -75,7 +105,10 @@ export const staffActivityLog = (
             role: user.role ?? "",
             method: req.method.toUpperCase(),
             route,
-            targets: targets ?? undefined,
+            targets:
+              targets || extra
+                ? { ...(targets ?? {}), ...(extra ?? {}) }
+                : undefined,
             status: res.statusCode,
             ip: req.ip ? req.ip.slice(0, MAX_IP_LENGTH) : null,
           },
@@ -86,6 +119,8 @@ export const staffActivityLog = (
     } catch (err) {
       logger.warn({ err }, "[Staff log] could not record an admin action");
     }
-  });
+  };
+  res.on("finish", record);
+  res.on("close", record);
   next();
 };

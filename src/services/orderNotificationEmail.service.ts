@@ -9,12 +9,19 @@ import type { ChangeNotificationEmailInput } from "../validators/order.schema.js
 
 export async function changeOrderNotificationEmail(
   orderId: string,
-  input: ChangeNotificationEmailInput
+  input: ChangeNotificationEmailInput,
+  onPreviousEmail?: (previous: string | null) => void
 ) {
-  return prisma.$transaction(async (tx) => {
+  let previous: string | null = null;
+  const result = await prisma.$transaction(async (tx) => {
     const order = await tx.order.findUnique({
       where: { id: orderId },
-      select: { id: true, orderSessionId: true, status: true },
+      select: {
+        id: true,
+        orderSessionId: true,
+        status: true,
+        notificationEmail: true,
+      },
     });
     if (!order) {
       throw new NotFoundError("Order not found");
@@ -38,6 +45,9 @@ export async function changeOrderNotificationEmail(
       data: { notificationEmail: input.email },
     });
 
+    previous = order.notificationEmail;
     return { orderId, notificationEmail: input.email };
   });
+  onPreviousEmail?.(previous);
+  return result;
 }
