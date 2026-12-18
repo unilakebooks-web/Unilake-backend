@@ -3,7 +3,7 @@ import { fromNodeHeaders } from "better-auth/node";
 import { auth } from "../lib/auth.js";
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
-import { ForbiddenError } from "./errors.js";
+import { ForbiddenError, UnauthorizedError } from "./errors.js";
 
 /**
  * Who is looking at a book link. The link itself is a shared secret that can leak
@@ -150,5 +150,54 @@ export async function assertMayWriteDetails(
   if (viewer.userId === row.userId) return;
   throw new ForbiddenError(
     "Please sign in to the account this order belongs to, then change these details."
+  );
+}
+
+/**
+ * What this viewer may do with the view-only share link of a session:
+ * "manage" (the owner or staff), "claim" (signed in and the session has no owner, so it can
+ * first be attached to this account), "signIn" (not signed in) or "otherAccount".
+ */
+export type ShareAccess = "manage" | "claim" | "signIn" | "otherAccount";
+
+export async function readShareAccess(
+  sessionId: string,
+  viewer: SessionViewer
+): Promise<ShareAccess> {
+  if (viewer.isStaff) return "manage";
+  if (!viewer.userId) return "signIn";
+  const row = await prisma.orderSession.findUnique({
+    where: { id: sessionId },
+    select: {
+      userId: true,
+      shippingName: true,
+      shippingLine1: true,
+      shippingLine2: true,
+      shippingCity: true,
+      shippingState: true,
+      shippingZip: true,
+      shippingPhone: true,
+    },
+  });
+  if (canSeeDetails(row?.userId, viewer)) return "manage";
+  // Same rule as attaching a session: one with no owner but with an address is not up for grabs.
+  if (!row || row.userId || ADDRESS_FIELDS.some((field) => row[field])) {
+    return "otherAccount";
+  }
+  return "claim";
+}
+
+/** Creating, changing or stopping a share link: only the signed-in owner of the session, or staff. */
+export async function assertMayManageShare(
+  sessionId: string,
+  viewer: SessionViewer
+): Promise<void> {
+  const access = await readShareAccess(sessionId, viewer);
+  if (access === "manage") return;
+  if (access === "signIn") {
+    throw new UnauthorizedError("Please sign in to share this book.");
+  }
+  throw new ForbiddenError(
+    "Only the account this book belongs to can share it."
   );
 }
