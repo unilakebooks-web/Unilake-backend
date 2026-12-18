@@ -210,7 +210,7 @@ export async function requestOwnErasure(
   return customerView(request);
 }
 
-export async function cancelOwnErasure(userId: string) {
+export async function cancelOwnErasure(userId: string, now = new Date()) {
   const { count } = await prisma.dataRequest.updateMany({
     where: {
       userId,
@@ -218,7 +218,7 @@ export async function cancelOwnErasure(userId: string) {
       status: { in: ["SCHEDULED", "WAITING", "FAILED"] },
       filesStartedAt: null,
     },
-    data: { status: "CANCELLED", waitReason: null },
+    data: { status: "CANCELLED", waitReason: null, doneAt: now },
   });
   if (count === 0) {
     throw new ConflictError("There is no request that can be cancelled");
@@ -348,7 +348,8 @@ export async function exportDataRequest(
 export async function refuseDataRequest(
   id: string,
   reason: string,
-  adminId: string
+  adminId: string,
+  now = new Date()
 ) {
   const request = await findRequest(id);
   const { count } = await prisma.dataRequest.updateMany({
@@ -357,7 +358,12 @@ export async function refuseDataRequest(
       status: { in: ["SCHEDULED", "WAITING", "FAILED"] },
       filesStartedAt: null,
     },
-    data: { status: "REFUSED", waitReason: reason, handledBy: adminId },
+    data: {
+      status: "REFUSED",
+      waitReason: reason,
+      handledBy: adminId,
+      doneAt: now,
+    },
   });
   if (count === 0) {
     throw new ConflictError("This request can no longer be refused");

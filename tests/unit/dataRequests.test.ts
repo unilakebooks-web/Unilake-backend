@@ -151,6 +151,8 @@ describe("cancel and refuse", () => {
       userId: "user-1",
       filesStartedAt: null,
     });
+    // A finished date is what keeps it below the open requests in the admin list.
+    expect(db.updateMany.mock.calls[0]![0].data.doneAt).toBeInstanceOf(Date);
   });
 
   it("cannot cancel when there is nothing to cancel", async () => {
@@ -170,6 +172,7 @@ describe("cancel and refuse", () => {
       "ERASE",
       "Not your address"
     );
+    expect(db.updateMany.mock.calls[0]![0].data.doneAt).toBeInstanceOf(Date);
   });
 
   it("cannot refuse once deletion has started", async () => {
