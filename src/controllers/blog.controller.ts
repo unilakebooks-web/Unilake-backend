@@ -15,6 +15,7 @@ import {
   toggleBlogStatus,
   updateBlog,
 } from "../services/blog.service.js";
+import { allowShortBrowserCache, publicCache } from "../utils/publicCache.js";
 
 // Local copy rather than importing faq.controller's - the two controllers stay
 // independent if their query-parsing needs ever diverge. There is no
@@ -74,7 +75,8 @@ export const getAdminBlogByIdHandler = asyncHandler(
 
 export const getPublicBlogsHandler = asyncHandler(
   async (req: Request, res: Response) => {
-    const blogs = await listBlogsPublic();
+    const blogs = await publicCache.get("blogs", listBlogsPublic);
+    allowShortBrowserCache(res);
     sendSuccess(res, 200, blogs);
   }
 );

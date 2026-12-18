@@ -27,6 +27,7 @@ import {
   getLoraUploadUrlSchema,
   uploadThumbnailsBatchSchema,
 } from "../validators/comic.schema.js";
+import { allowShortBrowserCache, publicCache } from "../utils/publicCache.js";
 
 const uploadThumbnailRequestSchema = z.object({
   fileName: z.string().min(1, "File name is required"),
@@ -212,8 +213,11 @@ export const getPublicComicsHandler = asyncHandler(
     try {
       const validatedQuery = comicFilterQuerySchema.parse(req.query);
 
-      const comics = await getPublicComicsList(validatedQuery);
+      const comics = await publicCache.get(`comics:${JSON.stringify(validatedQuery)}`, () =>
+        getPublicComicsList(validatedQuery)
+      );
 
+      allowShortBrowserCache(res);
       sendSuccess(res, 200, comics);
     } catch (error: any) {
       if (error instanceof ZodError) {
@@ -236,8 +240,9 @@ export const getPublicComicDetailsHandler = asyncHandler(async (req: Request, re
     throw new ValidationError("Comic ID is required.");
   }
 
-  const comic = await getPublicComicDetails(comicId);
+  const comic = await publicCache.get(`comic:${comicId}`, () => getPublicComicDetails(comicId));
 
+  allowShortBrowserCache(res);
   sendSuccess(res, 200, comic);
 });
 

@@ -9,6 +9,7 @@ import { auth } from "./lib/auth.js";
 import { requireStaff } from "./middlewares/requireStaff.js";
 import { staffActivityLog } from "./middlewares/staffActivityLog.js";
 import adminRoutes from "./routes/admin.js";
+import { clearPublicCacheAfterWrite } from "./middlewares/clearPublicCache.js";
 import publicRouter from "./routes/public.js";
 import userRouter from "./routes/user.js";
 import { requireLoggedIn } from "./middlewares/requireLoggedIn.js";
@@ -73,7 +74,7 @@ app.use(express.json());
 app.get("/health", (req, res) => {
   res.send("Server is wroking perfectly fine!");
 });
-app.use("/api/admin", requireStaff, staffActivityLog, adminRoutes);
+app.use("/api/admin", requireStaff, staffActivityLog, clearPublicCacheAfterWrite, adminRoutes);
 app.use("/api/user", requireLoggedIn, userRouter);
 app.use("/api/public", publicRouter);
 app.use("/api/internal", internalRouter);

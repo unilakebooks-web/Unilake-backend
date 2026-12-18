@@ -2,6 +2,7 @@ import type { Request, Response } from 'express';
 import { asyncHandler } from '../utils/asyncHandler.js';
 import { sendSuccess } from '../utils/response.js';
 import { createAnnouncement, deleteAnnouncement, getActiveAnnouncements, listAnnouncements, reorderAnnouncements, toggleAnnouncementStatus, updateAnnouncement } from '../services/announcement.service.js';
+import { allowShortBrowserCache, publicCache } from "../utils/publicCache.js";
 
 export const createAnnouncementHandler = asyncHandler(async (req: Request, res: Response) => {
   const announcement = await createAnnouncement(req.body);
@@ -41,7 +42,8 @@ export const deleteAnnouncementHandler = asyncHandler(async (req: Request, res: 
 
 export const getActiveAnnouncementsHandler = asyncHandler(
   async (req: Request, res: Response) => {
-    const announcements = await getActiveAnnouncements();
+    const announcements = await publicCache.get("announcements", getActiveAnnouncements);
+    allowShortBrowserCache(res);
     sendSuccess(res, 200, announcements);
   }
 );
