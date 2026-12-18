@@ -31,6 +31,15 @@ export const MAX_TARGET_VALUE_LENGTH = 100;
 export const MAX_TARGETS = 6;
 export const MAX_IP_LENGTH = 64;
 
+/** Stored as the status when the connection closed before the response was sent (the client gave up). */
+export const STATUS_CLIENT_CLOSED = 499;
+
+/** Stored for the old address when the order had none, so the row shows both sides of the change. */
+export const NO_PREVIOUS_EMAIL = "(none)";
+
+/** The most staff accounts the filter list offers. */
+export const MAX_STAFF_FILTER = 200;
+
 /**
  * Extra values a controller may add to a row through res.locals.staffLogTargets. Only these keys are
  * stored, each capped at MAX_TARGET_VALUE_LENGTH, and controllers pass masked addresses, never raw ones.

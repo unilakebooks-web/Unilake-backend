@@ -4,6 +4,7 @@ import { config } from "../config/env.js";
 import { DAY_MS, HOUR_MS } from "../config/dataDeletion.js";
 import {
   LOG_DAY_UTC_OFFSET,
+  MAX_STAFF_FILTER,
   STAFF_LOG_PURGE_BATCH,
   STAFF_LOG_PURGE_MAX_BATCHES,
   STAFF_LOG_RETENTION_DAYS,
@@ -44,22 +45,23 @@ export async function listStaffActivityLog(
       take: filters.pageSize,
     }),
     prisma.staffActionLog.count({ where }),
-    // Everyone who ever appears in the log, including staff whose access was removed since.
-    prisma.staffActionLog.groupBy({
-      by: ["userId", "role"],
-      _max: { createdAt: true },
+    // Everyone who appears in the log, including staff whose access was removed since: the latest row of
+    // each account (so its latest role), capped.
+    prisma.staffActionLog.findMany({
+      distinct: ["userId"],
+      orderBy: [{ userId: "asc" }, { createdAt: "desc" }],
+      select: { userId: true, role: true },
+      take: MAX_STAFF_FILTER,
     }),
   ]);
 
   // The log keeps only the id; the name and email are looked up for display, so a renamed account shows
   // its current name and a removed account shows none.
   // The staff filter lists every account found in the log; the same lookup serves the rows.
-  const latestRole = new Map<string, { role: string; at: number }>();
+  const latestRole = new Map<string, { role: string }>();
   for (const actor of actors) {
-    const at = actor._max.createdAt?.getTime() ?? 0;
-    const seen = latestRole.get(actor.userId);
-    if (!seen || at > seen.at)
-      latestRole.set(actor.userId, { role: actor.role, at });
+    if (!latestRole.has(actor.userId))
+      latestRole.set(actor.userId, { role: actor.role });
   }
   const userIds = [
     ...new Set([...rows.map((row) => row.userId), ...latestRole.keys()]),

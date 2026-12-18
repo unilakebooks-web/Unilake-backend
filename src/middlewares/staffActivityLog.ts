@@ -8,6 +8,8 @@ import {
   MAX_IP_LENGTH,
   MAX_TARGETS,
   MAX_TARGET_VALUE_LENGTH,
+  NO_PREVIOUS_EMAIL,
+  STATUS_CLIENT_CLOSED,
 } from "../config/staffActivityLog.js";
 
 // Records what staff do in the admin area. Mounted in app.ts right after requireStaff, so the staff member
@@ -19,6 +21,20 @@ import {
 // the request body, the query string or anything else about a customer: bodies and queries hold names,
 // addresses and phone numbers.
 
+/** A stored value with control characters (including NUL) and lone surrogates removed, cut by whole characters. */
+function cleanTarget(value: string): string {
+  const kept: string[] = [];
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    const control = code < 0x20 || (code >= 0x7f && code <= 0x9f);
+    const loneSurrogate = code >= 0xd800 && code <= 0xdfff;
+    if (control || loneSurrogate) continue;
+    kept.push(char);
+    if (kept.length >= MAX_TARGET_VALUE_LENGTH) break;
+  }
+  return kept.join("");
+}
+
 /** The path parameters worth keeping: record ids, never free text. Capped in number and length. */
 export function pickTargets(
   params: Record<string, unknown> | undefined
@@ -27,8 +43,10 @@ export function pickTargets(
   const targets: Record<string, string> = {};
   for (const [key, value] of Object.entries(params)) {
     if (Object.keys(targets).length >= MAX_TARGETS) break;
-    if (typeof value !== "string" || value === "") continue;
-    targets[key] = value.slice(0, MAX_TARGET_VALUE_LENGTH);
+    if (typeof value !== "string") continue;
+    const clean = cleanTarget(value);
+    if (clean === "") continue;
+    targets[key] = clean;
   }
   return Object.keys(targets).length ? targets : null;
 }
@@ -37,7 +55,7 @@ export function pickTargets(
 export function maskEmail(email: string): string {
   const at = email.lastIndexOf("@");
   if (at < 1) return "***";
-  return `${email.charAt(0)}***${email.slice(at)}`;
+  return `${Array.from(email)[0]}***${email.slice(at)}`;
 }
 
 /** The allowlisted extra values a controller left in res.locals, capped; anything else is dropped. */
@@ -48,9 +66,13 @@ export function pickExtraTargets(
   const picked: Record<string, string> = {};
   for (const key of LOGGED_EXTRA_TARGET_KEYS) {
     const value = (extra as Record<string, unknown>)[key];
-    if (typeof value === "string" && value !== "") {
-      picked[key] = value.slice(0, MAX_TARGET_VALUE_LENGTH);
-    }
+    if (typeof value !== "string") continue;
+    // No previous address is stored as a placeholder, so both sides of the change are in the row.
+    const clean =
+      key === "oldEmailMasked" && value === ""
+        ? NO_PREVIOUS_EMAIL
+        : cleanTarget(value);
+    if (clean !== "") picked[key] = clean;
   }
   return Object.keys(picked).length ? picked : null;
 }
@@ -85,9 +107,10 @@ export const staffActivityLog = (
   });
 
   // "finish" is the normal end; "close" without it means the connection dropped first. Both write the row,
-  // and only once (a finished response emits "close" as well).
+  // and only once (a finished response emits "close" as well). A dropped connection is stored as 499, so a
+  // request that never got its answer cannot look like a success.
   let recorded = false;
-  const record = () => {
+  const record = (dropped: boolean) => {
     if (recorded) return;
     recorded = true;
     try {
@@ -109,7 +132,7 @@ export const staffActivityLog = (
               targets || extra
                 ? { ...(targets ?? {}), ...(extra ?? {}) }
                 : undefined,
-            status: res.statusCode,
+            status: dropped ? STATUS_CLIENT_CLOSED : res.statusCode,
             ip: req.ip ? req.ip.slice(0, MAX_IP_LENGTH) : null,
           },
         })
@@ -120,7 +143,7 @@ export const staffActivityLog = (
       logger.warn({ err }, "[Staff log] could not record an admin action");
     }
   };
-  res.on("finish", record);
-  res.on("close", record);
+  res.on("finish", () => record(false));
+  res.on("close", () => record(true));
   next();
 };

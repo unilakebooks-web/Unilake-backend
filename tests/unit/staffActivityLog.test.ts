@@ -34,6 +34,7 @@ import { logger } from "../../src/lib/logger.js";
 import {
   isLoggedRequest,
   maskEmail,
+  pickExtraTargets,
   pickTargets,
   staffActivityLog,
 } from "../../src/middlewares/staffActivityLog.js";
@@ -273,7 +274,6 @@ describe("activity log page", () => {
         {
           userId: "staff-1",
           role: "ADMIN",
-          _max: { createdAt: new Date() },
         },
       ],
     ]);
@@ -325,11 +325,10 @@ describe("activity log page", () => {
 
   it("paginates and rejects a bad date", async () => {
     db.transaction.mockResolvedValue([[], 0, []]);
-    db.groupBy.mockReturnValue("groups");
     db.transaction.mockResolvedValue([
       [],
       0,
-      [{ userId: "s1", role: "ADMIN", _max: { createdAt: new Date() } }],
+      [{ userId: "s1", role: "ADMIN" }],
     ]);
     db.userFindMany.mockResolvedValue([
       { id: "s1", name: "A", email: "a@x.in" },
@@ -339,6 +338,9 @@ describe("activity log page", () => {
       { id: "s1", name: "A", email: "a@x.in", role: "ADMIN" },
     ]);
     expect(db.userFindMany).toHaveBeenCalledTimes(1);
+    const staffQuery = db.findMany.mock.calls.find((c) => c[0].distinct)![0];
+    expect(staffQuery).toMatchObject({ distinct: ["userId"], take: 200 });
+    expect(db.groupBy).not.toHaveBeenCalled();
     expect(db.findMany.mock.calls[0]![0]).toMatchObject({ skip: 40, take: 20 });
     const next = vi.fn();
     listStaffActivityLogHandler(
@@ -358,7 +360,8 @@ describe("review fixes", () => {
   const bounds = async (iso: string) => {
     db.transaction.mockResolvedValue([[], 0, []]);
     await listStaffActivityLog(day(iso));
-    return db.findMany.mock.calls.at(-1)![0].where.createdAt as {
+    return db.findMany.mock.calls.filter((c) => !c[0].distinct).at(-1)![0].where
+      .createdAt as {
       gte: Date;
       lt: Date;
     };
@@ -444,9 +447,8 @@ describe("review fixes", () => {
       [{ id: "l1", userId: "a" }],
       1,
       [
-        { userId: "a", role: "SUB_ADMIN", _max: { createdAt: new Date(1000) } },
-        { userId: "a", role: "ADMIN", _max: { createdAt: new Date(2000) } },
-        { userId: "gone", role: "SUB_ADMIN", _max: { createdAt: new Date(1) } },
+        { userId: "a", role: "ADMIN" },
+        { userId: "gone", role: "SUB_ADMIN" },
       ],
     ]);
     db.userFindMany.mockResolvedValue([
@@ -524,5 +526,66 @@ describe("purgeStaffActivityLog", () => {
       await purgeStaffActivityLog(new Date(later(2).getTime() + 60_000))
     ).toBe(0);
     expect(db.findMany).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("review round 2 fixes", () => {
+  const dropped = () => {
+    const res = Object.assign(new EventEmitter(), { statusCode: 200 });
+    staffActivityLog(
+      {
+        method: "POST",
+        params: {},
+        route: { path: "/x" },
+        user: { id: "u", role: "ADMIN" },
+      } as never,
+      res as never,
+      vi.fn()
+    );
+    return res;
+  };
+
+  it("stores 499 when the connection closed before the response finished", () => {
+    const res = dropped();
+    res.emit("close");
+    res.emit("finish");
+    expect(db.create).toHaveBeenCalledTimes(1);
+    expect(db.create.mock.calls[0]![0].data.status).toBe(499);
+  });
+
+  it("stores the real status when the response finished", () => {
+    const res = dropped();
+    res.statusCode = 201;
+    res.emit("finish");
+    res.emit("close");
+    expect(db.create).toHaveBeenCalledTimes(1);
+    expect(db.create.mock.calls[0]![0].data.status).toBe(201);
+  });
+
+  it("strips NUL, control characters and lone surrogates from stored values", () => {
+    expect(pickTargets({ id: "a\u0000b\u0007c%00" })).toEqual({ id: "abc%00" });
+    expect(pickTargets({ id: "x\ud800y" })).toEqual({ id: "xy" });
+    expect(pickTargets({ id: "\u0000\u0001" })).toBeNull();
+    expect(pickExtraTargets({ newRole: "AD\u0000MIN\udc00" })).toEqual({
+      newRole: "ADMIN",
+    });
+  });
+
+  it("cuts by whole characters, never inside a surrogate pair", () => {
+    const value = "\u{1F600}".repeat(150);
+    const cut = pickTargets({ id: value })!.id!;
+    expect(Array.from(cut)).toHaveLength(100);
+    expect(cut).toBe("\u{1F600}".repeat(100));
+  });
+
+  it("masks an address that starts with an astral character", () => {
+    expect(maskEmail("\u{1F600}x@gmail.com")).toBe("\u{1F600}***@gmail.com");
+  });
+
+  it("keeps a placeholder when there was no previous address", () => {
+    expect(
+      pickExtraTargets({ oldEmailMasked: "", newEmailMasked: "n***@x.in" })
+    ).toEqual({ oldEmailMasked: "(none)", newEmailMasked: "n***@x.in" });
+    expect(pickExtraTargets({ newEmailMasked: "" })).toBeNull();
   });
 });
