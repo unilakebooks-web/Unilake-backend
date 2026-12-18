@@ -1,13 +1,39 @@
-// The two admin buttons that move a stuck order on: retry a failed print file,
+// The two admin buttons that move a stuck order on: retry a print file,
 // and run a paid order's missed steps again.
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { pdfCompilationQueue } from "../jobs/queues.js";
-import { ConflictError, NotFoundError } from "../utils/errors.js";
+import { AppError, ConflictError, NotFoundError } from "../utils/errors.js";
 import { canRetryPdf } from "../utils/canRetryPdf.js";
+import { QueueTimeoutError, withinLimit } from "../utils/queueWait.js";
+import { emitSessionPaidReady } from "../websocket/event.js";
+import { notifyBookReady } from "./notification.service.js";
+import { maybeMarkPaidReady } from "./session.service.js";
 import { applyCapturedPayment } from "./webhook.service.js";
 
-/** Queues the print file again for an order whose compilation failed for good. */
+/** The job kept in the queue for this print file, refused while it can still run. */
+async function finishedPdfJob(sessionId: string) {
+  try {
+    const job = await withinLimit(pdfCompilationQueue.getJob(sessionId));
+    if (!job) return undefined;
+    const state = await withinLimit(job.getState());
+    if (state !== "failed" && state !== "completed") {
+      throw new ConflictError(
+        "The print file is already being built, check again in a few minutes."
+      );
+    }
+    return job;
+  } catch (err) {
+    if (!(err instanceof QueueTimeoutError)) throw err;
+    throw new AppError(
+      "The queue is not reachable. Nothing was changed. Try again in a few minutes.",
+      503,
+      "QUEUE_UNAVAILABLE"
+    );
+  }
+}
+
+/** Queues the print file again for an order whose compilation failed or stalled. */
 export async function retryPdfForOrder(
   orderId: string
 ): Promise<{ orderId: string }> {
@@ -17,7 +43,9 @@ export async function retryPdfForOrder(
       id: true,
       status: true,
       orderSessionId: true,
-      orderSession: { select: { status: true, filesDeletedAt: true } },
+      orderSession: {
+        select: { status: true, filesDeletedAt: true, updatedAt: true },
+      },
     },
   });
 
@@ -27,15 +55,21 @@ export async function retryPdfForOrder(
 
   if (!canRetryPdf(order)) {
     throw new ConflictError(
-      "The print file can only be retried for an order whose print file failed and whose pages still exist."
+      "The print file can only be retried for an order whose print file failed or stalled and whose pages still exist."
     );
   }
 
   const sessionId = order.orderSessionId;
 
-  // Guarded so two clicks queue it once.
+  const job = await finishedPdfJob(sessionId);
+
+  // Guarded so two clicks queue it once: the first one moves updatedAt.
   const { count } = await prisma.orderSession.updateMany({
-    where: { id: sessionId, status: "PDF_FAILED" },
+    where: {
+      id: sessionId,
+      status: order.orderSession.status,
+      updatedAt: order.orderSession.updatedAt,
+    },
     data: { status: "CONFIRMED" },
   });
   if (count === 0) {
@@ -45,12 +79,13 @@ export async function retryPdfForOrder(
   try {
     // The failed job is kept for a week under this same id, and the queue
     // silently ignores an add whose id it already has.
-    const failed = await pdfCompilationQueue.getJob(sessionId);
-    if (failed) await failed.remove();
-    await pdfCompilationQueue.add(
-      "compile-pdf",
-      { orderSessionId: sessionId },
-      { jobId: sessionId }
+    if (job) await withinLimit(job.remove());
+    await withinLimit(
+      pdfCompilationQueue.add(
+        "compile-pdf",
+        { orderSessionId: sessionId },
+        { jobId: sessionId }
+      )
     );
   } catch (err) {
     // Nothing is queued: put the failed state back so the button stays usable.
@@ -112,5 +147,17 @@ export async function rerunPaidStepsForOrder(
     found.razorpayPaymentId,
     null
   );
+
+  // Pages that were all made already queue nothing, so no worker would ever
+  // finish the book. A no-op while anything is still being made.
+  if ((await maybeMarkPaidReady(found.orderSessionId)) === "ready") {
+    emitSessionPaidReady(found.orderSessionId);
+    notifyBookReady(found.orderSessionId).catch((err) =>
+      logger.error(
+        { err, orderId },
+        "[Order Attention] notifyBookReady failed (swallowed)"
+      )
+    );
+  }
   return { orderId };
 }

@@ -592,6 +592,7 @@ export async function getAdminOrderDetail(orderId: string) {
         select: {
           id: true,
           status: true,
+          updatedAt: true,
           photoDeletedAt: true,
           filesDeletedAt: true,
           childName: true,

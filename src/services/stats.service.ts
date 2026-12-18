@@ -29,6 +29,7 @@
 
 import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
+import { logger } from "../lib/logger.js";
 import { countOrdersNeedingAttention } from "./orderAttention.service.js";
 import { courierEndedShipment } from "../utils/courierOutcome.js";
 import {
@@ -44,6 +45,14 @@ import {
   type StatsRange,
 } from "../config/stats.js";
 import type { CoverType, OrderStatus } from "../generated/prisma/client.js";
+
+/** For the stuck-order counts: a failure hides them, not the whole page. */
+function orNull<T>(query: Promise<T>): Promise<T | null> {
+  return query.catch((err) => {
+    logger.error({ err }, "[Stats] Stuck order query failed");
+    return null;
+  });
+}
 
 // ============================================================
 // SHARED HELPERS
@@ -399,12 +408,14 @@ export async function getStatsSummary(range: StatsRange) {
     // --- Failed shipments, to tell a courier cancel, return or loss from a
     //     booking that never went through. Few rows by nature; the raw status
     //     text is the only place the difference is stored.
-    prisma.order.findMany({
-      where: { status: "SHIPROCKET_FAILED" },
-      select: { status: true, trackingStatus: true, awbNumber: true },
-    }),
+    orNull(
+      prisma.order.findMany({
+        where: { status: "SHIPROCKET_FAILED" },
+        select: { status: true, trackingStatus: true, awbNumber: true },
+      })
+    ),
 
-    countOrdersNeedingAttention(now),
+    orNull(countOrdersNeedingAttention(now)),
   ]);
 
   // --- Revenue, per currency -----------------------------------------------
@@ -476,7 +487,7 @@ export async function getStatsSummary(range: StatsRange) {
       shiprocketFailed: ordersByStatus.SHIPROCKET_FAILED,
       // Part of shiprocketFailed, not added to it: the courier cancelled,
       // returned or lost the parcel, so retrying Shiprocket is no use.
-      courierProblem: failedShipmentRows.filter(courierEndedShipment).length,
+      courierProblem: failedShipmentRows?.filter(courierEndedShipment).length,
       awaitingCustomerSelection: ordersByStatus.GENERATED,
 
       awaitingDimensions,
@@ -487,6 +498,10 @@ export async function getStatsSummary(range: StatsRange) {
 
       // Stuck orders (services/orderAttention.service.ts).
       ...attention,
+      // Says so on screen, rather than letting the missing counts read as zero.
+      ...((!attention || !failedShipmentRows) && {
+        stuckOrdersUnavailable: true,
+      }),
     },
 
     topComics,

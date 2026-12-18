@@ -298,4 +298,25 @@ describe("Overview needs-attention count", () => {
     // The stuck-order counts are added beside the existing keys.
     expect(summary.needsAttention).toMatchObject({ pdfFailed: 1 });
   });
+
+  it("still answers when a stuck-order query fails, and says so", async () => {
+    prismaMock.order.groupBy.mockResolvedValue([]);
+    prismaMock.order.count.mockResolvedValue(0);
+    prismaMock.feedback.count.mockResolvedValue(0);
+    prismaMock.contactEnquiry.count.mockResolvedValue(0);
+    prismaMock.$queryRaw.mockResolvedValue([]);
+    prismaMock.order.findMany.mockImplementation(
+      async (args: { where?: { status?: string } }) => {
+        if (args?.where?.status === "SHIPROCKET_FAILED") throw new Error("no");
+        return [];
+      }
+    );
+
+    const summary = await getStatsSummary("30d" as never);
+    expect(summary.needsAttention).toMatchObject({
+      stuckOrdersUnavailable: true,
+      pdfFailed: 1,
+    });
+    expect(summary.needsAttention.courierProblem).toBeUndefined();
+  });
 });

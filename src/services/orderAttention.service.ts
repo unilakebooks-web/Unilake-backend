@@ -3,6 +3,7 @@
 // an order on are in orderRetry.service.ts.
 import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
+import { canRetryPdf } from "../utils/canRetryPdf.js";
 import {
   ATTENTION_ROWS_PER_CATEGORY,
   GENERATION_STUCK_HOURS,
@@ -12,6 +13,7 @@ import {
 
 export type AttentionKey =
   | "paidNotStarted"
+  | "bookFailed"
   | "generationStuck"
   | "pdfFailed"
   | "printStalled"
@@ -20,6 +22,7 @@ export type AttentionKey =
 
 export const ATTENTION_KEYS: AttentionKey[] = [
   "paidNotStarted",
+  "bookFailed",
   "generationStuck",
   "pdfFailed",
   "printStalled",
@@ -51,6 +54,16 @@ export async function attentionWhere(
         updatedAt: { lt: minutesAgo(PAID_NOT_STARTED_MINUTES) },
         orderSession: { status: { in: ["PAID", "AWAITING_PAYMENT"] } },
       };
+    case "bookFailed":
+      // Paid, but every paid page failed, or the session was left at the preview
+      // stage. The order page's page restart repairs it (utils/pageRecovery.ts).
+      return {
+        status: "PAID",
+        paidAfterDeletionAt: null,
+        orderSession: {
+          status: { in: ["FAILED", "PREVIEW_READY", "GENERATING_PREVIEW"] },
+        },
+      };
     case "generationStuck":
       return {
         status: "PAID",
@@ -79,14 +92,20 @@ export async function attentionWhere(
       // order still unpaid, or more than one payment on one order.
       const twice = await prisma.webhookEvent.groupBy({
         by: ["orderId"],
-        where: { eventType: "payment.captured", orderId: { not: null } },
+        where: {
+          source: "razorpay",
+          eventType: "payment.captured",
+          orderId: { not: null },
+        },
         having: { orderId: { _count: { gt: 1 } } },
       });
       return {
         OR: [
           {
             status: "CREATED",
-            webhookEvents: { some: { eventType: "payment.captured" } },
+            webhookEvents: {
+              some: { source: "razorpay", eventType: "payment.captured" },
+            },
           },
           { id: { in: twice.flatMap((row) => row.orderId ?? []) } },
         ],
@@ -114,7 +133,7 @@ export async function countOrdersNeedingAttention(
 }
 
 /**
- * The orders in each category, oldest first (they have waited longest). No
+ * The orders in each category, newest first so a new one is never cut off. No
  * names, addresses or contact details: the order page has those.
  */
 export async function listOrdersNeedingAttention(now: Date = new Date()) {
@@ -126,14 +145,21 @@ export async function listOrdersNeedingAttention(now: Date = new Date()) {
         prisma.order.findMany({
           where,
           take: ATTENTION_ROWS_PER_CATEGORY,
-          orderBy: { createdAt: "asc" },
+          orderBy: { createdAt: "desc" },
           select: {
             id: true,
             status: true,
             amount: true,
             currency: true,
             createdAt: true,
-            orderSession: { select: { comic: { select: { title: true } } } },
+            orderSession: {
+              select: {
+                status: true,
+                filesDeletedAt: true,
+                updatedAt: true,
+                comic: { select: { title: true } },
+              },
+            },
           },
         }),
       ]);
@@ -147,6 +173,7 @@ export async function listOrdersNeedingAttention(now: Date = new Date()) {
           currency: order.currency,
           createdAt: order.createdAt,
           comicTitle: order.orderSession.comic.title,
+          canRetryPdf: canRetryPdf(order, now),
         })),
       };
     })

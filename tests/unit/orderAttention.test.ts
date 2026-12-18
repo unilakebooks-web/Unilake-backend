@@ -35,6 +35,16 @@ describe("stuck order categories", () => {
     });
   });
 
+  it("paid but the book failed or went back to the preview stage", async () => {
+    expect(await attentionWhere("bookFailed", NOW)).toEqual({
+      status: "PAID",
+      paidAfterDeletionAt: null,
+      orderSession: {
+        status: { in: ["FAILED", "PREVIEW_READY", "GENERATING_PREVIEW"] },
+      },
+    });
+  });
+
   it("generation stuck: paid pages still generating after six hours", async () => {
     expect(await attentionWhere("generationStuck", NOW)).toEqual({
       status: "PAID",
@@ -67,14 +77,20 @@ describe("stuck order categories", () => {
       OR: [
         {
           status: "CREATED",
-          webhookEvents: { some: { eventType: "payment.captured" } },
+          webhookEvents: {
+            some: { source: "razorpay", eventType: "payment.captured" },
+          },
         },
         { id: { in: ["twice-1"] } },
       ],
     });
     expect(prismaMock.webhookEvent.groupBy).toHaveBeenCalledWith({
       by: ["orderId"],
-      where: { eventType: "payment.captured", orderId: { not: null } },
+      where: {
+        source: "razorpay",
+        eventType: "payment.captured",
+        orderId: { not: null },
+      },
       having: { orderId: { _count: { gt: 1 } } },
     });
   });
@@ -92,7 +108,7 @@ describe("stuck order categories", () => {
     expect(counts.pdfFailed).toBe(2);
   });
 
-  it("lists the oldest first, capped, without names or contact details", async () => {
+  it("lists the newest first, capped, without names or contact details", async () => {
     prismaMock.order.findMany.mockResolvedValue([
       {
         id: "o1",
@@ -100,7 +116,12 @@ describe("stuck order categories", () => {
         amount: { toString: () => "499.00" },
         currency: "INR",
         createdAt: NOW,
-        orderSession: { comic: { title: "Book" } },
+        orderSession: {
+          status: "PDF_FAILED",
+          filesDeletedAt: null,
+          updatedAt: NOW,
+          comic: { title: "Book" },
+        },
       },
     ]);
     const categories = await listOrdersNeedingAttention(NOW);
@@ -115,12 +136,13 @@ describe("stuck order categories", () => {
           currency: "INR",
           createdAt: NOW,
           comicTitle: "Book",
+          canRetryPdf: true,
         },
       ],
     });
     const args = prismaMock.order.findMany.mock.calls[0]![0];
     expect(args.take).toBe(50);
-    expect(args.orderBy).toEqual({ createdAt: "asc" });
+    expect(args.orderBy).toEqual({ createdAt: "desc" });
     expect(JSON.stringify(args.select)).not.toMatch(
       /shipping|Email|Phone|childName/
     );
