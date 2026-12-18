@@ -14,8 +14,13 @@ const txMock = vi.hoisted(() => ({
   orderSession: { updateMany: vi.fn(), findUnique: vi.fn() },
   $executeRaw: vi.fn(),
 }));
-const sessionMock = vi.hoisted(() => ({ enqueuePaidGenerationJobs: vi.fn() }));
+const sessionMock = vi.hoisted(() => ({
+  enqueuePaidGenerationJobs: vi.fn(),
+  maybeMarkPaidReady: vi.fn(),
+}));
+const socketMock = vi.hoisted(() => ({ emitSessionPaidReady: vi.fn() }));
 const notifyMock = vi.hoisted(() => ({
+  notifyBookReady: vi.fn(),
   notifyPaidAfterDeletion: vi.fn(),
   notifyPaymentReceived: vi.fn(),
 }));
@@ -55,6 +60,7 @@ vi.mock("../../src/lib/razorpay.js", async () => {
   return { ...actual, verifyWebhookSignature: () => true };
 });
 vi.mock("../../src/services/session.service.js", () => sessionMock);
+vi.mock("../../src/websocket/event.js", () => socketMock);
 vi.mock("../../src/services/notification.service.js", () => notifyMock);
 vi.mock("../../src/services/shiprocket.service.js", () => shiprocketMock);
 vi.mock("../../src/services/billOfSupply.service.js", () => ({
@@ -123,6 +129,8 @@ beforeEach(() => {
   });
   sessionMock.enqueuePaidGenerationJobs.mockResolvedValue(3);
   notifyMock.notifyPaymentReceived.mockResolvedValue(undefined);
+  notifyMock.notifyBookReady.mockResolvedValue(undefined);
+  sessionMock.maybeMarkPaidReady.mockResolvedValue("not-done");
   couponCheckoutMock.findOrderBySupersededRazorpayOrderId.mockResolvedValue(
     null
   );
@@ -385,5 +393,42 @@ describe("courier webhook token", () => {
     await expect(
       handleShiprocketWebhook(body, "courier-token-unit-test")
     ).resolves.not.toThrow();
+  });
+});
+
+describe("a paid book with every page already made", () => {
+  const paid = () => capture({ amount: 99900, currency: "INR" });
+
+  it("is marked ready and the customer is told", async () => {
+    sessionMock.enqueuePaidGenerationJobs.mockResolvedValue(0);
+    sessionMock.maybeMarkPaidReady.mockResolvedValue("ready");
+    await paid();
+    expect(sessionMock.maybeMarkPaidReady).toHaveBeenCalledWith("sess-1");
+    expect(socketMock.emitSessionPaidReady).toHaveBeenCalledWith("sess-1");
+    expect(notifyMock.notifyBookReady).toHaveBeenCalledWith("sess-1");
+  });
+
+  it("says nothing when the pages were only just queued", async () => {
+    await paid();
+    expect(socketMock.emitSessionPaidReady).not.toHaveBeenCalled();
+    expect(notifyMock.notifyBookReady).not.toHaveBeenCalled();
+  });
+
+  it("is not checked by a repeat that did not start the book", async () => {
+    prismaMock.orderSession.updateMany.mockResolvedValue({ count: 0 });
+    await paid();
+    expect(sessionMock.maybeMarkPaidReady).not.toHaveBeenCalled();
+    expect(notifyMock.notifyBookReady).not.toHaveBeenCalled();
+  });
+
+  it("never fails the payment when the check fails", async () => {
+    sessionMock.maybeMarkPaidReady.mockRejectedValue(new Error("db down"));
+    await expect(paid()).resolves.toBeUndefined();
+    expect(prismaMock.webhookEvent.delete).not.toHaveBeenCalled();
+    expect(couponMock.switchOffUsedUpCouponOfOrder).toHaveBeenCalledWith(
+      "ord-1"
+    );
+    expect(notifyMock.notifyBookReady).not.toHaveBeenCalled();
+    expect(loggerMock.error).toHaveBeenCalled();
   });
 });
