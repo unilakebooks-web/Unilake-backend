@@ -3,7 +3,9 @@ import type { DataRequest } from "../generated/prisma/client.js";
 import {
   DATA_REQUEST_DUE_MS,
   ERASURE_COOLING_OFF_MS,
+  ERASURE_STALE_RUN_MS,
   EXPORT_INTERVAL_MS,
+  NOT_COVERED_UNVERIFIED,
 } from "../config/dataRequests.js";
 import {
   ConflictError,
@@ -22,6 +24,7 @@ import {
   subjectOfRequest,
   type ErasureDeps,
 } from "./dataErasure.service.js";
+import { hasRecordsForAddress } from "./dataSubject.service.js";
 import {
   notifyDataErasureRefused,
   notifyDataErasureRequested,
@@ -103,48 +106,73 @@ async function createErasure(
   });
 }
 
-/** Records that a copy was given. */
-const recordExport = (
-  subject: { userId: string | null; email: string; emailConfirmed: boolean },
-  now: Date,
-  handledBy?: string
-) =>
-  prisma.dataRequest.create({
-    data: {
-      userId: subject.userId,
-      emailAtRequest: subject.email,
-      emailConfirmed: subject.emailConfirmed,
-      type: "EXPORT",
-      status: "DONE",
-      requestedAt: now,
-      dueAt: new Date(now.getTime() + DATA_REQUEST_DUE_MS),
-      doneAt: now,
-      ...(handledBy ? { handledBy } : {}),
-    },
+/**
+ * Takes the day's one download before the copy is built, under a lock, so that calls made at the same
+ * moment cannot each build one.
+ */
+async function reserveExport(
+  subject: { userId: string; email: string; emailConfirmed: boolean },
+  now: Date
+): Promise<DataRequest> {
+  return prisma.$transaction(async (tx) => {
+    const lockKey = `data-export:${subject.userId}`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+    const recent = await tx.dataRequest.findFirst({
+      where: {
+        userId: subject.userId,
+        type: "EXPORT",
+        handledBy: null,
+        requestedAt: { gt: new Date(now.getTime() - EXPORT_INTERVAL_MS) },
+        OR: [
+          { status: "DONE" },
+          {
+            status: "RUNNING",
+            runStartedAt: {
+              gt: new Date(now.getTime() - ERASURE_STALE_RUN_MS),
+            },
+          },
+        ],
+      },
+      select: { requestedAt: true },
+    });
+    if (recent) {
+      const wait =
+        recent.requestedAt.getTime() + EXPORT_INTERVAL_MS - now.getTime();
+      throw new TooManyRequestsError(
+        "You can download your data once a day. Please try again later.",
+        Math.ceil(wait / 1000)
+      );
+    }
+    return tx.dataRequest.create({
+      data: {
+        userId: subject.userId,
+        emailAtRequest: subject.email,
+        emailConfirmed: subject.emailConfirmed,
+        type: "EXPORT",
+        status: "RUNNING",
+        runStartedAt: now,
+        requestedAt: now,
+        dueAt: new Date(now.getTime() + DATA_REQUEST_DUE_MS),
+      },
+    });
   });
+}
 
 export async function exportOwnData(userId: string, now = new Date()) {
-  const recent = await prisma.dataRequest.findFirst({
-    where: {
-      userId,
-      type: "EXPORT",
-      handledBy: null,
-      requestedAt: { gt: new Date(now.getTime() - EXPORT_INTERVAL_MS) },
-    },
-    select: { requestedAt: true },
-  });
-  if (recent) {
-    const wait =
-      recent.requestedAt.getTime() + EXPORT_INTERVAL_MS - now.getTime();
-    throw new TooManyRequestsError(
-      "You can download your data once a day. Please try again later.",
-      Math.ceil(wait / 1000)
-    );
-  }
   const subject = await ownSubject(userId);
-  const bundle = await buildDataExport(subject, now);
-  // Recorded after the copy is built: a failed attempt does not use up the day.
-  await recordExport(subject, now);
+  const { id } = await reserveExport(subject, now);
+  let bundle;
+  try {
+    bundle = await buildDataExport(subject, now);
+  } catch (error) {
+    // A failed attempt does not use up the day.
+    await prisma.dataRequest.deleteMany({ where: { id } });
+    throw error;
+  }
+  await prisma.dataRequest.updateMany({
+    where: { id, status: "RUNNING" },
+    data: { status: "DONE", doneAt: now },
+  });
   return bundle;
 }
 
@@ -156,7 +184,7 @@ export async function getOwnErasure(
   const open = await openErasure(userId, subject.email);
   return {
     request: open ? customerView(open) : null,
-    blockers: await findErasureBlockers(subject, deps),
+    blockers: await findErasureBlockers(subject, deps, { live: false }),
   };
 }
 
@@ -212,7 +240,11 @@ export async function listDataRequests(query: ListDataRequestsQuery) {
     prisma.dataRequest.count({ where }),
   ]);
   return {
-    requests: requests.map((r) => ({ ...r, canCancel: canCancel(r) })),
+    requests: requests.map((r) => ({
+      ...r,
+      canCancel: canCancel(r),
+      notCovered: r.emailConfirmed ? [] : [...NOT_COVERED_UNVERIFIED],
+    })),
     pagination: {
       page: query.page,
       pageSize: query.pageSize,
@@ -237,6 +269,11 @@ export async function createAdminDataRequest(
     email: input.email,
     emailConfirmed: true,
   };
+  if (!user && !(await hasRecordsForAddress(subject))) {
+    throw new NotFoundError(
+      "No data is held for this email address. Nothing was recorded."
+    );
+  }
   if (input.type === "EXPORT") {
     // Open until the team downloads the copy.
     return prisma.dataRequest.create({
@@ -264,6 +301,8 @@ export async function createAdminDataRequest(
       data: { emailConfirmed: true, handledBy: adminId },
     });
   }
+  // The person is told at their own address, so a request they did not make can be stopped.
+  await notifyDataErasureRequested(subject.email, request.runAfter!);
   return request;
 }
 

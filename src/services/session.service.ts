@@ -420,6 +420,14 @@ async function changeAddressOfUnpaidOrder(
       data: address,
     });
     if (orderChanged !== 1) throw new ConflictError(paidMessage);
+    // Read under the order lock: a deletion that claimed the book meanwhile rolls this write back.
+    const marker = await tx.orderSession.findUnique({
+      where: { id: session.id },
+      select: { photoDeletedAt: true, filesDeletedAt: true },
+    });
+    if (marker?.photoDeletedAt || marker?.filesDeletedAt) {
+      throw new PreviewDeletedError();
+    }
 
     const { count: sessionChanged } = await tx.orderSession.updateMany({
       where: { id: session.id, status: "AWAITING_PAYMENT" },
@@ -454,6 +462,15 @@ export async function updateOrderSession(
   }
 
   await assertNotExpired(session);
+
+  // Nothing is written back onto an unpaid book whose data was deleted.
+  if (session.filesDeletedAt || session.photoDeletedAt) {
+    const order = await prisma.order.findUnique({
+      where: { orderSessionId: session.id },
+      select: { status: true },
+    });
+    assertFilesNotDeleted(session, order);
+  }
 
   if (
     session.status === "AWAITING_PAYMENT" &&
@@ -769,6 +786,7 @@ export async function createPhotoUploadUrl(
   }
 
   await assertNotExpired(session);
+  assertFilesNotDeleted(session, null);
 
   if (!PHOTO_MUTABLE_STATUSES.includes(session.status)) {
     throw new ConflictError(
@@ -848,6 +866,16 @@ export async function confirmSessionPhoto(sessionId: string, key: string) {
     }
     throw new ValidationError(message);
   };
+
+  // The book's files were deleted: a late upload is removed, not kept.
+  if (session.filesDeletedAt || session.photoDeletedAt) {
+    try {
+      await deleteFile("private", key);
+    } catch (error) {
+      logger.warn({ sessionId, key, err: error }, "confirmSessionPhoto: could not delete a late upload");
+    }
+    throw new PreviewDeletedError();
+  }
 
   const info = await getObjectInfo("private", key);
   if (!info) {

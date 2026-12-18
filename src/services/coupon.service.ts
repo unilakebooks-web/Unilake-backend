@@ -9,6 +9,7 @@ import {
   ValidationError,
 } from "../utils/errors.js";
 import { COUPON_TRANSACTION_OPTIONS } from "../config/coupon.js";
+import { ERASED_EMAIL_DOMAIN } from "../config/dataRequests.js";
 import { generateCouponCode } from "../utils/couponCode.js";
 import { couponShapeIssues, pastDateIssues } from "../utils/couponShape.js";
 import type { CouponShape } from "../utils/couponShape.js";
@@ -981,6 +982,8 @@ export async function searchCouponCustomers(search: string) {
         { name: { contains: escapeLike(search), mode: "insensitive" } },
         { email: { contains: escapeLike(search), mode: "insensitive" } },
       ],
+      // An account emptied on request is nobody.
+      NOT: { email: { endsWith: ERASED_EMAIL_DOMAIN } },
     },
     select: { id: true, name: true, email: true },
     orderBy: { name: "asc" },

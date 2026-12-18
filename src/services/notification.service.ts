@@ -886,14 +886,23 @@ export async function notifyDataErasureRequested(
   const body = `
     <p style="margin:0 0 16px 0;">We received your request to delete your data.</p>
     <p style="margin:0 0 16px 0;">It will be deleted on or after <strong>${escapeHtml(date)}</strong>. This cannot be undone.</p>
-    <p style="margin:0;">If you did not ask for this, or changed your mind, sign in and cancel the request before that date.</p>`;
+    <p style="margin:0;">If you did not ask for this, or changed your mind, sign in and cancel the request before that date, or write to us.</p>`;
   return safeSend(to, "We will delete your data", renderEmailShell(body));
 }
 
-export async function notifyDataErased(to: string): Promise<NotifyResult> {
+export async function notifyDataErased(
+  to: string,
+  notCovered: readonly string[] = []
+): Promise<NotifyResult> {
+  const left =
+    notCovered.length === 0
+      ? ""
+      : `
+    <p style="margin:16px 0 8px 0;">Your email address was never verified, so these were not covered. Write to us from that address if you want them deleted too:</p>
+    <ul style="margin:0;">${notCovered.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`;
   const body = `
     <p style="margin:0 0 16px 0;">Your data has been deleted, as you asked.</p>
-    <p style="margin:0;">We keep what the law and our accounts need about past orders, such as amounts, dates and bill numbers, without your name, street address, phone number or email. This is our last email about your account.</p>`;
+    <p style="margin:0;">We keep what the law and our accounts need about past orders, such as amounts, dates and bill numbers, without your name, street address, phone number or email. This is our last email about your account.</p>${left}`;
   return safeSend(to, "Your data has been deleted", renderEmailShell(body));
 }
 

@@ -1641,6 +1641,7 @@ model DataRequest {
 
   resultJson Json? // counts only, never personal values
   waitReason String?
+  attempts   Int     @default(0) // failed or abandoned runs; the scheduled run stops at the limit
   handledBy  String? // staff user id
 
   updatedAt DateTime @updatedAt

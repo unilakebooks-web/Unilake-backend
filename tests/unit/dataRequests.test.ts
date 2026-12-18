@@ -8,6 +8,8 @@ const db = vi.hoisted(() => ({
   update: vi.fn(),
   updateMany: vi.fn(),
   lock: vi.fn(),
+  deleteMany: vi.fn(),
+  records: vi.fn(),
 }));
 const other = vi.hoisted(() => ({
   build: vi.fn(),
@@ -26,12 +28,16 @@ vi.mock("../../src/lib/prisma.js", () => {
       create: db.create,
       update: db.update,
       updateMany: db.updateMany,
+      deleteMany: db.deleteMany,
     },
     $executeRaw: db.lock,
     $transaction: (work: any) => work(prisma),
   };
   return { prisma };
 });
+vi.mock("../../src/services/dataSubject.service.js", () => ({
+  hasRecordsForAddress: db.records,
+}));
 vi.mock("../../src/services/dataExport.service.js", () => ({
   buildDataExport: other.build,
 }));
@@ -85,6 +91,7 @@ beforeEach(() => {
   db.updateMany.mockResolvedValue({ count: 1 });
   other.blockers.mockResolvedValue([]);
   other.build.mockResolvedValue({ version: 1 });
+  db.records.mockResolvedValue(true);
 });
 
 describe("requestOwnErasure", () => {
@@ -180,11 +187,20 @@ describe("cancel and refuse", () => {
 });
 
 describe("export", () => {
-  it("gives the caller their own copy and records it after it is built", async () => {
+  it("takes the day's download under a lock before building, then marks it done", async () => {
     await expect(exportOwnData("user-1", NOW)).resolves.toEqual({ version: 1 });
     expect(other.build.mock.calls[0]![0]).toMatchObject({ userId: "user-1" });
     expect(db.create.mock.calls[0]![0].data).toMatchObject({
       type: "EXPORT",
+      status: "RUNNING",
+    });
+    expect(db.lock.mock.invocationCallOrder[0]!).toBeLessThan(
+      db.create.mock.invocationCallOrder[0]!
+    );
+    expect(db.create.mock.invocationCallOrder[0]!).toBeLessThan(
+      other.build.mock.invocationCallOrder[0]!
+    );
+    expect(db.updateMany.mock.calls[0]![0].data).toMatchObject({
       status: "DONE",
     });
   });
@@ -203,7 +219,7 @@ describe("export", () => {
   it("a failed copy does not use up the day", async () => {
     other.build.mockRejectedValue(new Error("db"));
     await expect(exportOwnData("user-1", NOW)).rejects.toThrow("db");
-    expect(db.create).not.toHaveBeenCalled();
+    expect(db.deleteMany).toHaveBeenCalledWith({ where: { id: "req-1" } });
   });
 
   it("closes an export request when the team downloads it", async () => {
@@ -251,6 +267,24 @@ describe("admin requests", () => {
     db.userFind.mockResolvedValue(null);
     await createAdminDataRequest(input, "admin-1", NOW);
     expect(db.create.mock.calls[0]![0].data.userId).toBeNull();
+  });
+
+  it("tells the account address about a request recorded for it", async () => {
+    await createAdminDataRequest(input, "admin-1", NOW);
+    expect(other.requested).toHaveBeenCalledWith(
+      "parent@example.com",
+      expect.any(Date)
+    );
+  });
+
+  it("does not report success for an address nothing is held under", async () => {
+    db.userFind.mockResolvedValue(null);
+    db.records.mockResolvedValue(false);
+    await expect(createAdminDataRequest(input, "admin-1", NOW)).rejects.toThrow(
+      "No data is held"
+    );
+    expect(db.create).not.toHaveBeenCalled();
+    expect(other.requested).not.toHaveBeenCalled();
   });
 
   it("upgrades the customer's own unproven request instead of making a second", async () => {

@@ -84,9 +84,9 @@ describe("runScheduledSweeps", () => {
       ["sample books", 3, null],
       ["data deletion", 6, null],
       ["staff activity log", 0, null],
-      ["data erasure", 0, null],
       ["reminder emails", 4, null],
       ["broadcast emails", 5, null],
+      ["data erasure", 0, null],
     ]);
   });
 
@@ -186,9 +186,9 @@ describe("runScheduledSweeps", () => {
         ["sample books", null],
         ["data deletion", null],
         ["staff activity log", null],
-      ["data erasure", null],
         ["reminder emails", null],
         ["broadcast emails", null],
+      ["data erasure", null],
       ]);
       sweeps.pages.mockResolvedValue(0);
       const next = await runScheduledSweeps();

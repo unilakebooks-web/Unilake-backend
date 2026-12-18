@@ -111,3 +111,20 @@ describe("buildDataExport", () => {
     expect(db.queryRaw).not.toHaveBeenCalled();
   });
 });
+
+describe("what the copy leaves out", () => {
+  it("lists no page images once the files are deleted", async () => {
+    answer(session({ filesDeletedAt: new Date() }));
+    const out = await buildDataExport(subject);
+    expect(out.books[0]!.pageImages).toEqual([]);
+  });
+
+  it("reads nothing by address alone while the address is not verified", async () => {
+    const out = await buildDataExport(subject);
+    expect(out.notCovered.length).toBeGreaterThan(0);
+    const { prisma } = await import("../../src/lib/prisma.js");
+    expect((prisma as any).emailOptOut.findMany.mock.lastCall[0].where).toEqual(
+      { email: { in: [] } }
+    );
+  });
+});

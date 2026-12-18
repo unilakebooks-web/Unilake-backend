@@ -33,6 +33,7 @@ import {
 } from "../config/reminders.js";
 import type { Prisma, ReminderKind } from "../generated/prisma/client.js";
 import { REPORTING_TIMEZONE } from "../config/stats.js";
+import { ERASED_EMAIL_DOMAIN } from "../config/dataRequests.js";
 import { isInsideSendWindow, istDayStart } from "../utils/reminderTime.js";
 import { pickDueOffset } from "../utils/reminderSchedule.js";
 import { getReminderSettings } from "./reminderSettings.service.js";
@@ -1028,7 +1029,10 @@ export async function getReminderStatus(now: Date = new Date()) {
       }),
       countBudgetUsed(prisma, dayStart),
       findDueReminders(prisma, settings, now),
-      prisma.emailOptOut.count(),
+      // Placeholders of emptied accounts are not people who asked us to stop.
+      prisma.emailOptOut.count({
+        where: { email: { not: { endsWith: ERASED_EMAIL_DOMAIN } } },
+      }),
       prisma.reminderSend.findMany({
         where: {
           kind: "PREVIEW_UNFINISHED",

@@ -25,6 +25,8 @@ const world = vi.hoisted(() => ({
   photoKeys: [] as string[],
   inTransaction: false,
   callsInTransaction: [] as string[],
+  otherRequests: [] as any[],
+  payments: null as null | (() => void),
 }));
 
 const r2 = vi.hoisted(() => ({
@@ -60,7 +62,9 @@ vi.mock("../../src/lib/prisma.js", () => {
   const prisma: any = {
     dataRequest: {
       findUnique: vi.fn(async () => world.request),
-      findMany: vi.fn(async () => [{ id: "req-1" }]),
+      findMany: vi.fn(async (args: any) =>
+        args.where.id ? world.otherRequests : [{ id: "req-1" }]
+      ),
       update: write("dataRequest.update"),
       updateMany: vi.fn(async (args: any) => {
         world.writes.push({ op: "dataRequest.updateMany", args });
@@ -147,6 +151,7 @@ import {
   findErasureBlockers,
   hashEmail,
   previewErasure,
+  refundCache,
   runErasure,
   sweepDataErasure,
   type ErasureDeps,
@@ -220,7 +225,9 @@ beforeEach(() => {
     left: 0,
     exists: new Set<string>(),
     photoKeys: [],
+    otherRequests: [],
   });
+  refundCache.clear();
   rzp.fetchPayments.mockResolvedValue({
     entity: "collection",
     count: 0,
@@ -265,7 +272,7 @@ describe("runErasure: the whole run", () => {
     );
     expect(r2.deleteKeyChecked).toHaveBeenCalledTimes(1);
     expect(world.callsInTransaction).toEqual([]);
-    expect(mail.erased).toHaveBeenCalledWith("parent@example.com");
+    expect(mail.erased).toHaveBeenCalledWith("parent@example.com", []);
   });
 
   it("takes only personal columns off orders: no amount, date, number, state, city or pin code", async () => {
@@ -647,5 +654,182 @@ describe("sweepDataErasure", () => {
   it("ignores a request cancelled after it was listed", async () => {
     world.request = request({ status: "CANCELLED" });
     await expect(sweepDataErasure(deps)).resolves.toBe(0);
+  });
+});
+
+const payments = (...statuses: string[]) => ({
+  entity: "collection",
+  count: statuses.length,
+  items: statuses.map((status) => ({
+    status,
+    created_at: NOW.getTime() / 1000,
+  })),
+});
+const subject = {
+  userId: "user-1",
+  email: "parent@example.com",
+  emailConfirmed: true,
+};
+
+describe("the person's other requests", () => {
+  it("keep no readable address or reason, and open ones are closed", async () => {
+    world.otherRequests = [
+      { id: "e-1", status: "SCHEDULED", emailAtRequest: "parent@example.com" },
+      { id: "e-2", status: "REFUSED", emailAtRequest: "old@example.com" },
+    ];
+    await runErasure("req-1", deps);
+    const [open, refused] = writesOf("dataRequest.update").filter((w) =>
+      w.where.id.startsWith("e-")
+    );
+    expect(open).toEqual({
+      where: { id: "e-1" },
+      data: {
+        emailAtRequest: hashEmail("parent@example.com"),
+        waitReason: null,
+        status: "CANCELLED",
+        doneAt: NOW,
+      },
+    });
+    expect(refused.data).toEqual({
+      emailAtRequest: hashEmail("old@example.com"),
+      waitReason: null,
+    });
+    expect(
+      (prisma as any).dataRequest.findMany.mock.calls[0][0].where.OR
+    ).toEqual([
+      { userId: "user-1" },
+      {
+        emailAtRequest: {
+          in: ["parent@example.com", "offers@example.com"],
+        },
+      },
+    ]);
+  });
+});
+
+describe("an address that was never verified", () => {
+  it("touches nothing that is found by the address alone, and says so", async () => {
+    world.request = request({ emailConfirmed: false });
+    await runErasure("req-1", deps);
+    expect(writesOf("broadcastRecipient.deleteMany")[0].where.email.in).toEqual(
+      []
+    );
+    expect(writesOf("reminderSend.updateMany")[0].where.OR[1].email.in).toEqual(
+      []
+    );
+    expect(
+      writesOf("emailUnsubscribeToken.deleteMany")[0].where.OR[0].email.in
+    ).toEqual([]);
+    expect(writesOf("marketingConsent.updateMany").map((w) => w.where)).toEqual(
+      [{ userId: "user-1", withdrawnAt: null }, { userId: "user-1" }]
+    );
+    expect(mail.erased).toHaveBeenCalledWith(
+      "parent@example.com",
+      expect.arrayContaining(["Contact form messages"])
+    );
+  });
+});
+
+describe("orders that are over without being delivered", () => {
+  it.each(["RTO DELIVERED", "LOST", "CANCELED", "DELIVERED"])(
+    "runs when the courier ended with %s",
+    async (trackingStatus) => {
+      world.orders = [order({ status: "SHIPROCKET_FAILED", trackingStatus })];
+      await expect(runErasure("req-1", deps)).resolves.toEqual({
+        status: "DONE",
+      });
+    }
+  );
+
+  it.each(["RTO IN TRANSIT", null])("waits while it is %s", async (word) => {
+    world.orders = [
+      order({ status: "SHIPROCKET_FAILED", trackingStatus: word }),
+    ];
+    expect((await runErasure("req-1", deps)).status).toBe("WAITING");
+  });
+
+  it.each(["PAID", "CREATED"])(
+    "runs for a %s order refunded in full",
+    async (status) => {
+      world.orders = [order({ status })];
+      rzp.fetchPayments.mockResolvedValue(payments("failed", "refunded"));
+      await expect(runErasure("req-1", deps)).resolves.toEqual({
+        status: "DONE",
+      });
+    }
+  );
+
+  it.each([["captured"], ["refunded", "captured"], []])(
+    "keeps a paid order blocked with payments %s",
+    async (...statuses) => {
+      world.orders = [order({ status: "PAID" })];
+      rzp.fetchPayments.mockResolvedValue(payments(...statuses));
+      expect((await runErasure("req-1", deps)).status).toBe("WAITING");
+      noFilesTouched();
+    }
+  );
+
+  it("is not blocked by many abandoned checkouts", async () => {
+    world.orders = Array.from({ length: 60 }, (_, i) =>
+      order({ id: `o-${i}`, status: "CREATED", razorpayOrderId: `rzp_${i}` })
+    );
+    await expect(findErasureBlockers(subject, deps)).resolves.toEqual([]);
+  });
+
+  it("a page view asks nothing about abandoned checkouts, and a refund once", async () => {
+    world.orders = [order({ status: "CREATED" })];
+    await findErasureBlockers(subject, deps, { live: false });
+    expect(rzp.fetchPayments).not.toHaveBeenCalled();
+
+    world.orders = [order({ status: "PAID" })];
+    rzp.fetchPayments.mockResolvedValue(payments("refunded"));
+    await findErasureBlockers(subject, deps, { live: false });
+    await expect(
+      findErasureBlockers(subject, deps, { live: false })
+    ).resolves.toEqual([]);
+    expect(rzp.fetchPayments).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a payment landing while the files are deleted", () => {
+  it("leaves every record and waits", async () => {
+    world.orders = [order({ status: "CREATED" })];
+    r2.deletePrefix.mockImplementation(async () => {
+      world.orders = [order({ status: "PAID" })];
+      return 0;
+    });
+    await expect(runErasure("req-1", deps)).resolves.toMatchObject({
+      status: "WAITING",
+    });
+    noRecordsTouched();
+    expect(mail.erased).not.toHaveBeenCalled();
+  });
+});
+
+describe("retries", () => {
+  it("counts a failed run", async () => {
+    world.request = request({ status: "FAILED", attempts: 4 });
+    r2.deletePrefix.mockRejectedValue(new Error("storage down"));
+    await runErasure("req-1", deps);
+    expect(finalStatus()).toMatchObject({ attempts: 5 });
+    expect(finalStatus().waitReason).toContain("by hand");
+  });
+
+  it("does not retry a file recorded outside the folder", async () => {
+    world.photoKeys = ["sessions/other/photo-1.jpg"];
+    world.exists.add("sessions/other/photo-1.jpg");
+    await runErasure("req-1", deps);
+    expect(finalStatus()).toMatchObject({ attempts: 5 });
+    expect(finalStatus().waitReason).toContain("outside the book's folder");
+  });
+
+  it("the sweep takes failed requests only below the limit, one a run", async () => {
+    await sweepDataErasure(deps);
+    const [args] = (prisma as any).dataRequest.findMany.mock.calls[0];
+    expect(args.take).toBe(1);
+    expect(args.where.OR).toContainEqual({
+      status: "FAILED",
+      attempts: { lt: 5 },
+    });
   });
 });

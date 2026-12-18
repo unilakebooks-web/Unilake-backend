@@ -52,11 +52,15 @@ export async function findContactEnquiryIds(
   return rows.map((row) => row.id);
 }
 
-/** The account or request address, and the one ticked for offers, both lowercase. */
+/**
+ * The account or request address, and the one ticked for offers, both lowercase. None while control of
+ * the address is not proven: records found by an address alone may belong to somebody else.
+ */
 export async function subjectAddresses(
   subject: DataSubject,
   db: Db = prisma
 ): Promise<string[]> {
+  if (!subject.emailConfirmed) return [];
   const addresses = new Set([subject.email]);
   if (subject.userId) {
     const consent = await db.marketingConsent.findUnique({
@@ -68,4 +72,19 @@ export async function subjectAddresses(
       addresses.add(consent.email);
   }
   return [...addresses];
+}
+
+/** Whether anything is held under an address that has no account. */
+export async function hasRecordsForAddress(
+  subject: DataSubject,
+  db: Db = prisma
+): Promise<boolean> {
+  if ((await findSubjectSessionIds(subject, db)).length > 0) return true;
+  if ((await findContactEnquiryIds(subject, db)).length > 0) return true;
+  const where = { email: subject.email };
+  return (
+    (await db.reminderSend.count({ where })) > 0 ||
+    (await db.broadcastRecipient.count({ where })) > 0 ||
+    (await db.emailOptOut.count({ where })) > 0
+  );
 }

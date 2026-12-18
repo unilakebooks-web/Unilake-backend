@@ -1,7 +1,10 @@
 import { prisma } from "../lib/prisma.js";
 import { getSignedDownloadUrl } from "../lib/r2.js";
 import { isInSessionFolder } from "../utils/deletionKeys.js";
-import { EXPORT_LINK_SECONDS } from "../config/dataRequests.js";
+import {
+  EXPORT_LINK_SECONDS,
+  NOT_COVERED_UNVERIFIED,
+} from "../config/dataRequests.js";
 import {
   findContactEnquiryIds,
   findSubjectSessionIds,
@@ -68,6 +71,7 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
       shippingCountry: true,
       shippingPhone: true,
       photoDeletedAt: true,
+      filesDeletedAt: true,
       rawPhotoUrls: true,
       comic: { select: { title: true } },
       pageVersions: {
@@ -108,6 +112,7 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
     const {
       rawPhotoUrls,
       photoDeletedAt,
+      filesDeletedAt,
       pageVersions,
       order,
       comic,
@@ -125,7 +130,8 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
       ...details,
       book: comic.title,
       photoLinks,
-      pageImages: pageVersions.flatMap((v) => {
+      // Deleted files have no working address any more.
+      pageImages: (filesDeletedAt ? [] : pageVersions).flatMap((v) => {
         const url = v.finalImageUrl ?? v.displayImageUrl;
         return url ? [url] : [];
       }),
@@ -207,5 +213,6 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
     }),
     // Said in the file itself, so a missing contact message is not read as "there is none".
     contactMessagesIncluded: subject.emailConfirmed,
+    notCovered: subject.emailConfirmed ? [] : [...NOT_COVERED_UNVERIFIED],
   };
 }

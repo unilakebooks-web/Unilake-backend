@@ -223,3 +223,18 @@ describe("key with a delete character", () => {
     expect(r2Mock.getObjectInfo).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("confirmSessionPhoto after the book's data was deleted", () => {
+  it("removes the late upload and saves nothing", async () => {
+    prismaMock.orderSession.findUnique.mockResolvedValue({
+      id: "s1",
+      status: "CREATED",
+      expiresAt: new Date(Date.now() + 3600_000),
+      photoDeletedAt: new Date(),
+      filesDeletedAt: null,
+    });
+    await expect(confirmSessionPhoto("s1", key)).rejects.toThrow();
+    expect(r2Mock.deleteFile).toHaveBeenCalledWith("private", key);
+    expect(prismaMock.orderSession.update).not.toHaveBeenCalled();
+  });
+});

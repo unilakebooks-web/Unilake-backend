@@ -1,6 +1,16 @@
 import type { Request, Response } from "express";
 import { asyncHandler } from "../utils/asyncHandler.js";
-import { ForbiddenError, ValidationError } from "../utils/errors.js";
+import {
+  ForbiddenError,
+  TooManyRequestsError,
+  ValidationError,
+} from "../utils/errors.js";
+import { TOO_MANY_REQUESTS_MESSAGE } from "../config/usageLimits.js";
+import {
+  ERASURE_ASK_LIMIT,
+  ERASURE_READ_LIMIT,
+} from "../config/dataRequests.js";
+import { hitLimit } from "../utils/usageLimiter.js";
 import { sendSuccess } from "../utils/response.js";
 import { logger } from "../lib/logger.js";
 import { listDataRequestsQuerySchema } from "../validators/dataRequest.schema.js";
@@ -30,14 +40,31 @@ export const exportOwnDataHandler = asyncHandler(
   }
 );
 
+/** The erasure checks read many records and may ask the payment gateway. */
+async function limitAccount(
+  name: string,
+  userId: string,
+  { max, windowSeconds }: { max: number; windowSeconds: number }
+) {
+  const result = await hitLimit(name, userId, max, windowSeconds);
+  if (!result.allowed) {
+    throw new TooManyRequestsError(
+      TOO_MANY_REQUESTS_MESSAGE,
+      result.retryAfterSeconds
+    );
+  }
+}
+
 export const getOwnErasureHandler = asyncHandler(
   async (req: Request, res: Response) => {
+    await limitAccount("data-erasure-read", req.user!.id, ERASURE_READ_LIMIT);
     sendSuccess(res, 200, await getOwnErasure(req.user!.id));
   }
 );
 
 export const requestOwnErasureHandler = asyncHandler(
   async (req: Request, res: Response) => {
+    await limitAccount("data-erasure-ask", req.user!.id, ERASURE_ASK_LIMIT);
     sendSuccess(res, 201, await requestOwnErasure(req.user!.id));
   }
 );

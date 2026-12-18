@@ -113,7 +113,7 @@ describe("the scheduled sweeps", () => {
     for (const fn of Object.values(sweeps)) fn.mockReset().mockResolvedValue(0);
   });
 
-  it("run in the order the privacy promise and the email budget need: nine sweeps, deletion before the emails, broadcasts last", async () => {
+  it("run in the order the privacy promise and the email budget need: nine sweeps, deletion before the emails, broadcasts after reminders, erasure last", async () => {
     const { results } = await runScheduledSweeps();
     expect(results.map((r) => r.name)).toEqual([
       "expired sessions",
@@ -122,9 +122,9 @@ describe("the scheduled sweeps", () => {
       "sample books",
       "data deletion",
       "staff activity log",
-      "data erasure",
       "reminder emails",
       "broadcast emails",
+      "data erasure",
     ]);
     expect(results).toHaveLength(9);
   });

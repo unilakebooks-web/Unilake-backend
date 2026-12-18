@@ -20,6 +20,7 @@ CREATE TABLE "data_requests" (
     "doneAt" TIMESTAMP(3),
     "resultJson" JSONB,
     "waitReason" TEXT,
+    "attempts" INTEGER NOT NULL DEFAULT 0,
     "handledBy" TEXT,
     "updatedAt" TIMESTAMP(3) NOT NULL,
 

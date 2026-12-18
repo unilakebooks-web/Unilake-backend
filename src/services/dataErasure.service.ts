@@ -17,10 +17,14 @@ import {
 import { scrubPaymentPayload } from "../utils/scrubPaymentPayload.js";
 import {
   PAYMENT_IN_FLIGHT_MS,
-  RAZORPAY_CALLS_PER_RUN,
+  RAZORPAY_CALL_TIMEOUT_MS,
 } from "../config/dataDeletion.js";
 import {
   ERASED_NAME,
+  ERASURE_MAX_ATTEMPTS,
+  ERASURE_RAZORPAY_CALLS,
+  NOT_COVERED_UNVERIFIED,
+  REFUND_CACHE_MS,
   ERASURE_STALE_RUN_MS,
   ERASURE_SWEEP_BATCH,
   erasedEmail,
@@ -32,6 +36,11 @@ import {
   realRazorpayReader,
   type RazorpayReader,
 } from "./dataDeletionGuard.service.js";
+import {
+  courierOutcomeOfOrder,
+  deliveredAfterFailure,
+} from "../utils/courierOutcome.js";
+import { createTtlCache } from "../utils/ttlCache.js";
 import {
   findContactEnquiryIds,
   findSubjectSessionIds,
@@ -89,6 +98,7 @@ const orderSelect = {
   updatedAt: true,
   razorpayOrderId: true,
   supersededRazorpayOrderIds: true,
+  trackingStatus: true,
 } satisfies Prisma.OrderSelect;
 
 type ErasureOrder = Prisma.OrderGetPayload<{ select: typeof orderSelect }>;
@@ -100,6 +110,59 @@ const razorpayIdsOf = (order: {
   [order.razorpayOrderId, ...order.supersededRazorpayOrderIds].filter(
     (v): v is string => !!v
   );
+
+/** The courier has finished with the parcel: nothing more will be sent to the address. */
+const courierFinished = (order: ErasureOrder): boolean => {
+  if (deliveredAfterFailure(order)) return true;
+  const outcome = courierOutcomeOfOrder(order);
+  return outcome !== null && outcome !== "RETURNING";
+};
+
+/** Changes when the order does, so an answer about its money is not reused after that. */
+const orderStateKey = (order: ErasureOrder): string =>
+  `${order.id}:${order.status}:${order.razorpayOrderId}`;
+
+export const refundCache = createTtlCache(REFUND_CACHE_MS, 500);
+
+/** True only when Razorpay shows money was taken and all of it was given back. Any doubt is false. */
+async function refundedInFull(
+  order: ErasureOrder,
+  budget: { left: number },
+  reader: RazorpayReader
+): Promise<boolean> {
+  let refunded = false;
+  for (const id of razorpayIdsOf(order)) {
+    if (budget.left <= 0) return false;
+    budget.left -= 1;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const answer = (await Promise.race([
+        reader.fetchPayments(id),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error("razorpay_timeout")),
+            RAZORPAY_CALL_TIMEOUT_MS
+          );
+        }),
+      ])) as { items?: { status?: unknown }[]; count?: unknown };
+      if (!Array.isArray(answer?.items) || answer.count !== answer.items.length)
+        return false;
+      for (const payment of answer.items) {
+        if (payment.status === "refunded") refunded = true;
+        else if (payment.status !== "failed") return false;
+      }
+    } catch (error) {
+      logger.warn(
+        { razorpayOrderId: id, errorName: (error as Error)?.name },
+        "[Data requests] payments read failed"
+      );
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return refunded;
+}
 
 const loadOrders = (
   sessionIds: string[],
@@ -117,7 +180,7 @@ async function databaseBlockers(
   orders: ErasureOrder[],
   now: Date,
   db: Prisma.TransactionClient | typeof prisma,
-  eventsSince?: Date
+  settled: ReadonlySet<string>
 ): Promise<Blocker[]> {
   const blockers: Blocker[] = [];
   if (subject.userId) {
@@ -133,6 +196,7 @@ async function databaseBlockers(
     }
   }
   for (const order of orders) {
+    if (settled.has(orderStateKey(order)) || courierFinished(order)) continue;
     if (!CLOSED_STATUSES.includes(order.status)) {
       blockers.push({
         code: "ORDER_NOT_DELIVERED",
@@ -146,7 +210,7 @@ async function databaseBlockers(
     const ids = razorpayIdsOf(order);
     const paid =
       (await linkedPaymentEventCount(order.id, db)) > 0 ||
-      (await eventHitRazorpayIds(ids, eventsSince, db)).size > 0;
+      (await eventHitRazorpayIds(ids, undefined, db)).size > 0;
     const justStarted =
       !!order.razorpayOrderId &&
       now.getTime() - order.updatedAt.getTime() < PAYMENT_IN_FLIGHT_MS;
@@ -176,39 +240,82 @@ async function databaseBlockers(
   return blockers;
 }
 
-/** Everything that stands in the way, Razorpay included. Call outside any transaction. */
-export async function findErasureBlockers(
+interface Standing {
+  blockers: Blocker[];
+  /** Orders whose money was all given back, checked again under the row locks. */
+  settled: Set<string>;
+}
+
+/**
+ * Everything that stands in the way, Razorpay included. Call outside any transaction. With
+ * `live: false` (a page view) abandoned checkouts are not looked up and a refund answer is reused.
+ */
+async function checkStanding(
   subject: DataSubject,
-  deps: ErasureDeps = defaultErasureDeps
-): Promise<Blocker[]> {
+  deps: ErasureDeps,
+  live: boolean
+): Promise<Standing> {
   const now = deps.now();
   const sessionIds = await findSubjectSessionIds(subject);
   const orders = await loadOrders(sessionIds);
-  const blockers = await databaseBlockers(
+  const budget = { left: ERASURE_RAZORPAY_CALLS };
+  const refunded = (order: ErasureOrder) =>
+    live
+      ? refundedInFull(order, budget, deps.rzp)
+      : refundCache.get(orderStateKey(order), () =>
+          refundedInFull(order, budget, deps.rzp)
+        );
+
+  const settled = new Set<string>();
+  const first = await databaseBlockers(
     subject,
     sessionIds,
     orders,
     now,
-    prisma
+    prisma,
+    settled
   );
-  const blocked = new Set(blockers.map((b) => b.orderId));
-  const budget = { left: RAZORPAY_CALLS_PER_RUN };
+  const blocked = new Set(first.map((b) => b.orderId));
+  for (const order of orders) {
+    if (!blocked.has(order.id)) continue;
+    if (await refunded(order)) settled.add(orderStateKey(order));
+  }
+  const blockers = first.filter(
+    (b) =>
+      !orders.some((o) => o.id === b.orderId && settled.has(orderStateKey(o)))
+  );
+  if (!live) return { blockers, settled };
+
   for (const order of orders) {
     if (order.status !== "CREATED" || blocked.has(order.id)) continue;
     if (!order.razorpayOrderId) continue;
     const verdict = await checkRazorpay(order, now, false, budget, deps.rzp);
-    if (verdict.kind !== "clear") {
-      blockers.push({
-        code: "PAYMENT_OPEN",
-        message:
-          verdict.kind === "blocked"
-            ? "A payment for an order is open or was recently tried."
-            : "The payment status of an order could not be checked. Please try again later.",
-        orderId: order.id,
-      });
+    if (verdict.kind === "clear") continue;
+    // A refund hides behind an earlier declined attempt, so any block is looked at again.
+    if (verdict.kind === "blocked" && (await refunded(order))) {
+      settled.add(orderStateKey(order));
+      continue;
     }
+    blockers.push({
+      code: "PAYMENT_OPEN",
+      message:
+        verdict.kind !== "blocked"
+          ? "The payment status of an order could not be checked. Please try again later."
+          : verdict.reason === "unknown_order"
+            ? "The payment record of an order was not found. Please contact support."
+            : "A payment for an order is open or was recently tried.",
+      orderId: order.id,
+    });
   }
-  return blockers;
+  return { blockers, settled };
+}
+
+export async function findErasureBlockers(
+  subject: DataSubject,
+  deps: ErasureDeps = defaultErasureDeps,
+  { live = true }: { live?: boolean } = {}
+): Promise<Blocker[]> {
+  return (await checkStanding(subject, deps, live)).blockers;
 }
 
 /** The dry run: what an erasure would change, as counts, with whatever blocks it. Changes nothing. */
@@ -261,6 +368,7 @@ export async function previewErasure(
         })),
     },
     files: { photos: photoFiles, pages: pageFiles, pdfs: pdfFiles },
+    notCovered: subject.emailConfirmed ? [] : [...NOT_COVERED_UNVERIFIED],
     kept: [
       "Order amounts, dates, bill number, coupon, payment ids, state, city, pin code and country",
       "Coupon uses",
@@ -284,7 +392,8 @@ async function claimBooks(
   request: DataRequest,
   subject: DataSubject,
   sessionIds: string[],
-  now: Date
+  now: Date,
+  settled: ReadonlySet<string>
 ): Promise<void> {
   await prisma.$transaction(async (tx) => {
     // Orders first, then sessions: the order the payment webhook locks them in.
@@ -296,7 +405,8 @@ async function claimBooks(
       sessionIds,
       orders,
       now,
-      tx
+      tx,
+      settled
     );
     if (blockers.length > 0) throw new Blocked(blockers);
 
@@ -319,6 +429,9 @@ async function claimBooks(
     });
   }, TX_OPTIONS);
 }
+
+/** A failure that running again cannot mend. */
+class NeedsPerson extends Error {}
 
 /** Deletes each book's photos, pages and PDF, and checks that nothing is left. */
 async function deleteBookFiles(sessionIds: string[]): Promise<number> {
@@ -347,7 +460,7 @@ async function deleteBookFiles(sessionIds: string[]): Promise<number> {
     ] as const) {
       for (const key of keys) {
         if (!isInSessionFolder(id, key) && (await objectExists(bucket, key))) {
-          throw new Error("a recorded file is outside the book's folder");
+          throw new NeedsPerson("a recorded file is outside the book's folder");
         }
       }
     }
@@ -405,13 +518,49 @@ async function scrubMessages(
   return rows.length;
 }
 
+/** The person's other requests keep no readable address, and none of them stays open. */
+async function scrubOtherRequests(
+  tx: Prisma.TransactionClient,
+  requestId: string,
+  userId: string | null,
+  addresses: string[],
+  now: Date
+): Promise<void> {
+  const rows = await tx.dataRequest.findMany({
+    where: {
+      id: { not: requestId },
+      OR: [
+        ...(userId ? [{ userId }] : []),
+        ...(addresses.length > 0
+          ? [{ emailAtRequest: { in: addresses } }]
+          : []),
+      ],
+    },
+    select: { id: true, status: true, emailAtRequest: true },
+  });
+  for (const row of rows) {
+    const open = ["SCHEDULED", "WAITING", "FAILED"].includes(row.status);
+    await tx.dataRequest.update({
+      where: { id: row.id },
+      data: {
+        emailAtRequest: row.emailAtRequest.startsWith("sha256:")
+          ? row.emailAtRequest
+          : hashEmail(row.emailAtRequest),
+        waitReason: null,
+        ...(open ? { status: "CANCELLED" as const, doneAt: now } : {}),
+      },
+    });
+  }
+}
+
 /** Every database change, and the request marked done, in one transaction. */
 async function eraseRecords(
   request: DataRequest,
   subject: DataSubject,
   claimedSessionIds: string[],
   filesDeleted: number,
-  now: Date
+  now: Date,
+  settled: ReadonlySet<string>
 ): Promise<void> {
   const userId = subject.userId;
   await prisma.$transaction(async (tx) => {
@@ -420,16 +569,22 @@ async function eraseRecords(
     if (sessionIds.some((id) => !claimedSessionIds.includes(id))) {
       throw new Error("a new book appeared during the run");
     }
+    // Orders first, then sessions, as above. A payment may have landed while the files were deleted.
+    await tx.$queryRaw`SELECT "id" FROM "orders" WHERE "orderSessionId" = ANY(${sessionIds}::text[]) FOR UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "order_sessions" WHERE "id" = ANY(${sessionIds}::text[]) FOR UPDATE`;
     const orders = await tx.order.findMany({
       where: { orderSessionId: { in: sessionIds } },
-      select: {
-        id: true,
-        orderSessionId: true,
-        razorpayOrderId: true,
-        supersededRazorpayOrderIds: true,
-        awbNumber: true,
-      },
+      select: { ...orderSelect, awbNumber: true },
     });
+    const blockers = await databaseBlockers(
+      subject,
+      sessionIds,
+      orders,
+      now,
+      tx,
+      settled
+    );
+    if (blockers.length > 0) throw new Blocked(blockers);
     const orderIds = orders.map((o) => o.id);
     const ordered = orders.map((o) => o.orderSessionId);
     const addresses = await subjectAddresses(subject, tx);
@@ -515,6 +670,7 @@ async function eraseRecords(
         data: { email: hashEmail(subject.email) },
       });
     }
+    await scrubOtherRequests(tx, request.id, userId, addresses, now);
     // Keeps the emptied account out of every reminder and offer that would pick it by its orders.
     await tx.emailOptOut.upsert({
       where: { email: placeholder },
@@ -612,6 +768,8 @@ export async function runErasure(
     data: {
       status: "RUNNING",
       runStartedAt: now,
+      // A run that died half way counts as a failed one.
+      ...(request.status === "RUNNING" ? { attempts: { increment: 1 } } : {}),
       ...(handledBy ? { handledBy } : {}),
     },
   });
@@ -620,15 +778,22 @@ export async function runErasure(
   const subject = subjectOfRequest(request);
   let step = "check";
   try {
-    const blockers = await findErasureBlockers(subject, deps);
+    const { blockers, settled } = await checkStanding(subject, deps, true);
     if (blockers.length > 0) throw new Blocked(blockers);
     const sessionIds = await findSubjectSessionIds(subject);
     step = "lock";
-    await claimBooks(request, subject, sessionIds, deps.now());
+    await claimBooks(request, subject, sessionIds, deps.now(), settled);
     step = "files";
     const files = await deleteBookFiles(sessionIds);
     step = "records";
-    await eraseRecords(request, subject, sessionIds, files, deps.now());
+    await eraseRecords(
+      request,
+      subject,
+      sessionIds,
+      files,
+      deps.now(),
+      settled
+    );
   } catch (error) {
     if (error instanceof Blocked) {
       await prisma.dataRequest.updateMany({
@@ -646,18 +811,30 @@ export async function runErasure(
       { err: error, requestId, step },
       "[Data requests] erasure failed"
     );
+    const person = error instanceof NeedsPerson;
+    const attempts = person
+      ? ERASURE_MAX_ATTEMPTS
+      : (request.attempts ?? 0) + (request.status === "RUNNING" ? 2 : 1);
     await prisma.dataRequest.updateMany({
       where: { id: requestId, status: "RUNNING" },
       data: {
         status: "FAILED",
-        waitReason: `Failed at step: ${step}. Run it again.`,
+        attempts,
+        waitReason: person
+          ? `Failed at step: ${step}: ${error.message}. A person must look before it is run again.`
+          : attempts >= ERASURE_MAX_ATTEMPTS
+            ? `Failed at step: ${step}. Tried ${attempts} times. Run it by hand.`
+            : `Failed at step: ${step}. It will be tried again.`,
       },
     });
     return { status: "FAILED" };
   }
   logger.info({ requestId }, "[Data requests] erasure done");
   // The last mail, to the address held in memory: the stored one is gone.
-  await notifyDataErased(request.emailAtRequest);
+  await notifyDataErased(
+    request.emailAtRequest,
+    subject.emailConfirmed ? [] : NOT_COVERED_UNVERIFIED
+  );
   return { status: "DONE" };
 }
 
@@ -672,7 +849,9 @@ export async function sweepDataErasure(
       runAfter: { lte: now },
       OR: [
         { status: { in: ["SCHEDULED", "WAITING"] } },
+        { status: "FAILED", attempts: { lt: ERASURE_MAX_ATTEMPTS } },
         {
+          attempts: { lt: ERASURE_MAX_ATTEMPTS },
           status: "RUNNING",
           runStartedAt: { lt: new Date(now.getTime() - ERASURE_STALE_RUN_MS) },
         },
