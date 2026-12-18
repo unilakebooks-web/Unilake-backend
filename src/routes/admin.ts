@@ -315,6 +315,20 @@ import {
   regenerateOrderPagesHandler,
 } from "../controllers/pageRecovery.controller.js";
 
+import {
+  createDataRequestHandler,
+  exportDataRequestHandler,
+  listDataRequestsHandler,
+  previewDataRequestHandler,
+  refuseDataRequestHandler,
+  runDataRequestHandler,
+} from "../controllers/dataRequest.controller.js";
+import {
+  createDataRequestSchema,
+  refuseDataRequestSchema,
+  runErasureSchema,
+} from "../validators/dataRequest.schema.js";
+
 const router = Router();
 
 // Placeholder endpoint to verify the guard is working
@@ -824,5 +838,13 @@ router.post(
   validateBody(sampleSelectionsBodySchema),
   downloadSamplePdfHandler
 );
+
+// customer data requests (export and erase): Master only (not in the sub-admin list).
+router.get("/data-requests", listDataRequestsHandler);
+router.post("/data-requests", validateBody(createDataRequestSchema), createDataRequestHandler);
+router.get("/data-requests/:id/preview", previewDataRequestHandler);
+router.get("/data-requests/:id/export", exportDataRequestHandler);
+router.post("/data-requests/:id/run", validateBody(runErasureSchema), runDataRequestHandler);
+router.post("/data-requests/:id/refuse", validateBody(refuseDataRequestSchema), refuseDataRequestHandler);
 
 export default router;

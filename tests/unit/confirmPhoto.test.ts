@@ -223,3 +223,35 @@ describe("key with a delete character", () => {
     expect(r2Mock.getObjectInfo).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("confirmSessionPhoto after the book's data was deleted", () => {
+  // A deleted book is also expired: its expiry is moved back to the time of the deletion.
+  const deleted = (status: string) => ({
+    id: "s1",
+    status,
+    expiresAt: new Date(Date.now() - 1000),
+    photoDeletedAt: new Date(),
+    filesDeletedAt: null,
+  });
+
+  it.each(["CREATED", "FAILED", "PREVIEW_READY"])(
+    "removes the late upload of a %s book and saves nothing",
+    async (status) => {
+      prismaMock.orderSession.findUnique.mockResolvedValue(deleted(status));
+      await expect(confirmSessionPhoto("s1", key)).rejects.toMatchObject({
+        code: "PREVIEW_DELETED",
+      });
+      expect(r2Mock.deleteFile).toHaveBeenCalledWith("private", key);
+      expect(prismaMock.orderSession.update).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each(["sessions/s2/photo-1.jpg", "sessions/s1/../s2/photo-1.jpg"])(
+    "never deletes %s",
+    async (other) => {
+      prismaMock.orderSession.findUnique.mockResolvedValue(deleted("CREATED"));
+      await expect(confirmSessionPhoto("s1", other)).rejects.toThrow();
+      expect(r2Mock.deleteFile).not.toHaveBeenCalled();
+    }
+  );
+});

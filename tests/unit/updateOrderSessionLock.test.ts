@@ -372,3 +372,29 @@ describe("updateOrderSession extra lock cases", () => {
     }
   );
 });
+
+describe("a book whose data was deleted", () => {
+  beforeEach(() => vi.resetAllMocks());
+
+  it.each(["CREATED", "AWAITING_PAYMENT"])(
+    "takes no address or email back while %s",
+    async (status) => {
+      arrange(status, "CREATED");
+      prismaMock.orderSession.findUnique.mockResolvedValue({
+        id: "s1",
+        status,
+        expiresAt: future,
+        isSample: false,
+        filesDeletedAt: new Date(),
+        photoDeletedAt: new Date(),
+      });
+      await expect(
+        updateOrderSession("s1", {
+          shippingName: "x",
+          notificationEmail: "p@example.com",
+        })
+      ).rejects.toMatchObject({ code: expect.any(String) });
+      expect(prismaMock.orderSession.updateMany).not.toHaveBeenCalled();
+    }
+  );
+});
