@@ -234,7 +234,7 @@ describe("Overview needs-attention count", () => {
     prismaMock.order.groupBy.mockImplementation(
       async (args: { by: string[] }) =>
         args.by[0] === "status"
-          ? [{ status: "SHIPROCKET_FAILED", _count: 3 }]
+          ? [{ status: "SHIPROCKET_FAILED", _count: 4 }]
           : []
     );
     prismaMock.order.count.mockResolvedValue(0);
@@ -248,12 +248,17 @@ describe("Overview needs-attention count", () => {
               { status: "SHIPROCKET_FAILED", trackingStatus: "RTO DELIVERED" },
               { status: "SHIPROCKET_FAILED", trackingStatus: "CANCELED" },
               { status: "SHIPROCKET_FAILED", trackingStatus: null },
+              {
+                status: "SHIPROCKET_FAILED",
+                trackingStatus: "UNDELIVERED",
+                awbNumber: "A1",
+              },
             ]
           : []
     );
 
     const summary = await getStatsSummary("30d" as never);
-    expect(summary.needsAttention.shiprocketFailed).toBe(3);
-    expect(summary.needsAttention.courierProblem).toBe(2);
+    expect(summary.needsAttention.shiprocketFailed).toBe(4);
+    expect(summary.needsAttention.courierProblem).toBe(3);
   });
 });

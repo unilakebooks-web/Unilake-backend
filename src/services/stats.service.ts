@@ -29,7 +29,7 @@
 
 import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
-import { courierOutcomeOfOrder } from "../utils/courierOutcome.js";
+import { courierEndedShipment } from "../utils/courierOutcome.js";
 import {
   ABANDONED_CHECKOUT_HOURS,
   ALL_ORDER_STATUSES,
@@ -399,7 +399,7 @@ export async function getStatsSummary(range: StatsRange) {
     //     text is the only place the difference is stored.
     prisma.order.findMany({
       where: { status: "SHIPROCKET_FAILED" },
-      select: { status: true, trackingStatus: true },
+      select: { status: true, trackingStatus: true, awbNumber: true },
     }),
   ]);
 
@@ -472,9 +472,7 @@ export async function getStatsSummary(range: StatsRange) {
       shiprocketFailed: ordersByStatus.SHIPROCKET_FAILED,
       // Part of shiprocketFailed, not added to it: the courier cancelled,
       // returned or lost the parcel, so retrying Shiprocket is no use.
-      courierProblem: failedShipmentRows.filter((row) =>
-        courierOutcomeOfOrder(row)
-      ).length,
+      courierProblem: failedShipmentRows.filter(courierEndedShipment).length,
       awaitingCustomerSelection: ordersByStatus.GENERATED,
 
       awaitingDimensions,

@@ -61,6 +61,23 @@ export function courierOutcomeOfOrder(order: {
     : null;
 }
 
+/**
+ * Whether a failed order's parcel got past booking, so retrying Shiprocket is no
+ * use. An AWB counts as well as a recognised word: only a booking that never
+ * reached Shiprocket fails before an AWB exists, so this holds even when the
+ * latest scan text is one we do not recognise.
+ */
+export function courierEndedShipment(order: {
+  status: OrderStatus;
+  trackingStatus: string | null | undefined;
+  awbNumber: string | null | undefined;
+}): boolean {
+  return (
+    order.status === "SHIPROCKET_FAILED" &&
+    (courierOutcome(order.trackingStatus) !== null || !!order.awbNumber)
+  );
+}
+
 // Shown to the customer next to the order. The public status code is left
 // alone on purpose: other screens switch on it, so the extra line is a
 // separate, additive field.

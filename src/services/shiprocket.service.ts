@@ -24,7 +24,7 @@ import {
 } from "../config/shipping.js";
 import type { CoverType, OrderStatus } from "../generated/prisma/client.js";
 import { notifyAwbGenerated, notifyOrderDelivered } from "./notification.service.js";
-import { courierOutcome } from "../utils/courierOutcome.js";
+import { courierEndedShipment } from "../utils/courierOutcome.js";
 import {
   assertAddressSyncedForAwb,
   assertNoAddressChangeSince,
@@ -346,11 +346,8 @@ export async function retryPhaseAForFailedOrder(orderId: string): Promise<{
   // The courier cancelled, returned or lost the parcel: Shiprocket already has
   // the order, so the recovery path below would flip it back to READY_TO_SHIP
   // and the book would look ready to go while it is coming back. Nothing here
-  // can fix that; the admin decides what to do with the order. An order that
-  // has an AWB got past booking, and only a booking that never reached
-  // Shiprocket fails before an AWB exists, so an AWB means a courier outcome
-  // even if the latest tracking text is one we do not recognise.
-  if (courierOutcome(order.trackingStatus) || order.awbNumber) {
+  // can fix that; the admin decides what to do with the order.
+  if (courierEndedShipment(order)) {
     throw new ConflictError(
       "The courier cancelled or returned this parcel. Retrying Shiprocket would mark it ready to ship again. Refund the customer or contact Shiprocket instead."
     );
