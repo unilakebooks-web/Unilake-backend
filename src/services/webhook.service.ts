@@ -1,13 +1,18 @@
 import { prisma } from "../lib/prisma.js";
 import { verifyWebhookSignature } from "../lib/razorpay.js";
 import { logger } from "../lib/logger.js";
-import { enqueuePaidGenerationJobs } from "./session.service.js";
+import {
+  enqueuePaidGenerationJobs,
+  maybeMarkPaidReady,
+} from "./session.service.js";
+import { emitSessionPaidReady } from "../websocket/event.js";
 import { Prisma, type Order, type OrderSession } from "../generated/prisma/client.js";
 import { config } from "../config/env.js";
 import { isValidSweepSecret } from "../utils/sweepAuth.js";
 import { paymentMatchesOrder, type PaymentFields } from "../utils/paymentMatch.js";
 import { processShiprocketStatusUpdate } from "./shiprocket.service.js";
 import {
+  notifyBookReady,
   notifyPaidAfterDeletion,
   notifyPaymentReceived,
 } from "./notification.service.js";
@@ -445,6 +450,25 @@ export async function applyCapturedPayment(
         "notifyPaymentReceived failed (swallowed)"
       );
     });
+
+    // Pages that were all made before queue nothing, so no worker would finish
+    // the book. A no-op while anything is still being made. Never fails a payment.
+    try {
+      if ((await maybeMarkPaidReady(order.orderSessionId)) === "ready") {
+        emitSessionPaidReady(order.orderSessionId);
+        notifyBookReady(order.orderSessionId).catch((err) => {
+          logger.error(
+            { orderId: order.id, err },
+            "notifyBookReady failed (swallowed)"
+          );
+        });
+      }
+    } catch (err) {
+      logger.error(
+        { orderId: order.id, err },
+        "Could not check whether the paid book is ready after payment"
+      );
+    }
   }
 
   // The paid use may have been the coupon's last: switch it off. One statement,
