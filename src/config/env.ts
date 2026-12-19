@@ -2,6 +2,7 @@ import dotenv from "dotenv";
 import { normalizeSweepSecret } from "../utils/sweepAuth.js";
 import { MIN_SECRET_LENGTH, shortSecrets } from "./secretStrength.js";
 import { DEFAULT_DAILY_PREVIEW_JOB_CAP, positiveIntegerOr } from "./usageLimits.js";
+import { DEFAULT_PAYMENT_MESSAGE_RETENTION_DAYS } from "./paymentMessages.js";
 
 dotenv.config();
 
@@ -114,6 +115,10 @@ export const config = {
   // Optional. "on" lets the hourly purge sweep delete staff activity log rows older than the retention period (config/staffActivityLog.ts).
   // Anything else means report only: the sweep counts and logs the rows that are due and deletes none.
   staffLogPurgeEnabled: process.env.STAFF_LOG_PURGE === "on",
+  // Optional. Days after which the payer's personal details are removed from a stored payment message. A missing, zero or invalid value means the default.
+  paymentMessageRetentionDays: positiveIntegerOr(process.env.PAYMENT_MESSAGE_RETENTION_DAYS, DEFAULT_PAYMENT_MESSAGE_RETENTION_DAYS),
+  // Optional. "on" lets the daily sweep remove them (services/paymentMessagePurge.service.ts). Anything else means report only.
+  paymentMessagePurgeEnabled: process.env.PAYMENT_MESSAGE_PURGE === "on",
   // Development only (optional, comma separated): the only addresses that may receive mail when NODE_ENV is not "production".
   // Empty means no real mail leaves a development or test run. Ignored in production (lib/email.ts).
   devEmailAllowlist: (process.env.DEV_EMAIL_ALLOWLIST ?? "")

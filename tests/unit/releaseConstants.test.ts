@@ -45,6 +45,9 @@ vi.mock("../../src/services/dataDeletion.service.js", () => ({
 vi.mock("../../src/services/staffActivityLog.service.js", () => ({
   purgeStaffActivityLog: sweeps.staffLog,
 }));
+vi.mock("../../src/services/paymentMessagePurge.service.js", () => ({
+  purgePaymentMessages: vi.fn().mockResolvedValue(0),
+}));
 vi.mock("../../src/services/reminder.service.js", () => ({
   sweepReminders: sweeps.reminders,
 }));
@@ -113,7 +116,7 @@ describe("the scheduled sweeps", () => {
     for (const fn of Object.values(sweeps)) fn.mockReset().mockResolvedValue(0);
   });
 
-  it("run in the order the privacy promise and the email budget need: eight sweeps, deletion before the emails, broadcasts last", async () => {
+  it("run in the order the privacy promise and the email budget need: nine sweeps, deletion before the emails, broadcasts last", async () => {
     const { results } = await runScheduledSweeps();
     expect(results.map((r) => r.name)).toEqual([
       "expired sessions",
@@ -122,10 +125,11 @@ describe("the scheduled sweeps", () => {
       "sample books",
       "data deletion",
       "staff activity log",
+      "payment messages",
       "reminder emails",
       "broadcast emails",
     ]);
-    expect(results).toHaveLength(8);
+    expect(results).toHaveLength(9);
   });
 });
 
