@@ -7,6 +7,7 @@ const sweeps = vi.hoisted(() => ({
   samples: vi.fn(),
   deletion: vi.fn(),
   staffLog: vi.fn(),
+  paymentMessages: vi.fn(),
   erasure: vi.fn(),
   reminders: vi.fn(),
   broadcasts: vi.fn(),
@@ -28,6 +29,9 @@ vi.mock("../../src/services/dataDeletion.service.js", () => ({
 }));
 vi.mock("../../src/services/staffActivityLog.service.js", () => ({
   purgeStaffActivityLog: sweeps.staffLog,
+}));
+vi.mock("../../src/services/paymentMessagePurge.service.js", () => ({
+  purgePaymentMessages: sweeps.paymentMessages,
 }));
 vi.mock("../../src/services/dataErasure.service.js", () => ({
   sweepDataErasure: sweeps.erasure,
@@ -59,6 +63,7 @@ beforeEach(() => {
   sweeps.samples.mockReset().mockResolvedValue(3);
   sweeps.deletion.mockReset().mockResolvedValue(6);
   sweeps.staffLog.mockReset().mockResolvedValue(0);
+  sweeps.paymentMessages.mockReset().mockResolvedValue(0);
   sweeps.erasure.mockReset().mockResolvedValue(1);
   settings.dataErasureAutoRunEnabled = false;
   sweeps.reminders.mockReset().mockResolvedValue(4);
@@ -85,6 +90,7 @@ describe("runScheduledSweeps", () => {
       ["sample books", 3, null],
       ["data deletion", 6, null],
       ["staff activity log", 0, null],
+      ["payment messages", 0, null],
       ["reminder emails", 4, null],
       ["broadcast emails", 5, null],
       ["data erasure", 0, null],
@@ -100,7 +106,7 @@ describe("runScheduledSweeps", () => {
     expect(out.results.find((r) => r.name === "data erasure")).toMatchObject({ count: 1 });
   });
 
-  it("a failing reminder sweep is reported and the seven sweeps before it still ran", async () => {
+  it("a failing reminder sweep is reported and the other sweeps still ran", async () => {
     sweeps.reminders.mockRejectedValue(new Error("resend is down"));
     const out = await runScheduledSweeps();
     expect(sweeps.sessions).toHaveBeenCalledTimes(1);
@@ -109,7 +115,7 @@ describe("runScheduledSweeps", () => {
     expect(sweeps.samples).toHaveBeenCalledTimes(1);
     expect(sweeps.deletion).toHaveBeenCalledTimes(1);
     const before = out.results.filter((r) => r.name !== "reminder emails" && r.name !== "broadcast emails");
-    expect(before).toHaveLength(7);
+    expect(before).toHaveLength(8);
     expect(before.every((r) => r.error === null)).toBe(true);
     expect(out.results.find((r) => r.name === "reminder emails")).toMatchObject({ count: null, error: "failed" });
     expect(JSON.stringify(out)).not.toContain("resend is down");
@@ -187,6 +193,7 @@ describe("runScheduledSweeps", () => {
         ["sample books", null],
         ["data deletion", null],
         ["staff activity log", null],
+        ["payment messages", null],
         ["reminder emails", null],
         ["broadcast emails", null],
       ["data erasure", null],

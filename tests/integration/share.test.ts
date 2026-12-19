@@ -15,7 +15,14 @@ vi.mock("../../src/jobs/queues.js", () => ({
 vi.mock("../../src/lib/auth.js", () => ({
   auth: {
     handler: vi.fn(async () => new Response(null, { status: 404 })),
-    api: { getSession: vi.fn(async () => null) },
+    // Signed in as staff only when the request says so (see `call`).
+    api: {
+      getSession: vi.fn(async ({ headers }: { headers: Headers }) =>
+        headers.get("x-test-staff")
+          ? { user: { id: "staff", role: "ADMIN" } }
+          : null
+      ),
+    },
   },
 }));
 
@@ -50,6 +57,9 @@ function call(
 ): Promise<Res> {
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = { ...(opts.headers ?? {}) };
+    // Managing a link needs the owner or staff; these tests manage it as staff.
+    if (/^\/api\/public\/sessions\/[^/]+\/share$/.test(path))
+      headers["x-test-staff"] = "1";
     if (opts.body !== undefined)
       headers["content-type"] = headers["content-type"] ?? "application/json";
     const req = http.request(
@@ -546,6 +556,7 @@ describe("a dead share is one answer", () => {
       active: false,
       token: null,
       showName: false,
+      access: "manage",
     });
     const t2 = tokenOf(await share(s.id, { showName: true }));
     expect(t2).not.toBe(t1);
@@ -627,6 +638,7 @@ describe("a dead share is one answer", () => {
       active: false,
       token: null,
       showName: false,
+      access: "manage",
     });
     const missing = crypto.randomUUID();
     expect((await share(missing)).status).toBe(404);

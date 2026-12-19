@@ -22,6 +22,11 @@ import {
   updateShareName,
 } from "../services/share.service.js";
 import {
+  assertMayManageShare,
+  readShareAccess,
+  readViewer,
+} from "../utils/sessionViewer.js";
+import {
   SHARE_BYTE_BUDGET,
   SHARE_CARD_CACHE_ENTRIES,
   SHARE_CARD_CONCURRENCY,
@@ -54,17 +59,27 @@ function noTrace(res: Response) {
 export const getShareStateHandler = asyncHandler(
   async (req: Request, res: Response) => {
     noTrace(res);
-    sendSuccess(res, 200, await getShareState(req.params.sessionId as string));
+    const sessionId = req.params.sessionId as string;
+    const state = await getShareState(sessionId);
+    const access = await readShareAccess(sessionId, await readViewer(req));
+    // The link is handed only to someone who may manage it.
+    sendSuccess(res, 200, {
+      ...state,
+      ...(access !== "manage" && { token: null, showName: false }),
+      access,
+    });
   }
 );
 
 export const createShareHandler = asyncHandler(
   async (req: Request, res: Response) => {
     noTrace(res);
+    const sessionId = req.params.sessionId as string;
+    await assertMayManageShare(sessionId, await readViewer(req));
     sendSuccess(
       res,
       200,
-      await createOrGetShare(req.params.sessionId as string, req.body?.showName)
+      await createOrGetShare(sessionId, req.body?.showName)
     );
   }
 );
@@ -72,10 +87,12 @@ export const createShareHandler = asyncHandler(
 export const updateShareHandler = asyncHandler(
   async (req: Request, res: Response) => {
     noTrace(res);
+    const sessionId = req.params.sessionId as string;
+    await assertMayManageShare(sessionId, await readViewer(req));
     sendSuccess(
       res,
       200,
-      await updateShareName(req.params.sessionId as string, req.body.showName)
+      await updateShareName(sessionId, req.body.showName)
     );
   }
 );
@@ -83,7 +100,9 @@ export const updateShareHandler = asyncHandler(
 export const revokeShareHandler = asyncHandler(
   async (req: Request, res: Response) => {
     noTrace(res);
-    await revokeShare(req.params.sessionId as string);
+    const sessionId = req.params.sessionId as string;
+    await assertMayManageShare(sessionId, await readViewer(req));
+    await revokeShare(sessionId);
     res.status(204).end();
   }
 );

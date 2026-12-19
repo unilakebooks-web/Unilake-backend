@@ -6,6 +6,7 @@ import { sweepReminders } from "./reminder.service.js";
 import { sweepBroadcasts } from "./broadcast.service.js";
 import { sweepDataDeletion } from "./dataDeletion.service.js";
 import { purgeStaffActivityLog } from "./staffActivityLog.service.js";
+import { purgePaymentMessages } from "./paymentMessagePurge.service.js";
 import { recheckErasedFolders, sweepDataErasure } from "./dataErasure.service.js";
 import { config } from "../config/env.js";
 import { logger } from "../lib/logger.js";
@@ -35,6 +36,7 @@ const SWEEPS: { name: string; run: () => Promise<number> }[] = [
   // 30 second budget and throws only when something changed for the worse (a pause, a failed item, a stopped run).
   { name: "data deletion", run: sweepDataDeletion },
   { name: "staff activity log", run: () => purgeStaffActivityLog() },
+  { name: "payment messages", run: () => purgePaymentMessages() },
   // After the quick sweeps on purpose: it and the broadcast sweep can take the longest, and the others must never wait for them.
   { name: "reminder emails", run: sweepReminders },
   // After the reminders on purpose: they claim the day's budget first, a broadcast takes what is left.
