@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 const prismaMock = vi.hoisted(() => ({
   howItWorks: { findFirst: vi.fn(), update: vi.fn(), create: vi.fn() },
   customerReview: { create: vi.fn() },
+  comic: { findUnique: vi.fn(), update: vi.fn() },
 }));
 const r2Mock = vi.hoisted(() => ({
   getObjectInfo: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock("../../src/config/env.js", () => ({
 }));
 
 import { MAX_VIDEO_BYTES } from "../../src/config/videoUpload.js";
+import { updateComic } from "../../src/services/comic.service.js";
 import { createCustomerReview } from "../../src/services/customerReview.service.js";
 import { updateHowItWorks } from "../../src/services/howItWorks.service.js";
 import { assertUploadedVideo } from "../../src/services/videoUpload.service.js";
@@ -124,5 +126,20 @@ describe("saving a video", () => {
     await updateHowItWorks({ videoKey: null });
     expect(r2Mock.getObjectInfo).not.toHaveBeenCalled();
     expect(prismaMock.howItWorks.update).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves the comic unchanged when its new video is oversized", async () => {
+    prismaMock.comic.findUnique.mockResolvedValue({
+      id: "c1",
+      retiredAt: null,
+      previewVideoUrl: null,
+      coverThumbnailUrls: [],
+      coverThumbnailAlts: [],
+    });
+    r2Mock.getObjectInfo.mockResolvedValue(tooBig);
+    await expect(
+      updateComic("c1", { videoKey: "comics/videos/a.mp4" })
+    ).rejects.toThrow("Video must be under 150 MB");
+    expect(prismaMock.comic.update).not.toHaveBeenCalled();
   });
 });
