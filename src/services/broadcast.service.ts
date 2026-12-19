@@ -480,13 +480,17 @@ export async function claimBroadcastBatch(
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${EMAIL_CLAIM_LOCK_KEY}))`;
 
     const dayStart = istDayStart(now);
-    const { reminders: reminderUsed, broadcast: broadcastUsed } =
-      await countBudgetUsed(tx, dayStart);
+    const {
+      reminders: reminderUsed,
+      broadcast: broadcastUsed,
+      team: teamUsed,
+    } = await countBudgetUsed(tx, dayStart);
     const slots = Math.min(
       settings.perRunLimit,
       settings.dailyBudget -
         Math.max(settings.reminderReserve, reminderUsed) -
-        broadcastUsed
+        broadcastUsed -
+        teamUsed
     );
     if (slots <= 0) return [];
 

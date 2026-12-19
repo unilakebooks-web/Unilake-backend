@@ -17,6 +17,7 @@ import {
   notifyPaidAfterDeletion,
   notifyPaymentReceived,
 } from "./notification.service.js";
+import { notifyTeamNewOrder } from "./teamMail.service.js";
 import { assignBillNumber } from "./billOfSupply.service.js";
 import { switchOffUsedUpCouponOfOrder } from "./coupon.service.js";
 import {
@@ -281,6 +282,8 @@ export async function applyCapturedPayment(
   // Automatic data deletion (feature 6): set when this session's files were already deleted.
   let paidAfterDeletion = false;
   let paidAfterDeletionFirst = false;
+  // Set only by the call that flips the order, so the team is told about a new order once.
+  let flippedHere = false;
   await prisma.$transaction(async (tx) => {
     const { count: orderFlipped } = await tx.order.updateMany({
       where: { id: order.id, status: "CREATED", razorpayOrderId },
@@ -303,6 +306,8 @@ export async function applyCapturedPayment(
         return;
       }
     }
+
+    flippedHere = orderFlipped === 1;
 
     // Bill of Supply number - INR orders only, and only by the call that
     // actually flipped the order, so a redelivered webhook never takes a
@@ -367,6 +372,13 @@ export async function applyCapturedPayment(
     },
     "Payment captured, Order + Session flipped to PAID"
   );
+
+  // Here and not after the enqueue: a retry after a failed enqueue no longer flips the order.
+  if (flippedHere) {
+    notifyTeamNewOrder(order.id).catch((err) => {
+      logger.error({ orderId: order.id, err }, "notifyTeamNewOrder failed (swallowed)");
+    });
+  }
 
   if (paidAfterDeletion) {
     // No generation, no "creating your book" email: the photo is gone. An admin follows up (refund or a new photo).

@@ -122,6 +122,16 @@ export const config = {
   // Optional. "on" lets the scheduled sweep run customers' erasure requests once their waiting period has ended.
   // Anything else means they run only when an admin runs them.
   dataErasureAutoRunEnabled: process.env.DATA_ERASURE_AUTO_RUN === "on",
+  // Optional, comma separated: where the team's own alerts go (new paid order, new contact enquiry, daily summary).
+  // Empty means none of them is sent. Entries without an "@" are ignored.
+  teamAlertEmails: [
+    ...new Set(
+      (process.env.TEAM_ALERT_EMAILS ?? "")
+        .split(",")
+        .map((address) => address.trim().toLowerCase())
+        .filter((address) => address.includes("@"))
+    ),
+  ],
   // Development only (optional, comma separated): the only addresses that may receive mail when NODE_ENV is not "production".
   // Empty means no real mail leaves a development or test run. Ignored in production (lib/email.ts).
   devEmailAllowlist: (process.env.DEV_EMAIL_ALLOWLIST ?? "")

@@ -40,6 +40,7 @@ import { getReminderSettings } from "./reminderSettings.service.js";
 import { isPlaceholderAddress } from "../utils/emailAddress.js";
 import { previewUrl, renderReminderEmail } from "./notification.service.js";
 import { buildUnsubscribeLinks } from "./emailOptOut.service.js";
+import { countTeamMail } from "./teamMailCount.service.js";
 
 // ============================================================
 // REMINDER EMAILS: select, claim, send (feature 5)
@@ -505,9 +506,9 @@ async function findDueReminders(
 
 export type ClaimedReminder = DueReminder & { claimId: string };
 
-/** How much of the day's budget is used: reminders spent, and broadcast recipients claimed or sent. */
+/** How much of the day's budget is used: reminders spent, broadcast recipients claimed or sent, and team alerts. */
 export async function countBudgetUsed(db: Db, dayStart: Date) {
-  const [reminders, broadcast] = await Promise.all([
+  const [reminders, broadcast, team] = await Promise.all([
     db.reminderSend.count({
       where: {
         claimedAt: { gte: dayStart },
@@ -520,8 +521,9 @@ export async function countBudgetUsed(db: Db, dayStart: Date) {
         status: { in: ["CLAIMED", "SENT"] },
       },
     }),
+    countTeamMail(db, dayStart),
   ]);
-  return { reminders, broadcast };
+  return { reminders, broadcast, team };
 }
 
 /**
@@ -539,11 +541,14 @@ export async function claimDueReminders(
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${EMAIL_CLAIM_LOCK_KEY}))`;
 
     const dayStart = istDayStart(now);
-    const { reminders: reminderUsed, broadcast: broadcastUsed } =
-      await countBudgetUsed(tx, dayStart);
+    const {
+      reminders: reminderUsed,
+      broadcast: broadcastUsed,
+      team: teamUsed,
+    } = await countBudgetUsed(tx, dayStart);
     const slots = Math.min(
       settings.perRunLimit,
-      settings.dailyBudget - reminderUsed - broadcastUsed
+      settings.dailyBudget - reminderUsed - broadcastUsed - teamUsed
     );
     if (slots <= 0) return [];
 

@@ -1,6 +1,7 @@
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { NotFoundError } from "../utils/errors.js";
+import { notifyTeamNewEnquiry } from "./teamMail.service.js";
 import type { ContactEnquiryStatus } from "../generated/prisma/client.js";
 
 // Contact enquiries are deliberately a separate domain from Feedback. Feedback
@@ -27,6 +28,14 @@ export async function createContactEnquiry(data: {
   // codebase that collects a visitor's contact details, and pino writes to a
   // shared log sink.
   logger.info({ contactEnquiryId: enquiry.id }, "Contact enquiry submitted");
+
+  // Not awaited: the visitor never waits for, or sees a failure of, the team's mail.
+  notifyTeamNewEnquiry().catch((err) => {
+    logger.error(
+      { contactEnquiryId: enquiry.id, err },
+      "notifyTeamNewEnquiry failed (swallowed)"
+    );
+  });
 
   return enquiry;
 }

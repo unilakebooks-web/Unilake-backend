@@ -8,6 +8,7 @@ import { sweepDataDeletion } from "./dataDeletion.service.js";
 import { purgeStaffActivityLog } from "./staffActivityLog.service.js";
 import { purgePaymentMessages } from "./paymentMessagePurge.service.js";
 import { recheckErasedFolders, sweepDataErasure } from "./dataErasure.service.js";
+import { sendDailyTeamSummary } from "./teamMail.service.js";
 import { config } from "../config/env.js";
 import { logger } from "../lib/logger.js";
 
@@ -37,6 +38,8 @@ const SWEEPS: { name: string; run: () => Promise<number> }[] = [
   { name: "data deletion", run: sweepDataDeletion },
   { name: "staff activity log", run: () => purgeStaffActivityLog() },
   { name: "payment messages", run: () => purgePaymentMessages() },
+  // Before the other email sweeps on purpose: its few mails are counted in the day's budget they share.
+  { name: "team summary", run: () => sendDailyTeamSummary() },
   // After the quick sweeps on purpose: it and the broadcast sweep can take the longest, and the others must never wait for them.
   { name: "reminder emails", run: sweepReminders },
   // After the reminders on purpose: they claim the day's budget first, a broadcast takes what is left.
