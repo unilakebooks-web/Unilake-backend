@@ -853,6 +853,11 @@ model CustomerReview {
   description  String   @db.Text
   videoUrl     String
   isActive     Boolean  @default(true)
+
+  // Website order of the videos, ascending, ties newest first. Renumbered 0..N-1
+  // by the admin's reorder; a new video keeps the default 0, so it shows first.
+  sortOrder Int @default(0)
+
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 

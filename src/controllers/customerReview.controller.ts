@@ -1,7 +1,7 @@
 import type { Request, Response } from "express";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { sendSuccess } from "../utils/response.js";
-import { createCustomerReview, deleteCustomerReview, getActiveCustomerReviews, getAllCustomerReviews, getCustomerReviewUploadUrl, toggleCustomerReviewStatus } from "../services/customerReview.service.js";
+import { createCustomerReview, deleteCustomerReview, getActiveCustomerReviews, getAllCustomerReviews, getCustomerReviewUploadUrl, reorderCustomerReviews, toggleCustomerReviewStatus } from "../services/customerReview.service.js";
 import { allowShortBrowserCache, publicCache } from "../utils/publicCache.js";
 
 
@@ -34,6 +34,13 @@ export const deleteCustomerReviewHandler = asyncHandler(
     const { id } = req.params;
     await deleteCustomerReview(id as string);
     res.status(204).send();
+  }
+);
+
+export const reorderCustomerReviewsHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const reviews = await reorderCustomerReviews(req.body.orderedIds);
+    sendSuccess(res, 200, reviews);
   }
 );
 

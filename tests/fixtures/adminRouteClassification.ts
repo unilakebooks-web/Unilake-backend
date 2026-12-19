@@ -85,6 +85,7 @@ export const MASTER_ROUTES: string[] = [
   "DELETE /hero-images/:id",
   "POST /customer-reviews/upload-url",
   "POST /customer-reviews",
+  "PATCH /customer-reviews/reorder",
   "PATCH /customer-reviews/:id/status",
   "DELETE /customer-reviews/:id",
   "GET /customer-reviews",

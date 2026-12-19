@@ -4,9 +4,15 @@ import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { getPublicUrl, deleteFile  } from "../lib/r2.js";
 import { config } from "../config/env.js";
-import { NotFoundError } from "../utils/errors.js";
+import { ConflictError, NotFoundError } from "../utils/errors.js";
 
 const UPLOAD_EXPIRY_SECONDS = 30 * 60;
+
+// Admin order first; a new video has sortOrder 0 and is the newest, so it leads.
+const CUSTOMER_REVIEW_ORDER_BY = [
+  { sortOrder: "asc" as const },
+  { createdAt: "desc" as const },
+];
 
 export async function getCustomerReviewUploadUrl(data: {
   fileName: string;
@@ -86,7 +92,7 @@ export async function deleteCustomerReview(id: string) {
 
 export async function getAllCustomerReviews() {
   const reviews = await prisma.customerReview.findMany({
-    orderBy: { createdAt: "desc" },
+    orderBy: CUSTOMER_REVIEW_ORDER_BY,
   });
 
   return reviews;
@@ -95,8 +101,50 @@ export async function getAllCustomerReviews() {
 export async function getActiveCustomerReviews() {
   const reviews = await prisma.customerReview.findMany({
     where: { isActive: true },
-    orderBy: { createdAt: "desc" },
+    orderBy: CUSTOMER_REVIEW_ORDER_BY,
   });
 
   return reviews;
+}
+
+export async function reorderCustomerReviews(orderedIds: string[]) {
+  // The admin table shows every video, hidden ones too, so the list must be the
+  // complete one. If another admin added or removed a video since the page
+  // loaded, refuse and let the admin reload (same as reorderTeamMembers).
+  const existing = await prisma.customerReview.findMany({
+    where: { id: { in: orderedIds } },
+    select: { id: true },
+  });
+  const total = await prisma.customerReview.count();
+
+  if (existing.length !== orderedIds.length || total !== orderedIds.length) {
+    logger.warn(
+      { expected: total, received: orderedIds.length },
+      "Video reorder refused: the list is not the current list"
+    );
+    throw new ConflictError(
+      "The video list has changed since you opened it. Reload and try again."
+    );
+  }
+
+  try {
+    await prisma.$transaction(
+      orderedIds.map((id, index) =>
+        prisma.customerReview.update({ where: { id }, data: { sortOrder: index } })
+      )
+    );
+  } catch (err) {
+    // P2025: a video was deleted between the check above and the write. The
+    // transaction rolled back, so answer the same 409.
+    if ((err as { code?: string }).code === "P2025") {
+      throw new ConflictError(
+        "The video list has changed since you opened it. Reload and try again."
+      );
+    }
+    throw err;
+  }
+
+  logger.info({ orderedIds }, "Customer reviews reordered");
+
+  return prisma.customerReview.findMany({ orderBy: CUSTOMER_REVIEW_ORDER_BY });
 }
