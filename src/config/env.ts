@@ -119,6 +119,9 @@ export const config = {
   paymentMessageRetentionDays: positiveIntegerOr(process.env.PAYMENT_MESSAGE_RETENTION_DAYS, DEFAULT_PAYMENT_MESSAGE_RETENTION_DAYS),
   // Optional. "on" lets the daily sweep remove them (services/paymentMessagePurge.service.ts). Anything else means report only.
   paymentMessagePurgeEnabled: process.env.PAYMENT_MESSAGE_PURGE === "on",
+  // Optional. "on" lets the scheduled sweep run customers' erasure requests once their waiting period has ended.
+  // Anything else means they run only when an admin runs them.
+  dataErasureAutoRunEnabled: process.env.DATA_ERASURE_AUTO_RUN === "on",
   // Development only (optional, comma separated): the only addresses that may receive mail when NODE_ENV is not "production".
   // Empty means no real mail leaves a development or test run. Ignored in production (lib/email.ts).
   devEmailAllowlist: (process.env.DEV_EMAIL_ALLOWLIST ?? "")

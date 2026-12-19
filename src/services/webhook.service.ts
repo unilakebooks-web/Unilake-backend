@@ -23,6 +23,7 @@ import {
   findOrderBySupersededRazorpayOrderId,
   redeemCouponInTx,
 } from "./couponCheckout.service.js";
+import { scrubIfOrderErased } from "./erasedMessage.service.js";
 
 /**
  * Handle an incoming Razorpay webhook.
@@ -139,6 +140,16 @@ export async function handleRazorpayWebhook(
 
     default:
       logger.info({ eventType, eventId }, "Razorpay webhook event ignored");
+  }
+
+  const paidOrderId = razorpayOrderId ?? payload.payload?.order?.entity?.id;
+  if (paidOrderId) {
+    await scrubIfOrderErased(eventId, payload, {
+      OR: [
+        { razorpayOrderId: paidOrderId },
+        { supersededRazorpayOrderIds: { has: paidOrderId } },
+      ],
+    });
   }
 }
 
@@ -593,6 +604,10 @@ export async function handleShiprocketWebhook(
       .catch(() => {
         // Non-fatal - event row exists, just missing FK backfill.
       });
+  }
+
+  if (result.orderId) {
+    await scrubIfOrderErased(eventId, payload, { id: result.orderId });
   }
 
   logger.info(

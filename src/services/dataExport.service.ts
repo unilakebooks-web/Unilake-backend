@@ -1,0 +1,218 @@
+import { prisma } from "../lib/prisma.js";
+import { getSignedDownloadUrl } from "../lib/r2.js";
+import { isInSessionFolder } from "../utils/deletionKeys.js";
+import {
+  EXPORT_LINK_SECONDS,
+  NOT_COVERED_UNVERIFIED,
+} from "../config/dataRequests.js";
+import {
+  findContactEnquiryIds,
+  findSubjectSessionIds,
+  subjectAddresses,
+  type DataSubject,
+} from "./dataSubject.service.js";
+
+// The copy of a person's data. Field by field on purpose: internal ids of staff, tokens, password
+// hashes and stored provider messages must never come along because a column was added.
+
+const money = (value: { toString(): string } | null) =>
+  value === null ? null : value.toString();
+
+export async function buildDataExport(subject: DataSubject, now = new Date()) {
+  const userId = subject.userId;
+  const sessionIds = await findSubjectSessionIds(subject);
+  const addresses = await subjectAddresses(subject);
+
+  const account = userId
+    ? await prisma.user.findUnique({
+        where: { id: userId },
+        select: {
+          name: true,
+          email: true,
+          createdAt: true,
+          accounts: { select: { providerId: true } },
+        },
+      })
+    : null;
+  const savedAddresses = userId
+    ? await prisma.savedAddress.findMany({
+        where: { userId },
+        select: {
+          label: true,
+          name: true,
+          line1: true,
+          line2: true,
+          city: true,
+          state: true,
+          zip: true,
+          country: true,
+          phone: true,
+        },
+      })
+    : [];
+  const sessions = await prisma.orderSession.findMany({
+    where: { id: { in: sessionIds } },
+    orderBy: { createdAt: "asc" },
+    select: {
+      id: true,
+      createdAt: true,
+      status: true,
+      childName: true,
+      age: true,
+      pronounKey: true,
+      coverType: true,
+      notificationEmail: true,
+      shippingName: true,
+      shippingLine1: true,
+      shippingLine2: true,
+      shippingCity: true,
+      shippingState: true,
+      shippingZip: true,
+      shippingCountry: true,
+      shippingPhone: true,
+      photoDeletedAt: true,
+      filesDeletedAt: true,
+      rawPhotoUrls: true,
+      comic: { select: { title: true } },
+      pageVersions: {
+        where: { status: "SD_READY" },
+        select: { displayImageUrl: true, finalImageUrl: true },
+      },
+      order: {
+        select: {
+          id: true,
+          createdAt: true,
+          status: true,
+          amount: true,
+          listAmount: true,
+          discountAmount: true,
+          currency: true,
+          couponCode: true,
+          billNumber: true,
+          notificationEmail: true,
+          shippingName: true,
+          shippingLine1: true,
+          shippingLine2: true,
+          shippingCity: true,
+          shippingState: true,
+          shippingZip: true,
+          shippingCountry: true,
+          shippingPhone: true,
+          courierName: true,
+          awbNumber: true,
+          deliveredAt: true,
+          webhookEvents: { select: { eventType: true, processedAt: true } },
+        },
+      },
+    },
+  });
+
+  const books = [];
+  for (const session of sessions) {
+    const {
+      rawPhotoUrls,
+      photoDeletedAt,
+      filesDeletedAt,
+      pageVersions,
+      order,
+      comic,
+      id,
+      ...details
+    } = session;
+    const photoLinks = [];
+    if (!photoDeletedAt) {
+      for (const key of rawPhotoUrls) {
+        if (!isInSessionFolder(id, key)) continue;
+        photoLinks.push(await getSignedDownloadUrl(key, EXPORT_LINK_SECONDS));
+      }
+    }
+    books.push({
+      ...details,
+      book: comic.title,
+      photoLinks,
+      // Deleted files have no working address any more.
+      pageImages: (filesDeletedAt ? [] : pageVersions).flatMap((v) => {
+        const url = v.finalImageUrl ?? v.displayImageUrl;
+        return url ? [url] : [];
+      }),
+      order: order
+        ? {
+            ...order,
+            amount: money(order.amount),
+            listAmount: money(order.listAmount),
+            discountAmount: money(order.discountAmount),
+            webhookEvents: undefined,
+            paymentAndCourierEvents: order.webhookEvents,
+          }
+        : null,
+    });
+  }
+
+  return {
+    version: 1,
+    generatedAt: now.toISOString(),
+    photoLinksExpireAt: new Date(
+      now.getTime() + EXPORT_LINK_SECONDS * 1000
+    ).toISOString(),
+    account: account
+      ? {
+          name: account.name,
+          email: account.email,
+          createdAt: account.createdAt,
+          signInMethods: account.accounts.map((a) => a.providerId),
+        }
+      : null,
+    savedAddresses,
+    books,
+    couponUses: userId
+      ? (
+          await prisma.couponRedemption.findMany({
+            where: { userId },
+            select: {
+              createdAt: true,
+              status: true,
+              discountAmount: true,
+              coupon: { select: { code: true } },
+            },
+          })
+        ).map((row) => ({
+          code: row.coupon.code,
+          status: row.status,
+          discountAmount: money(row.discountAmount),
+          at: row.createdAt,
+        }))
+      : [],
+    offersConsent: userId
+      ? await prisma.marketingConsent.findUnique({
+          where: { userId },
+          select: { email: true, optedInAt: true, withdrawnAt: true },
+        })
+      : null,
+    stoppedEmails: await prisma.emailOptOut.findMany({
+      where: { email: { in: addresses } },
+      select: { email: true, createdAt: true },
+    }),
+    remindersSent: await prisma.reminderSend.findMany({
+      where: {
+        OR: [
+          { orderSessionId: { in: sessionIds } },
+          { email: { in: addresses } },
+        ],
+      },
+      select: { kind: true, claimedAt: true, sentAt: true },
+    }),
+    contactMessages: await prisma.contactEnquiry.findMany({
+      where: { id: { in: await findContactEnquiryIds(subject) } },
+      select: {
+        name: true,
+        email: true,
+        phone: true,
+        message: true,
+        createdAt: true,
+      },
+    }),
+    // Said in the file itself, so a missing contact message is not read as "there is none".
+    contactMessagesIncluded: subject.emailConfirmed,
+    notCovered: subject.emailConfirmed ? [] : [...NOT_COVERED_UNVERIFIED],
+  };
+}

@@ -7,6 +7,8 @@ import { sweepBroadcasts } from "./broadcast.service.js";
 import { sweepDataDeletion } from "./dataDeletion.service.js";
 import { purgeStaffActivityLog } from "./staffActivityLog.service.js";
 import { purgePaymentMessages } from "./paymentMessagePurge.service.js";
+import { recheckErasedFolders, sweepDataErasure } from "./dataErasure.service.js";
+import { config } from "../config/env.js";
 import { logger } from "../lib/logger.js";
 
 /**
@@ -39,6 +41,15 @@ const SWEEPS: { name: string; run: () => Promise<number> }[] = [
   { name: "reminder emails", run: sweepReminders },
   // After the reminders on purpose: they claim the day's budget first, a broadcast takes what is left.
   { name: "broadcast emails", run: sweepBroadcasts },
+  // Last on purpose: it can take long, and it has 30 days to finish. Off unless switched on: until then an erasure runs only when an admin runs it.
+  {
+    name: "data erasure",
+    run: async () => {
+      // Always: an erasure run by an admin needs its folders emptied once more too.
+      await recheckErasedFolders();
+      return config.dataErasureAutoRunEnabled ? sweepDataErasure() : 0;
+    },
+  },
 ];
 
 // One run at a time per instance: a second call while one is running is a no-op.
