@@ -14,6 +14,7 @@ import {
 } from "../lib/razorpayRefunds.js";
 import {
   REFUND_CHECK_AFTER_MS,
+  REFUND_GIVE_UP_AFTER_MS,
   REFUND_RETRY_AFTER_MS,
   REFUND_SWEEP_BATCH,
   REFUND_SWEEP_BUDGET_MS,
@@ -152,7 +153,10 @@ async function tellOnce(row: ExtraPaymentRefund): Promise<void> {
   }
 }
 
-/** Keeps the request waiting with the last answer. The sweep tries again for as long as it takes. */
+/**
+ * Keeps the request waiting with the last answer, for the sweep to try again. Given up after the
+ * same time as an order's refund: it then counts as failed, and an admin can close it.
+ */
 async function keepWaiting(
   row: ExtraPaymentRefund,
   reason: string
@@ -161,19 +165,32 @@ async function keepWaiting(
     { orderId: row.orderId, razorpayPaymentId: row.razorpayPaymentId, reason },
     "The refund of a replaced payment has not gone through, it will be tried again"
   );
+  const giveUp = Date.now() - row.createdAt.getTime() > REFUND_GIVE_UP_AFTER_MS;
   await prisma.extraPaymentRefund.updateMany({
     where: { id: row.id, status: "REQUESTED" },
-    data: { failureReason: reason.slice(0, 500) },
+    data: {
+      failureReason: reason.slice(0, 500),
+      ...(giveUp && { status: "FAILED" }),
+    },
   });
   return prisma.extraPaymentRefund.findUniqueOrThrow({ where: { id: row.id } });
 }
 
-/** What of the payment Razorpay has not refunded, and one of the refunds it holds. */
-function unrefunded(row: ExtraPaymentRefund, listed: RazorpayRefund[]) {
-  const live = listed.filter((r) => r.status !== "failed");
+/**
+ * What of the payment the counted refunds do not cover, and one of them: one still on its way when
+ * there is one, so that it is the one watched. By default every refund that has not failed counts.
+ */
+function unrefunded(
+  row: ExtraPaymentRefund,
+  listed: RazorpayRefund[],
+  counts: (refund: RazorpayRefund) => boolean = (r) => r.status !== "failed"
+) {
+  const counted = listed.filter(counts);
+  const open = counted.find((r) => r.status !== "processed");
   return {
-    left: row.amount - live.reduce((sum, r) => sum + r.amount, 0),
-    first: live[0]?.id,
+    left: row.amount - counted.reduce((sum, r) => sum + r.amount, 0),
+    first: (open ?? counted[0])?.id,
+    status: open ? ("PENDING" as const) : ("PROCESSED" as const),
   };
 }
 
@@ -198,9 +215,9 @@ async function sendExtraPaymentRefund(
     );
   }
   // Part or all of it may have been refunded in the Razorpay dashboard: only the rest is sent.
-  const { left, first } = unrefunded(row, listed);
+  const { left, first, status } = unrefunded(row, listed);
   if (left <= 0) {
-    return tellOnce(await applyRazorpayRefund(row, first!, "PROCESSED"));
+    return tellOnce(await applyRazorpayRefund(row, first!, status));
   }
 
   const result = await createRazorpayRefund(
@@ -272,6 +289,7 @@ export async function sweepExtraPaymentRefunds(
         // example refunded by hand in Razorpay.
         {
           status: "FAILED",
+          closedById: null,
           updatedAt: { lt: new Date(now.getTime() - REFUND_CHECK_AFTER_MS) },
         },
         {
@@ -292,9 +310,11 @@ export async function sweepExtraPaymentRefunds(
     if (Date.now() - startedAt >= REFUND_SWEEP_BUDGET_MS) break;
     try {
       if (row.status === "FAILED") {
+        // Only money paid out clears a failure: a pending refund can still fail.
         const { left, first } = unrefunded(
           row,
-          await listPaymentRefunds(row.razorpayPaymentId)
+          await listPaymentRefunds(row.razorpayPaymentId),
+          (r) => r.status === "processed"
         );
         if (left <= 0) {
           await applyRazorpayRefund(row, first!, "PROCESSED");

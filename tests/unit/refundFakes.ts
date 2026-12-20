@@ -229,6 +229,9 @@ export const prismaFake = {
     findUnique: vi.fn(async ({ where }: Row) =>
       copy(db.extras.find((r) => matches(r, where)))
     ),
+    findFirst: vi.fn(async ({ where }: Row) =>
+      copy(db.extras.find((r) => matches(r, where)))
+    ),
     findUniqueOrThrow: vi.fn(async ({ where }: Row) =>
       found(copy(db.extras.find((r) => matches(r, where))))
     ),

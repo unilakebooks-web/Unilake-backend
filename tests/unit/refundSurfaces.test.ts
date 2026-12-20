@@ -237,6 +237,14 @@ describe("refunds of replaced payments on the attention list", () => {
     expect(own).toContain(key === "refundMissing" ? "refundedAmount" : "REQUESTED");
   });
 
+  it("leaves out a failed one an admin closed", async () => {
+    await wheres();
+    expect(prismaMock.extraPaymentRefund.findMany).toHaveBeenCalledWith({
+      where: { status: "FAILED", closedById: null },
+      select: { orderId: true },
+    });
+  });
+
   it("counts a waiting one only once it has waited", async () => {
     await wheres();
     expect(prismaMock.extraPaymentRefund.findMany).toHaveBeenCalledWith({

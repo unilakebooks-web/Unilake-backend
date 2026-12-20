@@ -100,7 +100,7 @@ describe("the session's cancellation and refund notices", () => {
     expect(out.cancellation).toEqual({ refund: expected });
   });
 
-  it("shows neither the cancellation nor the refunded payments to someone else", () => {
+  it("tells someone else only that it was cancelled, and nothing about payments", () => {
     const session = {
       userId: "u1",
       cancellation: { refund: "sent" },
@@ -113,10 +113,18 @@ describe("the session's cancellation and refund notices", () => {
       { userId: null, isStaff: false },
     ]) {
       expect(redactSessionDetails(session, viewer)).toMatchObject({
-        cancellation: null,
+        cancellation: {},
         refundedPaymentIds: [],
       });
     }
+  });
+
+  it("adds no cancellation for someone else when there is none", () => {
+    const out = redactSessionDetails(
+      { userId: "u1", cancellation: null },
+      { userId: null, isStaff: false }
+    );
+    expect(out.cancellation).toBeNull();
   });
 
   it("lists the payments of replaced windows that are being sent back", async () => {

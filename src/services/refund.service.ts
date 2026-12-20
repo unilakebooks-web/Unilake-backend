@@ -695,7 +695,7 @@ export async function closeFailedRefund(
   const row = await prisma.orderRefund.findFirst({
     where: { id: refundId, orderId },
   });
-  if (!row) throw new NotFoundError("Refund not found");
+  if (!row) return closeFailedReplacedRefund(orderId, refundId, reason, adminId);
   const { count } = await prisma.orderRefund.updateMany({
     where: { id: refundId, status: "FAILED", closedById: null },
     data: {
@@ -717,6 +717,43 @@ export async function closeFailedRefund(
     where: { id: refundId },
   });
   return { orderId, refund: refundView(closed) };
+}
+
+/** The same for the refund of a payment made in a replaced payment window (its own table). */
+async function closeFailedReplacedRefund(
+  orderId: string,
+  refundId: string,
+  reason: string,
+  adminId: string
+) {
+  const row = await prisma.extraPaymentRefund.findFirst({
+    where: { id: refundId, orderId },
+  });
+  if (!row) throw new NotFoundError("Refund not found");
+  const { count } = await prisma.extraPaymentRefund.updateMany({
+    where: { id: refundId, status: "FAILED", closedById: null },
+    data: {
+      closedAt: new Date(),
+      closedById: adminId,
+      failureReason: `${row.failureReason ?? "Failed"} | Closed: ${reason}`,
+    },
+  });
+  if (count !== 1) {
+    throw new ConflictError(
+      "Only a failed refund that is still open can be closed."
+    );
+  }
+  logger.info(
+    { orderId, refundId, adminId },
+    "[Refunds] Failed refund of a replaced payment closed by an admin"
+  );
+  const closed = await prisma.extraPaymentRefund.findUniqueOrThrow({
+    where: { id: refundId },
+  });
+  return {
+    orderId,
+    refund: { id: closed.id, status: closed.status, closedAt: closed.closedAt },
+  };
 }
 
 /**

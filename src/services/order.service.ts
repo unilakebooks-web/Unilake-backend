@@ -803,6 +803,8 @@ export async function getAdminOrderDetail(orderId: string) {
 
     // ⚠️ Read by the frontend's payment notice (app/types/order.ts).
     replacedPaymentRefunds: replacedPaymentRefunds.map((r) => ({
+      id: r.id,
+      closedAt: r.closedAt ?? null,
       razorpayPaymentId: r.razorpayPaymentId,
       amount: fromSmallestUnit(r.amount, r.currency).toFixed(2),
       currency: r.currency,

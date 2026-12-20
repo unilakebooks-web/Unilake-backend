@@ -84,6 +84,7 @@ import {
   refundReplacedPayment,
   sweepExtraPaymentRefunds,
 } from "../../src/services/extraPayment.service.js";
+import { closeFailedRefund } from "../../src/services/refund.service.js";
 
 const fake = prismaFake as any;
 const session = {
@@ -453,6 +454,91 @@ describe("a payment in a replaced payment window", () => {
     await sweepExtraPaymentRefunds(hourLater());
     expect(db.extras[0]!.status).toBe("PROCESSED");
     expect(razorpayFake.posts).toHaveLength(1);
+  });
+
+  const hourLater = () => new Date(Date.now() + 61 * 60_000);
+  const failedRow = async () => {
+    arrange();
+    razorpayFake.next = ["pending"];
+    await capture("evt-old");
+    razorpayFake.refunds[0]!.status = "failed";
+    await refundEvent("refund.failed", { status: "failed" });
+    expect(db.extras[0]!.status).toBe("FAILED");
+  };
+  const byHand = (status: string) =>
+    razorpayFake.refunds.push({
+      id: "rfnd_hand",
+      payment_id: "pay_old",
+      amount: 79900,
+      status,
+    });
+
+  it("does not clear a failed one on a refund that is only pending", async () => {
+    await failedRow();
+    byHand("pending");
+    await sweepExtraPaymentRefunds(hourLater());
+    expect(db.extras[0]!.status).toBe("FAILED");
+    razorpayFake.refunds[1]!.status = "processed";
+    await sweepExtraPaymentRefunds(hourLater());
+    expect(db.extras[0]!.status).toBe("PROCESSED");
+  });
+
+  it("watches a pending dashboard refund instead of calling it paid out", async () => {
+    arrange();
+    byHand("pending");
+    await capture("evt-old");
+    expect(db.extras[0]).toMatchObject({
+      status: "PENDING",
+      razorpayRefundId: "rfnd_hand",
+    });
+    expect(razorpayFake.posts).toHaveLength(0);
+  });
+
+  it("can be closed by an admin once failed, and then is left alone", async () => {
+    await failedRow();
+    const close = () =>
+      closeFailedRefund(
+        order().id,
+        db.extras[0]!.id,
+        "paid by bank transfer",
+        "admin-1"
+      );
+    await close();
+    expect(db.extras[0]).toMatchObject({
+      status: "FAILED",
+      closedById: "admin-1",
+    });
+    expect(db.extras[0]!.failureReason).toContain(
+      "Closed: paid by bank transfer"
+    );
+    await expect(close()).rejects.toThrow("still open");
+    const calls = fetchFake.mock.calls.length;
+    expect(await sweepExtraPaymentRefunds(hourLater())).toBe(0);
+    expect(fetchFake.mock.calls.length).toBe(calls);
+  });
+
+  it("cannot be closed while it is still being sent, or through another order", async () => {
+    arrange();
+    razorpayFake.next = ["timeout"];
+    await capture("evt-old");
+    const id = db.extras[0]!.id;
+    await expect(
+      closeFailedRefund(order().id, id, "why", "admin-1")
+    ).rejects.toThrow("still open");
+    await expect(
+      closeFailedRefund("other", id, "why", "admin-1")
+    ).rejects.toThrow("Refund not found");
+  });
+
+  it("gives up after the same time as an order's refund and sends no more", async () => {
+    arrange();
+    razorpayFake.next = ["400", "400"];
+    await capture("evt-old");
+    db.extras[0]!.createdAt = new Date(Date.now() - 4 * 24 * 60 * 60_000);
+    await sweepExtraPaymentRefunds(later());
+    expect(db.extras[0]!.status).toBe("FAILED");
+    await sweepExtraPaymentRefunds(hourLater());
+    expect(razorpayFake.posts).toHaveLength(2);
   });
 
   it("starts nothing new once the sweep has used its time", async () => {

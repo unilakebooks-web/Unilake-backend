@@ -89,6 +89,7 @@ async function replacedPaymentOrders(
   const rows = await prisma.extraPaymentRefund.findMany({
     where: {
       status,
+      ...(status === "FAILED" && { closedById: null }),
       ...(status === "REQUESTED" && {
         createdAt: { lt: new Date(now.getTime() - REFUND_WAITING_MINUTES * 60 * 1000) },
       }),

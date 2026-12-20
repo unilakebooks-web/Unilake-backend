@@ -57,6 +57,7 @@ describe("the admin order detail", () => {
     db.order.findUnique.mockResolvedValue(order(["order_old"]));
     db.extraPaymentRefund.findMany.mockResolvedValue([
       {
+        id: "x1",
         razorpayPaymentId: "pay_old",
         amount: 79900,
         currency: "INR",
@@ -66,6 +67,8 @@ describe("the admin order detail", () => {
     const out = await getAdminOrderDetail("o1");
     expect(out.replacedPaymentRefunds).toEqual([
       {
+        id: "x1",
+        closedAt: null,
         razorpayPaymentId: "pay_old",
         amount: "799.00",
         currency: "INR",

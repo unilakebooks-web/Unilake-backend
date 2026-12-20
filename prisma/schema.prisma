@@ -869,6 +869,9 @@ model ExtraPaymentRefund {
   failureReason     String?
   notifiedAt        DateTime? // the customer was told the refund is on its way
   delayedNotifiedAt DateTime? // the customer and the team were told it has not gone through yet
+  // A failed one an admin closed as settled another way, as on order_refunds.
+  closedAt          DateTime?
+  closedById        String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
