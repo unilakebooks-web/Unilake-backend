@@ -247,7 +247,9 @@ describe("regeneratePage everywhere else behaves as before", () => {
         order,
         paidPages: "FAILED",
       });
-      const result = await regeneratePage(s.sessionId, 2);
+      // Page 2 is not a free page, so it is refused until the book is paid.
+      await expect(regeneratePage(s.sessionId, 2)).rejects.toThrow(/after payment/);
+      const result = await regeneratePage(s.sessionId, 1);
       expect(result.hasPaid).toBe(false);
       expect(await sessionStatus(s)).toBe("GENERATING_PREVIEW");
     }
