@@ -179,7 +179,9 @@ const otherUse = (status: string, reservedMinutesAgo: number, userId = "u2") =>
     createdAt: minutesAgo(reservedMinutesAgo),
   });
 
-const capture = (eventId = "evt-1") =>
+const secondsAt = (m: number) => Math.floor(minutesAgo(m).getTime() / 1000);
+
+const capture = (eventId = "evt-1", paidMinutesAgo?: number) =>
   handleRazorpayWebhook(
     Buffer.from(
       JSON.stringify({
@@ -192,6 +194,9 @@ const capture = (eventId = "evt-1") =>
               amount: 89900,
               currency: "INR",
               status: "captured",
+              ...(paidMinutesAgo !== undefined && {
+                created_at: secondsAt(paidMinutesAgo),
+              }),
             },
           },
         },
@@ -243,6 +248,63 @@ describe("a payment within the hold", () => {
     otherUse("REDEEMED", 200);
     await capture();
     expectHonoured();
+  });
+});
+
+describe("a payment judged by when it was made", () => {
+  // Reserved long enough ago that the hold has ended by the time of processing.
+  const lapsedWithTheUseTaken = () => {
+    arrange(LAPSED);
+    otherUse("REDEEMED", 1);
+  };
+  const onThePage = (paidMinutesAgo: number) =>
+    mocks.fetchPayments.mockResolvedValue({
+      items: [
+        {
+          id: "pay_1",
+          order_id: "order_1",
+          amount: 89900,
+          currency: "INR",
+          status: "captured",
+          created_at: secondsAt(paidMinutesAgo),
+        },
+      ],
+    });
+
+  it("is honoured when paid within the hold and processed after it", async () => {
+    lapsedWithTheUseTaken();
+    await capture("evt-1", LAPSED - 5);
+    expectHonoured();
+  });
+
+  it("is honoured the same way through the customer's own page", async () => {
+    lapsedWithTheUseTaken();
+    onThePage(LAPSED - 5);
+    const result = await confirmPaymentWithRazorpay("sess-paid-in-time");
+    expect(result.confirmed).toBe(true);
+    expectHonoured();
+  });
+
+  it("is refunded when paid after the hold ended", async () => {
+    lapsedWithTheUseTaken();
+    await capture("evt-1", 1);
+    await settle();
+    expectCancelled();
+  });
+
+  it("is refunded through the customer's own page when paid after the hold ended", async () => {
+    lapsedWithTheUseTaken();
+    onThePage(1);
+    await confirmPaymentWithRazorpay("sess-paid-too-late");
+    await settle();
+    expectCancelled();
+  });
+
+  it("is judged at the time of processing when Razorpay gives no payment time", async () => {
+    lapsedWithTheUseTaken();
+    await capture();
+    await settle();
+    expectCancelled();
   });
 });
 

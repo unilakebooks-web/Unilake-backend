@@ -7,6 +7,7 @@ import type { Order, OrderSessionStatus } from "../generated/prisma/client.js";
 import { REVENUE_STATUSES } from "../config/stats.js";
 import { applyCapturedPayment } from "./webhook.service.js";
 import { refundReplacedPayment } from "./extraPayment.service.js";
+import { paymentMadeAt } from "../utils/paymentMatch.js";
 
 /**
  * Lets the customer's own page ask "was my payment received?", so an order is
@@ -286,7 +287,8 @@ export async function confirmPaymentWithRazorpay(
       { ...order, orderSession },
       order.razorpayOrderId,
       payment.id,
-      null
+      null,
+      paymentMadeAt(payment)
     );
     // Paid in the old window as well: that one goes back. Never holds up the answer's success.
     await refundSupersededPayments(sessionId, order).catch((err) => {

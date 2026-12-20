@@ -9,7 +9,7 @@ import { emitSessionPaidReady } from "../websocket/event.js";
 import { Prisma, type Order, type OrderSession } from "../generated/prisma/client.js";
 import { config } from "../config/env.js";
 import { isValidSweepSecret } from "../utils/sweepAuth.js";
-import { paymentMatchesOrder, type PaymentFields } from "../utils/paymentMatch.js";
+import { paymentMadeAt, paymentMatchesOrder, type PaymentFields } from "../utils/paymentMatch.js";
 import { minimisePaymentPayload } from "../lib/webhookPayload.js";
 import { processShiprocketStatusUpdate } from "./shiprocket.service.js";
 import {
@@ -316,7 +316,13 @@ async function handlePaymentCaptured(
       // Non-fatal - the event row exists, just missing the FK backfill
     });
 
-  await applyCapturedPayment(order, razorpayOrderId, razorpayPaymentId, eventId);
+  await applyCapturedPayment(
+    order,
+    razorpayOrderId,
+    razorpayPaymentId,
+    eventId,
+    paymentMadeAt(payment ?? {})
+  );
 }
 
 /**
@@ -333,7 +339,9 @@ export async function applyCapturedPayment(
   order: Order & { orderSession: OrderSession },
   razorpayOrderId: string,
   razorpayPaymentId: string,
-  eventId: string | null
+  eventId: string | null,
+  /** Razorpay's time of the payment, never the browser's. */
+  paidAt?: Date
 ): Promise<void> {
   // The idempotency row exists only for a webhook delivery.
   const dropWebhookRow = async () => {
@@ -387,7 +395,7 @@ export async function applyCapturedPayment(
     // A coupon reserved for this order becomes redeemed with the payment, in the
     // same transaction. Orders without a coupon do nothing here.
     if (orderFlipped === 1) {
-      couponRefused = (await redeemCouponInTx(tx, order.id)) === "over_limit";
+      couponRefused = (await redeemCouponInTx(tx, order.id, paidAt)) === "over_limit";
     }
     if (couponRefused) {
       const refund = await cancelAndOpenRefundInTx(tx, order.id, COUPON_LIMIT_CANCEL_REASON);

@@ -777,13 +777,17 @@ export async function releasePaidCouponInTx(
  * the order to PAID. Turns the order's reservation into a redemption. A RELEASED
  * use (coupon removed, full price paid) is left alone. DB writes only.
  *
- * A lapsed reservation no longer held its use, so others may have taken it. If a
- * limit is full now, the use is released and "over_limit" is returned: the
- * caller must cancel the order and refund it in the same transaction.
+ * A lapsed reservation no longer held its use, so others may have taken it. If
+ * the payment was made after the hold ended and a limit is full now, the use is
+ * released and "over_limit" is returned: the caller must cancel the order and
+ * refund it in the same transaction. A payment made within the hold is honoured
+ * however late it is processed. `paidAt` is Razorpay's time of the payment;
+ * without it the time of processing is used.
  */
 export async function redeemCouponInTx(
   tx: Prisma.TransactionClient,
-  orderId: string
+  orderId: string,
+  paidAt?: Date
 ): Promise<"over_limit" | void> {
   const redemption = await tx.couponRedemption.findUnique({
     where: { orderId },
@@ -792,7 +796,7 @@ export async function redeemCouponInTx(
   // at full price: it must not be counted as a use of the coupon.
   if (!redemption || redemption.status !== "RESERVED") return;
 
-  if (await lapsedUseIsOverLimit(tx, redemption)) {
+  if (await lapsedUseIsOverLimit(tx, redemption, paidAt)) {
     await releaseCouponInTx(tx, orderId, "paid after the hold lapsed, limit reached");
     return "over_limit";
   }
@@ -809,7 +813,7 @@ export async function redeemCouponInTx(
 }
 
 /**
- * Whether a reservation has lapsed and a limit of its coupon is now full,
+ * Whether a reservation had lapsed when it was paid and a limit of its coupon is now full,
  * counted as checkout counts it. Takes the coupon's row lock before reading the
  * clock, so a customer reserving at the same moment either sees this use as
  * redeemed or is seen here.
@@ -821,13 +825,14 @@ async function lapsedUseIsOverLimit(
     orderId: string;
     userId: string;
     createdAt: Date;
-  }
+  },
+  paidAt: Date | undefined
 ): Promise<boolean> {
   const { couponId, orderId, userId, createdAt } = redemption;
 
   await tx.$queryRaw`SELECT id FROM coupons WHERE id = ${couponId} FOR UPDATE`;
   const now = new Date();
-  if (createdAt > reservationCutoff(now)) return false;
+  if (createdAt > reservationCutoff(paidAt ?? now)) return false;
 
   const limits = await tx.coupon.findUniqueOrThrow({
     where: { id: couponId },
