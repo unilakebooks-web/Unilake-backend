@@ -88,6 +88,7 @@ vi.mock("../../src/lib/prisma.js", () => {
       findMany: vi.fn(async () => []),
       updateMany: write("orderRefund.updateMany"),
     },
+    extraPaymentRefund: { updateMany: write("extraPaymentRefund.updateMany") },
     order: {
       findMany: vi.fn(async () =>
         world.inTransaction && world.ordersUnderLock
@@ -987,6 +988,11 @@ describe("an unfinished refund", () => {
     expect(writesOf("orderRefund.updateMany")[0].data).toEqual({
       reason: null,
       failureReason: null,
+    });
+    // The refunds of replaced payments too: an admin's closing note sits in their failure reason.
+    expect(writesOf("extraPaymentRefund.updateMany")[0]).toMatchObject({
+      where: { orderId: { in: expect.any(Array) } },
+      data: { failureReason: null },
     });
     expect(
       writesOf("order.updateMany").some((w) => w.data.cancelReason === null)
