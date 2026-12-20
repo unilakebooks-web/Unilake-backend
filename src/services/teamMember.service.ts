@@ -4,6 +4,7 @@ import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { config } from "../config/env.js";
 import { ConflictError, NotFoundError } from "../utils/errors.js";
+import { optimiseNewUpload, saveOptimised } from "./imageUpload.service.js";
 
 const UPLOAD_EXPIRY_SECONDS = 15 * 60;
 
@@ -62,20 +63,22 @@ export async function createTeamMember(data: {
   twitterUrl?: string;
 }) {
   const sortOrder = await nextTeamMemberSortOrder();
+  const image = await optimiseNewUpload(data.imageKey, "team-members");
+  const imageKey = image?.key ?? data.imageKey;
 
-  const teamMember = await prisma.teamMember.create({
+  const teamMember = await saveOptimised(image, prisma.teamMember.create({
     data: {
       name: data.name,
       role: data.role,
       sortOrder,
       ...(data.description !== undefined && { description: data.description }),
-      ...(data.imageKey !== undefined && { imageUrl: getPublicUrl(data.imageKey) }),
+      ...(imageKey !== undefined && { imageUrl: getPublicUrl(imageKey) }),
       ...(data.imageAlt !== undefined && { imageAlt: data.imageAlt }),
       ...(data.linkedinUrl !== undefined && { linkedinUrl: data.linkedinUrl }),
       ...(data.instagramUrl !== undefined && { instagramUrl: data.instagramUrl }),
       ...(data.twitterUrl !== undefined && { twitterUrl: data.twitterUrl }),
     },
-  });
+  }));
 
   logger.info({ teamMemberId: teamMember.id }, "Team member created");
 
@@ -121,10 +124,12 @@ export async function updateTeamMember(
   // Guard on `oldUrl !== newUrl` so re-submitting the same key does not delete
   // the file the row still points at. Same guard as updatePage in page.service.ts.
   let oldR2Key: string | null = null;
+  const image = await optimiseNewUpload(data.imageKey, "team-members", existing.imageUrl);
+  const imageKey = image?.key ?? data.imageKey;
 
-  if (data.imageKey !== undefined) {
+  if (imageKey !== undefined) {
     const newImageUrl =
-      data.imageKey === null ? null : getPublicUrl(data.imageKey);
+      imageKey === null ? null : getPublicUrl(imageKey);
 
     updateData.imageUrl = newImageUrl;
 
@@ -134,10 +139,10 @@ export async function updateTeamMember(
     }
   }
 
-  const updated = await prisma.teamMember.update({
+  const updated = await saveOptimised(image, prisma.teamMember.update({
     where: { id },
     data: updateData,
-  });
+  }));
 
   // Clean up the replaced/removed file after the DB write succeeds.
   // Best-effort: a failed delete leaves an orphan file, not a broken row.

@@ -4,6 +4,7 @@ import { logger } from "../lib/logger.js";
 import { getPublicUrl, getSignedUploadUrl, deleteFile } from "../lib/r2.js";
 import { config } from "../config/env.js";
 import { NotFoundError } from "../utils/errors.js";
+import { optimiseNewUpload, saveOptimised } from "./imageUpload.service.js";
 
 const UPLOAD_EXPIRY_SECONDS = 30 * 60;
 
@@ -39,15 +40,16 @@ export async function createGoogleReview(data: {
   imageKey: string;
   imageAlt?: string | null;
 }) {
-  const review = await prisma.googleReview.create({
+  const image = await optimiseNewUpload(data.imageKey, "google-reviews");
+  const review = await saveOptimised(image, prisma.googleReview.create({
     data: {
       customerName: data.customerName,
       rating: data.rating,
       reviewText: data.reviewText,
-      imageUrl: getPublicUrl(data.imageKey),
+      imageUrl: getPublicUrl(image?.key ?? data.imageKey),
       ...(data.imageAlt !== undefined && { imageAlt: data.imageAlt }),
     },
-  });
+  }));
 
   logger.info(
     { reviewId: review.id, rating: review.rating },
@@ -89,9 +91,10 @@ export async function updateGoogleReview(
   // does not delete the file the row still points at. Same guard as
   // updateTeamMember and updatePage.
   let oldR2Key: string | null = null;
+  const image = await optimiseNewUpload(data.imageKey, "google-reviews", existing.imageUrl);
 
   if (data.imageKey !== undefined) {
-    const newImageUrl = getPublicUrl(data.imageKey);
+    const newImageUrl = getPublicUrl(image?.key ?? data.imageKey);
     updateData.imageUrl = newImageUrl;
 
     if (existing.imageUrl !== newImageUrl) {
@@ -99,10 +102,10 @@ export async function updateGoogleReview(
     }
   }
 
-  const updated = await prisma.googleReview.update({
+  const updated = await saveOptimised(image, prisma.googleReview.update({
     where: { id },
     data: updateData,
-  });
+  }));
 
   // Best-effort, after the DB write succeeds. A failed delete leaves an orphan
   // file in R2, not a broken row.
