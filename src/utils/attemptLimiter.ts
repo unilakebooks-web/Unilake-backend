@@ -1,6 +1,7 @@
 import { redisClient } from "../lib/redis.js";
 import { logger } from "../lib/logger.js";
 import { config } from "../config/env.js";
+import { normaliseAddress } from "./clientAddress.js";
 import {
   FAILED_COUPON_ATTEMPT_WINDOW_SECONDS,
   MAX_FAILED_COUPON_ATTEMPTS,
@@ -20,7 +21,9 @@ import {
  */
 
 const key = (userId: string) => `coupon:failed-attempts:${userId}`;
-const ipKey = (ip: string) => `coupon:failed-attempts-ip:${ip}`;
+// One IPv6 visitor can use any address in its /64, so the key is the network.
+const ipKey = (ip: string) =>
+  `coupon:failed-attempts-ip:${normaliseAddress(ip) ?? ip}`;
 
 export function withinLimit<T>(command: Promise<T>): Promise<T> {
   let timer: NodeJS.Timeout;

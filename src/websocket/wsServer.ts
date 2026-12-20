@@ -6,7 +6,7 @@ import { getOrderSessionId } from "../services/session.service.js";
 import { getRoomSize, getTotalConnections, joinRoom, leaveRoom } from "./rooms.js";
 import { config } from "../config/env.js";
 import { isAllowedOrigin } from "../utils/corsOrigin.js";
-import { normaliseAddress } from "../utils/usageLimiter.js";
+import { visitorAddress } from "../utils/clientAddress.js";
 import {
   WS_ATTEMPT_WINDOW_MS,
   WS_MAX_ATTEMPTS_PER_ADDRESS,
@@ -23,17 +23,6 @@ import {
 // Upgrade attempts per visitor address, kept in memory (one server instance, and
 // a restart only forgets the counts). Emptied by the sweep in setupWebSocket.
 const attemptsByAddress = new Map<string, number[]>();
-
-// The visitor address the way the rest of the app reads it (trust proxy 1): the
-// last entry the nearest proxy appended, else the socket's own address.
-function visitorAddress(req: IncomingMessage): string | null {
-  const forwarded = req.headers["x-forwarded-for"];
-  const list = (Array.isArray(forwarded) ? forwarded.join(",") : forwarded ?? "")
-    .split(",")
-    .map((part) => part.trim())
-    .filter(Boolean);
-  return normaliseAddress(list.length ? list[list.length - 1] : req.socket.remoteAddress);
-}
 
 // Counts one attempt and says whether the address is over its allowance.
 function tooManyAttempts(address: string, now: number): boolean {

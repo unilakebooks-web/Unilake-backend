@@ -7,11 +7,12 @@ import {
   FORM_DAILY_CAP,
   FORM_DAILY_WINDOW_SECONDS,
   FORM_MIN_FILL_MILLISECONDS,
+  FORM_STALE_MESSAGE,
   USAGE_LIMITS,
   type UsageLimitName,
 } from "../config/usageLimits.js";
 import { sendSuccess } from "../utils/response.js";
-import { TooManyRequestsError } from "../utils/errors.js";
+import { TooManyRequestsError, ValidationError } from "../utils/errors.js";
 import { hitLimit, normaliseAddress } from "../utils/usageLimiter.js";
 
 /**
@@ -20,9 +21,11 @@ import { hitLimit, normaliseAddress } from "../utils/usageLimiter.js";
  *
  * 1. A bot that fills the hidden field, or sends the form faster than a person
  *    can type, gets the normal success answer and nothing is saved. It learns
- *    nothing, so it has no reason to change. The page reports its own open time,
- *    so a script that leaves it out is not caught here; the limits below still
- *    apply to it.
+ *    nothing, so it has no reason to change. A form sent without its open time is
+ *    refused with a message, not dropped silently: the only real person who can
+ *    hit that has a very old tab open, and must know the message was not sent.
+ *    The time is reported by the caller, so this stops only simple scripts; the
+ *    limits below apply to every caller.
  * 2. A per visitor address limit, only when USAGE_LIMIT_IP is "on" (the same
  *    switch as the other anonymous routes). It is checked first, so one noisy
  *    address cannot use up the daily cap for everybody else.
@@ -63,6 +66,9 @@ export const guardForm = (
           createdAt: now,
           updatedAt: now,
         });
+      }
+      if (formAgeMs === undefined) {
+        return next(new ValidationError(FORM_STALE_MESSAGE));
       }
       // The service picks its own fields, but the extra two are not data.
       req.body = fields;
