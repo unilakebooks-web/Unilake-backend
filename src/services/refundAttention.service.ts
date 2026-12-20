@@ -41,6 +41,8 @@ export function refundAttentionWhere(
     case "courierBookingLive":
       // Cancelled here, but the courier booking could not be taken back.
       return {
+        // Only once the order is cancelled: an unfinished cancellation has its own list.
+        status: "CANCELLED",
         courierCancelFailedAt: {
           gt: ago(COURIER_BOOKING_LISTED_DAYS * 24 * 60 * 60 * 1000),
         },

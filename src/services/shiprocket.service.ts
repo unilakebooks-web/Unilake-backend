@@ -29,6 +29,7 @@ import { notifyAwbGenerated, notifyOrderDelivered } from "./notification.service
 import {
   courierEndedShipment,
   courierOutcome,
+  saysAlreadyCancelled,
   keepsStoredOutcome,
   normaliseWord,
 } from "../utils/courierOutcome.js";
@@ -320,6 +321,7 @@ async function cancelBookingAfterAssign(
   try {
     await shiprocketCancelOrder({ shiprocketOrderIds: [shiprocketOrderId] });
   } catch (err) {
+    if (saysAlreadyCancelled(err)) return;
     logger.error(
       { err, orderId, shiprocketOrderId, awbNumber },
       "[Shiprocket Service] A booking of a cancelled order may still be live, cancel it in the Shiprocket panel"
@@ -347,6 +349,7 @@ async function cancelBookingOfCancelledOrder(
     if (current?.status !== "CANCELLED") return;
     await shiprocketCancelOrder({ shiprocketOrderIds: [shiprocketOrderId] });
   } catch (err) {
+    if (saysAlreadyCancelled(err)) return;
     logger.error(
       { err, orderId, shiprocketOrderId },
       "[Shiprocket Service] A booking of a cancelled order may still be live, cancel it in the Shiprocket panel"

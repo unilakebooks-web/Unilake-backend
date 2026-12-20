@@ -242,6 +242,41 @@ describe("a cancellation started while the AWB was being assigned", () => {
     });
     expect(courierMock.generatePickup).not.toHaveBeenCalled();
   });
+
+  it("counts an already cancelled booking as taken back, recording no AWB", async () => {
+    prismaMock.order.findUnique
+      .mockResolvedValueOnce({
+        id: "o1",
+        status: "READY_TO_SHIP",
+        awbNumber: null,
+        shiprocketOrderId: "77",
+        shiprocketShipmentId: "88",
+        shippingName: "N K",
+        amount: 10,
+        orderSession: { comic: { id: "c", title: "T" } },
+      })
+      .mockResolvedValue({ cancelRequestedAt: null });
+    prismaMock.order.updateMany.mockResolvedValue({ count: 0 });
+    courierMock.assignAwb.mockResolvedValue({
+      awbCode: "A1",
+      courierId: 1,
+      courierName: "C",
+    });
+    courierMock.cancelOrder.mockRejectedValue(
+      new Error("Order already cancelled")
+    );
+
+    await expect(
+      pushDimensionsAssignAwbAndSchedulePickup("o1", {
+        length: 20,
+        breadth: 20,
+        height: 5,
+        weight: 0.5,
+      })
+    ).rejects.toThrow("taken back");
+    // Only the dimensions were saved.
+    expect(prismaMock.order.update).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("refund messages from Razorpay", () => {

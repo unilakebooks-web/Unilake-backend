@@ -14,7 +14,10 @@ import {
   shiprocketQueue,
 } from "../jobs/queues.js";
 import { AppError, ConflictError, NotFoundError } from "../utils/errors.js";
-import { courierOutcome } from "../utils/courierOutcome.js";
+import {
+  courierOutcome,
+  saysAlreadyCancelled,
+} from "../utils/courierOutcome.js";
 import { withinLimit } from "../utils/queueWait.js";
 import { cancelPlan, isOpenRefund, refundView } from "../utils/refundState.js";
 import {
@@ -65,7 +68,7 @@ async function cancelAtCourier(
     );
     const message = err instanceof Error ? err.message : "";
     // A repeat after a lost answer: already cancelled is what we wanted.
-    if (/already\s+(been\s+)?cancel/i.test(message)) return "done";
+    if (saysAlreadyCancelled(err)) return "done";
     const status = Number(/failed with HTTP (\d{3})/.exec(message)?.[1]);
     return status >= 400 && status < 500 && status !== 408 && status !== 429
       ? "definite"
@@ -127,8 +130,26 @@ export async function cancelPaidOrder(
     include: { refunds: { select: { status: true, source: true } } },
   });
   if (!order) throw new NotFoundError("Order not found");
-  if (order.status === "CANCELLED")
+  if (order.status === "CANCELLED") {
+    // The admin confirms that a booking which could not be taken back is now cancelled.
+    if (order.courierCancelFailedAt && input.courierCancelled) {
+      await prisma.order.updateMany({
+        where: { id: orderId, status: "CANCELLED" },
+        data: { courierCancelFailedAt: null },
+      });
+      logger.info(
+        { orderId, adminId },
+        "[Cancel] Courier booking confirmed cancelled"
+      );
+      return {
+        orderId,
+        status: "CANCELLED" as const,
+        refund: null,
+        couponNote: null,
+      };
+    }
     throw new ConflictError("This order is already cancelled.");
+  }
 
   const previousClaim = order.cancelRequestedAt;
   const plan = cancelPlan(order);
@@ -259,7 +280,12 @@ export async function cancelPaidOrder(
         shiprocketOrderId: order.shiprocketOrderId,
         awbNumber: order.awbNumber,
       },
-      data: { status: "CANCELLED", cancelledAt: new Date() },
+      // Every courier booking was cancelled or confirmed cancelled to get here.
+      data: {
+        status: "CANCELLED",
+        cancelledAt: new Date(),
+        courierCancelFailedAt: null,
+      },
     });
     if (flip.count !== 1)
       throw new ConflictError("This order changed, reload and cancel again.");

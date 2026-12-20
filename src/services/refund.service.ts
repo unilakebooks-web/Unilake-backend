@@ -56,19 +56,36 @@ export function fromSmallestUnit(
   return new Prisma.Decimal(amount).div(10 ** currencyExponent(currency));
 }
 
-/** An accepted refund settles the earlier failed attempts: they no longer need anyone. */
+/**
+ * A failed refund needs nothing more once money accepted after it covers its amount (each
+ * accepted rupee covers only one failure, oldest first), or nothing is left to refund. A smaller
+ * later refund leaves it open: the rest is still owed.
+ */
 async function closeSupersededFailures(tx: Tx, orderId: string): Promise<void> {
-  const rows = await tx.orderRefund.findMany({
-    where: { orderId },
-    select: { id: true, status: true, createdAt: true, closedAt: true },
-  });
+  const rows = await tx.orderRefund.findMany({ where: { orderId } });
+  if (!rows.some((r) => r.status === "FAILED" && !r.closedAt)) return;
+  const order = await tx.order.findUniqueOrThrow({ where: { id: orderId } });
+
+  const sum = (of: { amount: Prisma.Decimal }[]) =>
+    of.reduce((total, r) => total.plus(r.amount), new Prisma.Decimal(0));
   const accepted = rows.filter(
     (r) => r.status === "PENDING" || r.status === "PROCESSED"
   );
-  const ids = rows
-    .filter((r) => r.status === "FAILED" && !r.closedAt)
-    .filter((r) => accepted.some((a) => a.createdAt > r.createdAt))
-    .map((r) => r.id);
+  const nothingLeft = sum(accepted).gte(order.amount);
+  const failures = rows
+    .filter((r) => r.status === "FAILED" && !r.closedById)
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+
+  let used = new Prisma.Decimal(0);
+  const ids: string[] = [];
+  for (const failed of failures) {
+    const later = sum(
+      accepted.filter((a) => a.createdAt > failed.createdAt)
+    ).minus(used);
+    const covered = later.gte(failed.amount);
+    if (covered) used = used.plus(failed.amount);
+    if ((covered || nothingLeft) && !failed.closedAt) ids.push(failed.id);
+  }
   if (ids.length > 0) {
     await tx.orderRefund.updateMany({
       where: { id: { in: ids } },
@@ -128,6 +145,7 @@ export async function recordRefundsFromRazorpay(
             orderId: order.id,
             razorpayPaymentId: order.paymentId,
             razorpayRefundId: refund.id,
+            createdAt: new Date(),
             amount: fromSmallestUnit(refund.amount, order.currency),
             currency: order.currency,
             status: refundStatusOf(refund.status),
@@ -233,6 +251,7 @@ export async function openRefundInTx(
     data: {
       orderId: order.id,
       razorpayPaymentId: order.razorpayPaymentId,
+      createdAt: new Date(),
       amount,
       currency: order.currency,
       source: "ADMIN",
@@ -274,6 +293,8 @@ export function refundMove(
   return {
     status,
     razorpayRefundId,
+    // Money that appears after a failure is news: any request made meanwhile must not go out.
+    ...(row.status === "FAILED" && { createdAt: new Date() }),
     failureReason:
       status === "FAILED" ? "Razorpay reported that the refund failed" : null,
     ...(status === "PROCESSED" && { processedAt: new Date() }),
@@ -410,6 +431,36 @@ async function refundRestOfCancelled(
 }
 
 /**
+ * Fails a request that was never sent. A cancelled order gets a new one for what is left; the
+ * old row is put away only then, or when other refunds cover it.
+ */
+async function dropOutdatedRequest(row: OrderRefund): Promise<OrderRefund> {
+  await prisma.orderRefund.updateMany({
+    where: { id: row.id, status: "REQUESTED", razorpayRefundId: null },
+    data: { status: "FAILED", failureReason: UNKNOWN_REFUND_REASON },
+  });
+  const replacement = await refundRestOfCancelled(row).catch((err) => {
+    logger.error(
+      { err, orderId: row.orderId },
+      "[Refunds] Could not refund what is left"
+    );
+    return null;
+  });
+  if (replacement) {
+    await prisma.orderRefund.updateMany({
+      where: { id: row.id, status: "FAILED" },
+      data: { closedAt: new Date() },
+    });
+    return sendRefund(replacement.id);
+  }
+  await prisma.$transaction(async (tx) => {
+    await lockOrder(tx, row.orderId);
+    await recomputeRefunded(tx, row.orderId);
+  });
+  return prisma.orderRefund.findUniqueOrThrow({ where: { id: row.id } });
+}
+
+/**
  * Sends a requested refund to Razorpay. Safe to run again and from two places at once: it
  * first looks for the refund at Razorpay by its receipt, and the call itself carries the row
  * id as idempotency key with a body built only from the row.
@@ -434,9 +485,10 @@ export async function sendRefund(refundId: string): Promise<OrderRefund> {
   let found = listed.find((r) => r.receipt === row.id);
   if (found) return applyRefund(row, found);
 
-  // A refund we did not know changes what is left, so this request, made on the old amounts, is
-  // not sent. It never reached Razorpay, so failing it is certain.
-  const added = await recordRefundsFromRazorpay(
+  // A refund that appeared after this request was made, found just now or already recorded from
+  // Razorpay's message, means it was made on amounts that were wrong: it is not sent. It never
+  // reached Razorpay, so failing it is certain.
+  await recordRefundsFromRazorpay(
     {
       id: row.orderId,
       currency: row.currency,
@@ -445,24 +497,15 @@ export async function sendRefund(refundId: string): Promise<OrderRefund> {
     listed,
     row.id
   );
-  if (added > 0) {
-    await prisma.orderRefund.updateMany({
-      where: { id: row.id, status: "REQUESTED", razorpayRefundId: null },
-      data: {
-        status: "FAILED",
-        failureReason: UNKNOWN_REFUND_REASON,
-        closedAt: new Date(),
-      },
-    });
-    const replacement = await refundRestOfCancelled(row).catch((err) => {
-      logger.error(
-        { err, orderId: row.orderId },
-        "[Refunds] Could not refund what is left"
-      );
-      return null;
-    });
-    if (replacement) return sendRefund(replacement.id);
-    return prisma.orderRefund.findUniqueOrThrow({ where: { id: row.id } });
+  const others = await prisma.orderRefund.findMany({
+    where: { orderId: row.orderId, status: { not: "FAILED" } },
+  });
+  if (
+    others.some(
+      (other) => other.id !== row.id && other.createdAt > row.createdAt
+    )
+  ) {
+    return dropOutdatedRequest(row);
   }
 
   const result = await createRazorpayRefund(

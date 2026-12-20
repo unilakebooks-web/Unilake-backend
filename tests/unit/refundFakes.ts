@@ -69,6 +69,7 @@ export function addOrder(data: Row = {}): Row {
 
 // Rows are made one after another in the tests; a clock keeps their order.
 let clock = Date.now();
+const tick = () => new Date((clock = Math.max(clock + 1, Date.now())));
 
 const withRefunds = (order: Row | null, include?: Row) =>
   order && include?.refunds
@@ -139,16 +140,22 @@ export const prismaFake = {
         failureReason: null,
         closedAt: null,
         closedById: null,
-        createdAt: new Date((clock = Math.max(clock + 1, Date.now()))),
         updatedAt: new Date(),
         ...data,
+        // The test's own clock, so rows made in the same millisecond keep their order.
+        createdAt: tick(),
       };
       db.refunds.push(row);
       return { ...row };
     }),
     update: vi.fn(async ({ where, data }: Row) => {
       const row = db.refunds.find((r) => matches(r, where))!;
-      Object.assign(row, data, { updatedAt: new Date() });
+      Object.assign(
+        row,
+        data,
+        { updatedAt: new Date() },
+        data.createdAt && { createdAt: tick() }
+      );
       return { ...row };
     }),
     updateMany: vi.fn(async ({ where, data }: Row) => {
