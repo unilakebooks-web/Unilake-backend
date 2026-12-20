@@ -57,6 +57,8 @@ export function addOrder(data: Row = {}): Row {
     sentToPrinterAt: null,
     cancelRequestedAt: null,
     cancelledAt: null,
+    cancelNotifiedAt: null,
+    shippedAt: null,
     disputeId: null,
     disputeStatus: null,
     ...data,
@@ -64,6 +66,9 @@ export function addOrder(data: Row = {}): Row {
   db.orders.push(order);
   return order;
 }
+
+// Rows are made one after another in the tests; a clock keeps their order.
+let clock = Date.now();
 
 const withRefunds = (order: Row | null, include?: Row) =>
   order && include?.refunds
@@ -87,8 +92,13 @@ export const prismaFake = {
     findUnique: vi.fn(async ({ where, include }: Row) =>
       withRefunds(copy(db.orders.find((o) => matches(o, where))), include)
     ),
-    findUniqueOrThrow: vi.fn(async ({ where }: Row) =>
-      found(copy(db.orders.find((o) => matches(o, where))))
+    findUniqueOrThrow: vi.fn(async ({ where, include }: Row) =>
+      found(
+        withRefunds(copy(db.orders.find((o) => matches(o, where))), include)
+      )
+    ),
+    findMany: vi.fn(async ({ where }: Row) =>
+      db.orders.filter((o) => matches(o, where)).map((o) => ({ ...o }))
     ),
     findFirst: vi.fn(async ({ where }: Row) =>
       copy(db.orders.find((o) => matches(o, where)))
@@ -127,7 +137,9 @@ export const prismaFake = {
         razorpayDisputeId: null,
         notifiedAt: null,
         failureReason: null,
-        createdAt: new Date(),
+        closedAt: null,
+        closedById: null,
+        createdAt: new Date((clock = Math.max(clock + 1, Date.now()))),
         updatedAt: new Date(),
         ...data,
       };

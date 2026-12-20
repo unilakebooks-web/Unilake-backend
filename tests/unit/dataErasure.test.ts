@@ -86,6 +86,7 @@ vi.mock("../../src/lib/prisma.js", () => {
     },
     orderRefund: {
       findMany: vi.fn(async () => []),
+      updateMany: write("orderRefund.updateMany"),
     },
     order: {
       findMany: vi.fn(async () =>
@@ -149,6 +150,7 @@ vi.mock("../../src/lib/prisma.js", () => {
   return { prisma };
 });
 
+import { Prisma } from "../../src/generated/prisma/client.js";
 import { prisma } from "../../src/lib/prisma.js";
 import {
   findErasureBlockers,
@@ -925,5 +927,55 @@ describe("emptying the folders once more", () => {
     r2.deletePrefix.mockRejectedValue(new Error("storage down"));
     await expect(recheckErasedFolders(deps)).resolves.toBe(0);
     expect(world.writes).toHaveLength(0);
+  });
+});
+
+describe("an unfinished refund", () => {
+  const row = (status: string, refunded = 0) => ({
+    orderId: "order-1",
+    status,
+    order: { amount: new Prisma.Decimal(10), refundedAmount: new Prisma.Decimal(refunded) },
+  });
+  const refundFind = () => (prisma as any).orderRefund.findMany;
+
+  it("blocks erasure and asks only for rows that are still open", async () => {
+    world.orders = [order()];
+    refundFind().mockResolvedValue([row("REQUESTED")]);
+    rzp.fetchPayments.mockResolvedValue({ items: [{ status: "captured" }], count: 1 });
+    const blockers = await findErasureBlockers(subject, deps, { live: true });
+    expect(blockers.map((b) => b.code)).toEqual(["REFUND_UNFINISHED"]);
+    expect(refundFind().mock.calls[0][0].where.OR).toEqual([
+      { status: { in: ["REQUESTED", "PENDING"] } },
+      { status: "FAILED", closedAt: null },
+    ]);
+  });
+
+  it("does not block for a failed one once the order is paid back in full", async () => {
+    world.orders = [order()];
+    refundFind().mockResolvedValue([row("FAILED", 10)]);
+    expect(await findErasureBlockers(subject, deps, { live: true })).toEqual([]);
+  });
+
+  it("run and preview agree when Razorpay shows the money all returned", async () => {
+    world.orders = [order()];
+    refundFind().mockImplementation(async (args: any) =>
+      args.where.orderId.in.includes("order-1") ? [row("REQUESTED")] : []
+    );
+    rzp.fetchPayments.mockResolvedValue({ items: [{ status: "refunded" }], count: 1 });
+    expect(await findErasureBlockers(subject, deps, { live: true })).toEqual([]);
+    expect(await runErasure("req-1", deps)).toEqual({ status: "DONE" });
+  });
+
+  it("erasure clears the free text of cancellations and refunds", async () => {
+    world.orders = [order()];
+    refundFind().mockResolvedValue([]);
+    await runErasure("req-1", deps);
+    expect(writesOf("orderRefund.updateMany")[0].data).toEqual({
+      reason: null,
+      failureReason: null,
+    });
+    expect(
+      writesOf("order.updateMany").some((w) => w.data.cancelReason === null)
+    ).toBe(true);
   });
 });

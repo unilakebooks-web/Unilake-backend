@@ -221,6 +221,7 @@ function isBlankRead(held: ShiprocketOrderAddress): boolean {
 export function getAddressEditState(order: {
   status: OrderStatus;
   awbNumber: string | null;
+  cancelRequestedAt?: Date | null;
 }): { editable: boolean; reason: string | null } {
   if (order.awbNumber) {
     return {
@@ -233,6 +234,9 @@ export function getAddressEditState(order: {
   }
   if (order.status === "CANCELLED") {
     return { editable: false, reason: "This order is cancelled" };
+  }
+  if (order.cancelRequestedAt) {
+    return { editable: false, reason: "This order is being cancelled" };
   }
   if (!ADDRESS_EDITABLE_STATUSES.includes(order.status)) {
     return { editable: false, reason: "This order has already shipped" };
@@ -273,6 +277,7 @@ export async function editOrderAddress(
           orderSessionId: true,
           status: true,
           awbNumber: true,
+          cancelRequestedAt: true,
           shiprocketOrderId: true,
           ...ORDER_ADDRESS_SELECT,
         },
@@ -485,6 +490,8 @@ async function claimSync(orderId: string): Promise<SyncClaim> {
     const order = await tx.order.findUnique({
       where: { id: orderId },
       select: {
+        status: true,
+        cancelRequestedAt: true,
         awbNumber: true,
         shiprocketOrderId: true,
         ...ORDER_ADDRESS_SELECT,
@@ -492,6 +499,10 @@ async function claimSync(orderId: string): Promise<SyncClaim> {
     });
     if (!order) {
       throw new NotFoundError("Order not found");
+    }
+    // A cancelled or held order's booking is being taken away, not updated.
+    if (order.status === "CANCELLED" || order.cancelRequestedAt) {
+      throw new ConflictError("This order is cancelled or being cancelled");
     }
     if (order.awbNumber) {
       throw new ConflictError(

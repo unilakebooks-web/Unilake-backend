@@ -7,6 +7,7 @@ import { prisma } from "../lib/prisma.js";
 import { ATTENTION_ROWS_PER_CATEGORY } from "../config/orderAttention.js";
 import {
   CANCEL_RESUME_AFTER_MS,
+  COURIER_BOOKING_LISTED_DAYS,
   OPEN_DISPUTE_STATUSES,
   OUTSIDE_REFUND_LISTED_DAYS,
   REFUND_WAITING_MINUTES,
@@ -14,6 +15,7 @@ import {
 
 export const REFUND_ATTENTION_KEYS = [
   "cancelUnfinished",
+  "courierBookingLive",
   "refundMissing",
   "refundWaiting",
   "outsideRefund",
@@ -36,16 +38,26 @@ export function refundAttentionWhere(
         status: { not: "CANCELLED" },
         cancelRequestedAt: { lt: ago(CANCEL_RESUME_AFTER_MS) },
       };
+    case "courierBookingLive":
+      // Cancelled here, but the courier booking could not be taken back.
+      return {
+        courierCancelFailedAt: {
+          gt: ago(COURIER_BOOKING_LISTED_DAYS * 24 * 60 * 60 * 1000),
+        },
+      };
     case "refundMissing":
-      // Cancelled and not fully paid back, or a refund failed lately; nothing is on its way.
+      // Cancelled and not fully paid back, or a refund failed; nothing is on its way. A failed
+      // one stays until a later refund succeeds or an admin closes it.
       return {
         refundedAmount: { lt: prisma.order.fields.amount },
         refunds: { none: { status: { in: ["REQUESTED", "PENDING"] } } },
         OR: [
-          { status: "CANCELLED", razorpayPaymentId: { not: null } },
           {
-            refunds: { some: { status: "FAILED", updatedAt: { gt: recent } } },
+            status: "CANCELLED",
+            razorpayPaymentId: { not: null },
+            NOT: { refunds: { some: { closedById: { not: null } } } },
           },
+          { refunds: { some: { status: "FAILED", closedAt: null } } },
         ],
       };
     case "refundWaiting":

@@ -4,7 +4,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const prismaMock = vi.hoisted(() => ({
   orderSession: { findUnique: vi.fn(), updateMany: vi.fn() },
-  order: { findUnique: vi.fn() },
+  order: { findUnique: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
+  orderAddressChange: {
+    findFirst: vi.fn(async () => null),
+    findMany: vi.fn(async () => []),
+    count: vi.fn(async () => 0),
+  },
   webhookEvent: {
     create: vi.fn(),
     update: vi.fn(),
@@ -20,12 +25,50 @@ const queueMock = vi.hoisted(() => ({
 const courierMock = vi.hoisted(() => ({
   createOrder: vi.fn(),
   cancelOrder: vi.fn(),
+  updateOrder: vi.fn(),
+  assignAwb: vi.fn(),
+  generatePickup: vi.fn(),
 }));
 const eventsMock = vi.hoisted(() => ({
   handleRefundEvent: vi.fn(async () => undefined),
   handleDisputeEvent: vi.fn(async () => undefined),
 }));
 
+// Self-contained: no env file, and nothing that connects anywhere when imported.
+vi.mock("../../src/config/env.js", () => ({
+  config: {
+    nodeEnv: "test",
+    frontendUrl: "https://shop.example.test",
+    redis: { url: "redis://localhost:1" },
+    r2: {
+      endpoint: "https://r2.example.test",
+      accessKeyId: "a",
+      secretAccessKey: "b",
+      publicBucket: "p",
+      privateBucket: "q",
+      publicUrlBase: "https://media.example.test",
+    },
+    runpod: { endpointId: "e", apiKey: "k" },
+    razorpay: {
+      razorpayKeyId: "rzp_test_x",
+      razorpayKeySecret: "s",
+      razorpayWebhookSecret: "w",
+    },
+    shiprocket: {
+      webhookToken: "t",
+      pickupLocationName: "p",
+      email: "e",
+      password: "p",
+    },
+    email: {
+      resendApiKey: "re_test",
+      fromAddress: "a@example.test",
+      fromName: "T",
+    },
+    devEmailAllowlist: [],
+  },
+}));
+vi.mock("../../src/lib/redis.js", () => ({ redisClient: {} }));
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: prismaMock }));
 vi.mock("../../src/lib/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -44,7 +87,11 @@ vi.mock("../../src/lib/razorpay.js", () => ({
 }));
 vi.mock("../../src/services/refundEvents.service.js", () => eventsMock);
 
-import { createShipmentForSession } from "../../src/services/shiprocket.service.js";
+import { syncOrderAddress } from "../../src/services/orderAddress.service.js";
+import {
+  createShipmentForSession,
+  pushDimensionsAssignAwbAndSchedulePickup,
+} from "../../src/services/shiprocket.service.js";
 import {
   compilePdfForSession,
   regeneratePage,
@@ -134,6 +181,66 @@ describe.each([
     );
     expect(prismaMock.orderSession.updateMany).not.toHaveBeenCalled();
     expect(queueMock.addBulk).not.toHaveBeenCalled();
+  });
+});
+
+describe.each([
+  ["being cancelled", claimed],
+  ["cancelled", cancelled],
+])(
+  "the courier's copy of the address of an order that is %s",
+  (_name, order) => {
+    it("is not sent again", async () => {
+      const tx = {
+        $executeRaw: vi.fn(),
+        order: {
+          findUnique: vi.fn(async () => ({ ...order, shiprocketOrderId: "9" })),
+        },
+      };
+      prismaMock.$transaction.mockImplementation(
+        async (work: (t: unknown) => unknown) => work(tx)
+      );
+      await expect(
+        syncOrderAddress("o1", { id: "a", email: "a@x.test" })
+      ).rejects.toThrow("cancelled");
+    });
+  }
+);
+
+describe("a cancellation started while the AWB was being assigned", () => {
+  it("takes the booking back and sends nothing on", async () => {
+    prismaMock.order.findUnique
+      .mockResolvedValueOnce({
+        id: "o1",
+        status: "READY_TO_SHIP",
+        awbNumber: null,
+        shiprocketOrderId: "77",
+        shiprocketShipmentId: "88",
+        shippingName: "N K",
+        amount: 10,
+        orderSession: { comic: { id: "c", title: "T" } },
+      })
+      .mockResolvedValue({ cancelRequestedAt: null });
+    prismaMock.order.updateMany.mockResolvedValue({ count: 0 });
+    courierMock.assignAwb.mockResolvedValue({
+      awbCode: "A1",
+      courierId: 1,
+      courierName: "C",
+    });
+    courierMock.cancelOrder.mockResolvedValue({});
+
+    await expect(
+      pushDimensionsAssignAwbAndSchedulePickup("o1", {
+        length: 20,
+        breadth: 20,
+        height: 5,
+        weight: 0.5,
+      })
+    ).rejects.toThrow("taken back");
+    expect(courierMock.cancelOrder).toHaveBeenCalledWith({
+      shiprocketOrderIds: ["77"],
+    });
+    expect(courierMock.generatePickup).not.toHaveBeenCalled();
   });
 });
 

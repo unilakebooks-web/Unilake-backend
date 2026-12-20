@@ -14,7 +14,7 @@ import {
   unrefundedAmount,
 } from "../utils/refundState.js";
 import {
-  courierOutcomeOfOrder,
+  courierOutcomeForAdmin,
   deliveredAfterFailure,
   publicStatusOfOrder,
   toShipmentIssue,
@@ -559,7 +559,7 @@ export async function listAdminOrders(filters: ListAdminOrdersQueryInput) {
       (paymentsByOrder.get(o.id) ?? 0) >= 2,
     currency: o.currency,
     status: o.status,
-    courierOutcome: courierOutcomeOfOrder(o),
+    courierOutcome: courierOutcomeForAdmin(o),
     courierDelivered: deliveredAfterFailure(o),
     trackingStatus: o.trackingStatus,
     awbNumber: o.awbNumber,
@@ -686,7 +686,7 @@ export async function getAdminOrderDetail(orderId: string) {
     coverType: order.coverType,
 
     status: order.status,
-    courierOutcome: courierOutcomeOfOrder(order),
+    courierOutcome: courierOutcomeForAdmin(order),
     courierDelivered: deliveredAfterFailure(order),
     publicStatus: publicStatusOfOrder(order),
 
@@ -808,17 +808,25 @@ function cancellationView(order: Parameters<typeof cancelPlan>[0] & {
   sentToPrinterAt: Date | null;
 }) {
   const plan = cancelPlan(order);
+  // A reason on an order that is neither held nor cancelled: the courier refused to cancel.
+  const refused =
+    order.status !== "CANCELLED" && !order.cancelRequestedAt && !!order.cancelReason;
   return {
     action: plan.action,
     blockedReason: plan.action === "cancel" ? null : plan.reason,
     courier: plan.action === "cancel" ? plan.courier : null,
     releasesCoupon: plan.action === "cancel" && plan.releaseCoupon,
     needsPrinterConfirmation: plan.action === "cancel" && !!order.sentToPrinterAt,
-    needsCourierConfirmation: plan.action === "cancel" && plan.courier === "panel",
+    needsCourierConfirmation:
+      plan.action === "cancel" &&
+      (plan.courier === "panel" || (plan.courier === "api" && refused)),
+    // Held by a cancellation that can no longer happen: the screen offers to remove the hold.
+    holdToRemove:
+      !!order.cancelRequestedAt && order.status !== "CANCELLED" && plan.action !== "cancel",
     requestedAt: order.cancelRequestedAt,
     cancelledAt: order.cancelledAt,
-    reason: order.cancelReason,
-    cancelledById: order.cancelledById,
+    reason: refused ? null : order.cancelReason,
+    cancelledById: refused ? null : order.cancelledById,
   };
 }
 

@@ -181,6 +181,24 @@ describe("Refresh tracking", () => {
     }
   );
 
+  it("a booking cancelled before it left is not marked shipped by its planned pickup date", async () => {
+    prismaMock.order.findUnique.mockResolvedValue({
+      id: ORDER_ID,
+      status: "READY_TO_SHIP",
+      awbNumber: "AWB1",
+      shippedAt: null,
+      deliveredAt: null,
+    });
+    courierMock.trackByAwb.mockResolvedValue({
+      ...tracked("CANCELED"),
+      pickupDate: new Date("2027-01-01T00:00:00Z"),
+    });
+    prismaMock.order.updateMany.mockResolvedValue({ count: 1 });
+
+    const result = await refreshTrackingForOrder(ORDER_ID);
+    expect(result.updated.shippedAt).toBeNull();
+  });
+
   it("does not move an order that is already failed, and never touches a delivered one", async () => {
     for (const status of [
       "SHIPROCKET_FAILED",

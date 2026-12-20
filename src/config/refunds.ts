@@ -33,3 +33,19 @@ export const OPEN_DISPUTE_STATUSES = [
   "under_review",
   "action_required",
 ];
+
+/** A request Razorpay has not answered for this long is given up; a later refund checks Razorpay first. */
+export const REFUND_GIVE_UP_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
+
+/** The sweep starts nothing new after this, so its last calls end inside the sweep's own limit. */
+export const REFUND_SWEEP_BUDGET_MS = 60_000;
+
+/** A cancellation whose customer was not told within this is told by the sweep. */
+export const CANCEL_MAIL_RETRY_AFTER_MS = 2 * 60_000;
+
+/** Shown on a request that was not sent because Razorpay already held a refund we did not know. */
+export const UNKNOWN_REFUND_REASON =
+  "Not sent: a refund made at Razorpay was found and recorded. Check what is left to refund.";
+
+/** How long a courier booking that could not be cancelled stays on the attention list. */
+export const COURIER_BOOKING_LISTED_DAYS = 30;

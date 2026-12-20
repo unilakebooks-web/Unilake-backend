@@ -621,6 +621,9 @@ model Order {
   cancelledAt       DateTime?
   cancelReason      String?
   cancelledById     String? // admin user id, no foreign key on purpose
+  cancelNotifiedAt  DateTime? // when the customer was told, claimed once
+  // A courier booking of a cancelled order that could not be taken back: cancel it in the panel.
+  courierCancelFailedAt DateTime?
 
   // The latest dispute Razorpay reported for this order's payment.
   disputeId     String?
@@ -835,6 +838,9 @@ model OrderRefund {
   requestedById String? // admin user id, no foreign key on purpose
   failureReason String?
   notifiedAt    DateTime? // when the customer was emailed about it
+  // A failed refund that needs nothing more: a later one succeeded, or an admin closed it.
+  closedAt   DateTime?
+  closedById String? // set only when an admin closed it
 
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt

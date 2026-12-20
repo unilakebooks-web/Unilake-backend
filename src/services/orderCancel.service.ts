@@ -14,6 +14,7 @@ import {
   shiprocketQueue,
 } from "../jobs/queues.js";
 import { AppError, ConflictError, NotFoundError } from "../utils/errors.js";
+import { courierOutcome } from "../utils/courierOutcome.js";
 import { withinLimit } from "../utils/queueWait.js";
 import { cancelPlan, isOpenRefund, refundView } from "../utils/refundState.js";
 import {
@@ -22,7 +23,13 @@ import {
   OPEN_DISPUTE_STATUSES,
 } from "../config/refunds.js";
 import { releasePaidCouponInTx } from "./couponCheckout.service.js";
-import { lockOrder, openRefundInTx, sendRefund } from "./refund.service.js";
+import {
+  emailCancellationOnce,
+  lockOrder,
+  openRefundInTx,
+  sendRefund,
+  syncRefundsBeforeAction,
+} from "./refund.service.js";
 
 export type CancelInput = {
   reason: string;
@@ -117,7 +124,7 @@ export async function cancelPaidOrder(
 ) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
-    include: { refunds: { select: { status: true } } },
+    include: { refunds: { select: { status: true, source: true } } },
   });
   if (!order) throw new NotFoundError("Order not found");
   if (order.status === "CANCELLED")
@@ -141,7 +148,11 @@ export async function cancelPaidOrder(
         },
       });
     }
-    throw new ConflictError(plan.reason);
+    throw new ConflictError(
+      previousClaim
+        ? `${plan.reason} The hold on this order was removed.`
+        : plan.reason
+    );
   }
   if (!order.razorpayPaymentId) {
     throw new ConflictError(
@@ -156,7 +167,7 @@ export async function cancelPaidOrder(
       "This payment is disputed at Razorpay, which does not allow a refund. Answer the dispute there."
     );
   }
-  if (order.refunds.some(isOpenRefund)) {
+  if (order.refunds.some((r) => isOpenRefund(r) && r.source !== "RAZORPAY")) {
     throw new ConflictError(
       "A refund of this order is still in progress. Wait for it to finish."
     );
@@ -175,6 +186,9 @@ export async function cancelPaidOrder(
       "COURIER_CONFIRMATION_REQUIRED"
     );
   }
+
+  // Refunds made at Razorpay are recorded first: only what is left is refunded.
+  await syncRefundsBeforeAction(order);
 
   const claimedAt = new Date();
   if (
@@ -209,11 +223,8 @@ export async function cancelPaidOrder(
           cancelRequestedAt: claimedAt,
           status: order.status,
         },
-        data: {
-          cancelRequestedAt: null,
-          cancelReason: null,
-          cancelledById: null,
-        },
+        // The reason stays: it tells the order page to ask for the panel confirmation.
+        data: { cancelRequestedAt: null },
       });
       throw new AppError(
         "Shiprocket refused to cancel the booking. Nothing was changed. Cancel it in the Shiprocket panel, then cancel here again and confirm that.",
@@ -230,6 +241,13 @@ export async function cancelPaidOrder(
     }
   }
 
+  // A courier "cancelled" that our own cancellation caused (the panel, or an earlier press)
+  // gives the coupon back, whatever the tracking shows by now.
+  const releaseCoupon =
+    plan.releaseCoupon ||
+    (courierOutcome(order.trackingStatus) === "CANCELLED" &&
+      (!!input.courierCancelled || !!previousClaim));
+
   const refund = await prisma.$transaction(async (tx) => {
     await lockOrder(tx, orderId);
     // The courier fields are part of the guard: a booking or AWB made meanwhile must be cancelled first.
@@ -245,7 +263,7 @@ export async function cancelPaidOrder(
     });
     if (flip.count !== 1)
       throw new ConflictError("This order changed, reload and cancel again.");
-    if (plan.releaseCoupon) await releasePaidCouponInTx(tx, orderId);
+    if (releaseCoupon) await releasePaidCouponInTx(tx, orderId);
     const current = await tx.order.findUniqueOrThrow({
       where: { id: orderId },
     });
@@ -276,7 +294,14 @@ export async function cancelPaidOrder(
         return refund;
       })
     : null;
-  const note = plan.releaseCoupon
+  // Already sent when the refund was accepted; otherwise this says it is still to come.
+  await emailCancellationOnce(orderId).catch((err) => {
+    logger.error(
+      { err, orderId },
+      "[Cancel] Could not announce the cancellation"
+    );
+  });
+  const note = releaseCoupon
     ? await couponNote(orderId).catch((err) => {
         logger.warn({ err, orderId }, "[Cancel] Could not read the coupon");
         return null;

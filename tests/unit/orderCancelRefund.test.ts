@@ -6,6 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 const mocks = vi.hoisted(() => ({
   cancelOrder: vi.fn(),
   notifyRefundAccepted: vi.fn(async () => ({ sent: true })),
+  notifyOrderCancelled: vi.fn(async () => ({ sent: true })),
   remove: vi.fn(async () => undefined),
 }));
 
@@ -37,6 +38,7 @@ vi.mock("../../src/lib/shiprocket.js", () => ({
 }));
 vi.mock("../../src/services/notification.service.js", () => ({
   notifyRefundAccepted: mocks.notifyRefundAccepted,
+  notifyOrderCancelled: mocks.notifyOrderCancelled,
 }));
 vi.mock("../../src/services/couponCheckout.service.js", () => ({
   releasePaidCouponInTx: async (tx: any, orderId: string) =>
@@ -56,6 +58,7 @@ import {
 import { Prisma } from "../../src/generated/prisma/client.js";
 import { cancelPaidOrder } from "../../src/services/orderCancel.service.js";
 import {
+  closeFailedRefund,
   refundOrder,
   sweepRefunds,
 } from "../../src/services/refund.service.js";
@@ -76,6 +79,7 @@ beforeEach(() => {
   resetFakes();
   mocks.cancelOrder.mockReset().mockResolvedValue({ cancelledCount: 1 });
   mocks.notifyRefundAccepted.mockClear();
+  mocks.notifyOrderCancelled.mockClear();
   mocks.remove.mockClear();
   vi.stubGlobal("fetch", fetchFake);
 });
@@ -169,7 +173,12 @@ describe("cancelling a paid order", () => {
       receipt: row.id,
       notes: { orderId: order().id },
     });
-    expect(mocks.notifyRefundAccepted).toHaveBeenCalledTimes(1);
+    expect(mocks.notifyOrderCancelled).toHaveBeenCalledTimes(1);
+    expect(mocks.notifyOrderCancelled).toHaveBeenCalledWith(order().id, {
+      state: "started",
+      amount: "INR 999.00",
+    });
+    expect(mocks.notifyRefundAccepted).not.toHaveBeenCalled();
     expect(mocks.remove).toHaveBeenCalled();
     await expect(cancel()).rejects.toThrow("already cancelled");
     expect(razorpayFake.posts).toHaveLength(1);
@@ -341,12 +350,16 @@ describe("an unclear or refused answer from Razorpay", () => {
       expect(result.refund).toMatchObject({ status: "REQUESTED" });
       expect(order().refundedAmount.toFixed(2)).toBe("0.00");
       expect(mocks.notifyRefundAccepted).not.toHaveBeenCalled();
+      expect(mocks.notifyOrderCancelled).toHaveBeenCalledWith(order().id, {
+        state: "waiting",
+      });
 
       expect(await sweepRefunds(later())).toBe(1);
       expect(razorpayFake.posts).toHaveLength(2);
       expect(razorpayFake.posts[1]).toEqual(razorpayFake.posts[0]);
       expect(razorpayFake.refunds).toHaveLength(1);
       expect(db.refunds[0]!.status).toBe("PROCESSED");
+      expect(mocks.notifyOrderCancelled).toHaveBeenCalledTimes(1);
       expect(mocks.notifyRefundAccepted).toHaveBeenCalledTimes(1);
     }
   );
@@ -397,7 +410,7 @@ describe("an unclear or refused answer from Razorpay", () => {
     razorpayFake.next = ["pending"];
     await cancel();
     expect(order().refundedAmount.toFixed(2)).toBe("999.00");
-    expect(mocks.notifyRefundAccepted).toHaveBeenCalledTimes(1);
+    expect(mocks.notifyOrderCancelled).toHaveBeenCalledTimes(1);
     razorpayFake.refunds[0]!.status = "failed";
     await sweepRefunds(new Date(Date.now() + 2 * 3_600_000));
     expect(db.refunds[0]!.status).toBe("FAILED");
@@ -559,5 +572,206 @@ describe("disputes", () => {
     await send("won");
     expect(db.refunds).toHaveLength(0);
     expect(order().disputeStatus).toBe("won");
+  });
+});
+
+describe("refunds made at Razorpay that the ledger does not know", () => {
+  const outside = (amount: number, status = "processed") =>
+    razorpayFake.refunds.push({
+      id: `rfnd_ext_${amount}`,
+      payment_id: "pay_1",
+      amount,
+      status,
+    });
+  const refund = (input: { amount?: string; alreadyRefunded: string }) =>
+    refundOrder(order().id, { reason, ...input }, ADMIN);
+  const noAnswer = async () => ({
+    ok: false,
+    status: 503,
+    json: async () => ({}),
+  });
+
+  it("is recorded and nothing is sent until the screen is reloaded", async () => {
+    addOrder({ status: "DELIVERED" });
+    outside(40000);
+    await expect(
+      refund({ amount: "600", alreadyRefunded: "0" })
+    ).rejects.toThrow("Reload");
+    expect(razorpayFake.posts).toHaveLength(0);
+    expect(db.refunds).toHaveLength(1);
+    expect(db.refunds[0]).toMatchObject({ source: "RAZORPAY" });
+    expect(order().refundedAmount.toFixed(2)).toBe("400.00");
+
+    await refund({ alreadyRefunded: "400" });
+    expect(razorpayFake.posts[0]!.body.amount).toBe(59900);
+    expect(order().refundedAmount.toFixed(2)).toBe("999.00");
+  });
+
+  it("found only at sending time, the request is not sent", async () => {
+    addOrder({ status: "DELIVERED" });
+    outside(40000);
+    // The first look (before the request is made) gets no answer.
+    fetchFake.mockImplementationOnce(noAnswer);
+    await expect(
+      refund({ amount: "600", alreadyRefunded: "0" })
+    ).rejects.toThrow("nothing was sent");
+    expect(razorpayFake.posts).toHaveLength(0);
+    const own = db.refunds.find((r) => r.source === "ADMIN")!;
+    expect(own.status).toBe("FAILED");
+    expect(own.closedAt).toBeInstanceOf(Date);
+  });
+
+  it.each([
+    ["before", 0],
+    ["while sending", 1],
+  ])("cancel refunds only what is left (found %s)", async (_when, misses) => {
+    addOrder();
+    outside(40000);
+    if (misses) fetchFake.mockImplementationOnce(noAnswer);
+    const result = await cancel();
+    expect(razorpayFake.posts).toHaveLength(1);
+    expect(razorpayFake.posts[0]!.body.amount).toBe(59900);
+    expect(result.refund).toMatchObject({
+      status: "PROCESSED",
+      amount: "599.00",
+    });
+    expect(order().refundedAmount.toFixed(2)).toBe("999.00");
+    expect(mocks.notifyOrderCancelled).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancel of a fully refunded order sends nothing and still tells the customer", async () => {
+    addOrder();
+    outside(99900, "pending");
+    const result = await cancel();
+    expect(result.refund).toBeNull();
+    expect(razorpayFake.posts).toHaveLength(0);
+    expect(mocks.notifyOrderCancelled).toHaveBeenCalledWith(order().id, {
+      state: "refunded",
+      amount: "INR 999.00",
+    });
+  });
+});
+
+describe("telling the customer about a cancellation", () => {
+  it("says the refund is still to come when Razorpay refuses, once", async () => {
+    addOrder();
+    razorpayFake.next = ["400"];
+    await cancel();
+    await sweepRefunds(later());
+    expect(mocks.notifyOrderCancelled).toHaveBeenCalledTimes(1);
+    expect(mocks.notifyOrderCancelled).toHaveBeenCalledWith(order().id, {
+      state: "waiting",
+    });
+    // A later refund that works is announced by its own mail.
+    await refundOrder(order().id, { alreadyRefunded: "0", reason }, ADMIN);
+    expect(mocks.notifyRefundAccepted).toHaveBeenCalledTimes(1);
+  });
+
+  it("the sweep tells a customer who was never told", async () => {
+    addOrder({
+      status: "CANCELLED",
+      cancelledAt: new Date(Date.now() - 10 * 60_000),
+    });
+    await sweepRefunds();
+    await sweepRefunds();
+    expect(mocks.notifyOrderCancelled).toHaveBeenCalledTimes(1);
+    expect(mocks.notifyOrderCancelled).toHaveBeenCalledWith(order().id, {
+      state: "none",
+    });
+  });
+});
+
+describe("the coupon when the courier shows the booking as cancelled", () => {
+  const cancelled = {
+    status: "SHIPROCKET_FAILED",
+    awbNumber: "A1",
+    trackingStatus: "CANCELED",
+  };
+  it.each([
+    ["before the parcel left", {}, {}, "RELEASED"],
+    [
+      "cancelled by us in the panel",
+      { shippedAt: new Date() },
+      { courierCancelled: true },
+      "RELEASED",
+    ],
+    [
+      "between two presses",
+      { shippedAt: new Date(), cancelRequestedAt: new Date(0) },
+      {},
+      "RELEASED",
+    ],
+    ["by the courier after pickup", { shippedAt: new Date() }, {}, "REDEEMED"],
+  ])("%s", async (_name, data, input, expected) => {
+    addOrder({ ...cancelled, ...data });
+    db.redemptions.push({ orderId: order().id, status: "REDEEMED" });
+    await cancel(input);
+    expect(db.redemptions[0]!.status).toBe(expected);
+  });
+});
+
+describe("failed and unanswered requests", () => {
+  it("an accepted refund settles an earlier failed one", async () => {
+    addOrder({ status: "DELIVERED" });
+    razorpayFake.next = ["400"];
+    await refundOrder(
+      order().id,
+      { amount: "100", alreadyRefunded: "0", reason },
+      ADMIN
+    );
+    expect(db.refunds[0]!.closedAt).toBeNull();
+    await refundOrder(
+      order().id,
+      { amount: "50", alreadyRefunded: "0", reason },
+      ADMIN
+    );
+    expect(db.refunds[0]!.closedAt).toBeInstanceOf(Date);
+  });
+
+  it("an admin can close a failed refund, once", async () => {
+    addOrder({ status: "DELIVERED" });
+    razorpayFake.next = ["400"];
+    await refundOrder(order().id, { alreadyRefunded: "0", reason }, ADMIN);
+    const id = db.refunds[0]!.id;
+    const result = await closeFailedRefund(
+      order().id,
+      id,
+      "Paid by bank transfer",
+      ADMIN
+    );
+    expect(result.refund.closedAt).toBeInstanceOf(Date);
+    expect(db.refunds[0]!.failureReason).toContain("Paid by bank transfer");
+    await expect(
+      closeFailedRefund(order().id, id, "again", ADMIN)
+    ).rejects.toThrow("Only a failed");
+    await expect(
+      closeFailedRefund("other", id, "x y z", ADMIN)
+    ).rejects.toThrow("not found");
+  });
+
+  it("a request never answered is given up after three days", async () => {
+    addOrder();
+    razorpayFake.listDown = true;
+    await cancel();
+    db.refunds[0]!.createdAt = new Date(Date.now() - 4 * 24 * 3_600_000);
+    await sweepRefunds(later());
+    expect(db.refunds[0]!.status).toBe("FAILED");
+  });
+
+  it("records a refund reported before the payment was processed", async () => {
+    addOrder({ status: "CREATED", razorpayPaymentId: null });
+    await handleRefundEvent(
+      "refund.processed",
+      "e",
+      {
+        id: "rfnd_early",
+        payment_id: "pay_1",
+        amount: 99900,
+        status: "processed",
+      },
+      { id: "pay_1", order_id: "order_1", captured: true } as never
+    );
+    expect(db.refunds).toHaveLength(1);
+    expect(order().refundedAmount.toFixed(2)).toBe("999.00");
   });
 });

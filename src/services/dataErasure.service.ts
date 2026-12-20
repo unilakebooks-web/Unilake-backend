@@ -243,8 +243,15 @@ async function databaseBlockers(
   // Money still on its way back: the order and its email stay until it arrived.
   const refunds = await db.orderRefund.findMany({
     where: {
-      orderId: { in: orders.map((order) => order.id) },
-      status: { in: ["REQUESTED", "PENDING", "FAILED"] },
+      // An order Razorpay shows as paid back in full is settled, here as in the preview.
+      orderId: {
+        in: orders.filter((o) => !settled.has(orderStateKey(o))).map((o) => o.id),
+      },
+      // Closed: a later refund succeeded, or an admin noted that nothing more is needed.
+      OR: [
+        { status: { in: ["REQUESTED", "PENDING"] } },
+        { status: "FAILED", closedAt: null },
+      ],
     },
     select: {
       orderId: true,
@@ -671,6 +678,15 @@ async function eraseRecords(
     await tx.order.updateMany({
       where: { id: { in: orderIds } },
       data: { ...person, pdfDownloadUrl: null, pdfDownloadExpiry: null },
+    });
+    // Free text an admin or Razorpay wrote about a cancellation or refund may name the person.
+    await tx.order.updateMany({
+      where: { id: { in: orderIds }, cancelReason: { not: null } },
+      data: { cancelReason: null },
+    });
+    await tx.orderRefund.updateMany({
+      where: { orderId: { in: orderIds } },
+      data: { reason: null, failureReason: null },
     });
     await tx.orderAddressChange.updateMany({
       where: { orderId: { in: orderIds } },

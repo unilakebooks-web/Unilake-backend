@@ -6,23 +6,15 @@ import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import type { RazorpayRefund } from "../lib/razorpayRefunds.js";
-import { currencyExponent } from "../lib/razorpay.js";
 import { unrefundedAmount } from "../utils/refundState.js";
 import {
   emailRefundOnce,
+  fromSmallestUnit,
   lockOrder,
   recomputeRefunded,
   refundMove,
   refundStatusOf,
 } from "./refund.service.js";
-
-/** What Razorpay holds in its smallest unit, back in major units (the reverse of toSmallestUnit). */
-export function fromSmallestUnit(
-  amount: number,
-  currency: string
-): Prisma.Decimal {
-  return new Prisma.Decimal(amount).div(10 ** currencyExponent(currency));
-}
 
 type PaymentEntity = { id?: string; order_id?: string; captured?: boolean };
 
@@ -96,7 +88,13 @@ export async function handleRefundEvent(
     return;
   }
   await linkEvent(eventId, order.id);
-  if (order.razorpayPaymentId !== paymentId) {
+  // The refund can be reported before the payment itself was processed here; it is still
+  // recorded, or it would be lost.
+  const beforeCapture =
+    !order.razorpayPaymentId &&
+    !!payment?.order_id &&
+    order.razorpayOrderId === payment.order_id;
+  if (order.razorpayPaymentId !== paymentId && !beforeCapture) {
     // Money of a second payment: the order's own sale is unchanged.
     logger.error(
       { eventId, paymentId, orderId: order.id, refundId: refund.id },

@@ -53,6 +53,7 @@ export function refundView(row: OrderRefund) {
     requestedById: row.requestedById,
     createdAt: row.createdAt,
     processedAt: row.processedAt,
+    closedAt: row.closedAt,
   };
 }
 
@@ -72,6 +73,7 @@ export function cancelPlan(order: {
   trackingStatus?: string | null;
   awbNumber?: string | null;
   shiprocketOrderId?: string | null;
+  shippedAt?: Date | null;
 }): CancelPlan {
   const booked = (): CancelPlan => ({
     action: "cancel",
@@ -106,8 +108,12 @@ export function cancelPlan(order: {
         trackingStatus: order.trackingStatus,
       };
       if (deliveredAfterFailure(statusOfOrder)) return afterShipping;
-      if (courierOutcome(order.trackingStatus)) {
-        return { action: "cancel", courier: "none", releaseCoupon: false };
+      const outcome = courierOutcome(order.trackingStatus);
+      if (outcome) {
+        // A booking cancelled before the courier took the parcel (usually by us, in the
+        // courier's panel) gives the coupon back. A parcel returned or lost does not.
+        const neverLeft = outcome === "CANCELLED" && !order.shippedAt;
+        return { action: "cancel", courier: "none", releaseCoupon: neverLeft };
       }
       // An AWB with a scan we do not know: the courier has the parcel.
       return order.awbNumber ? afterShipping : booked();

@@ -173,3 +173,7 @@ export const refundOrderBodySchema = z.object({
   alreadyRefunded: moneyText, // the total the screen showed, so a stale screen is refused
   reason: reasonField,
 });
+
+export const closeRefundBodySchema = z.object({
+  reason: reasonField, // why nothing more is needed for this failed refund
+});

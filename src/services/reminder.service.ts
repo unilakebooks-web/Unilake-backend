@@ -315,6 +315,7 @@ async function bookBases(
     db.order.findMany({
       where: {
         status: AWAITING_CUSTOMER_PRINT.orderStatus,
+        cancelRequestedAt: null,
         updatedAt: {
           gte: new Date(
             now.getTime() - maxOffset * HOUR_MS - CATCH_UP_WINDOW_MS
@@ -381,6 +382,8 @@ async function reviewBases(
       select: {
         id: true,
         deliveredAt: true,
+        amount: true,
+        refundedAmount: true,
         notificationEmail: true,
         orderSession: ORDER_SESSION_SELECT,
       },
@@ -389,7 +392,11 @@ async function reviewBases(
       ...(afterId ? { cursor: { id: afterId }, skip: 1 } : {}),
     })
   );
-  return orders.flatMap((o) =>
+  // No review is asked for a book whose money was all given back.
+  const kept = orders.filter(
+    (o) => !o.refundedAmount?.gt(0) || o.refundedAmount.lt(o.amount)
+  );
+  return kept.flatMap((o) =>
     o.deliveredAt
       ? [
           {
@@ -919,6 +926,7 @@ export async function purgeOldEmailRows(now: Date): Promise<void> {
       : await prisma.order.findMany({
           where: {
             status: AWAITING_CUSTOMER_PRINT.orderStatus,
+            cancelRequestedAt: null,
             orderSessionId: { in: oldBookRows.map((r) => r.orderSessionId) },
           },
           select: { orderSessionId: true },

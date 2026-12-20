@@ -28,6 +28,7 @@ import { isCancelLocked } from "../utils/refundState.js";
 import { notifyAwbGenerated, notifyOrderDelivered } from "./notification.service.js";
 import {
   courierEndedShipment,
+  courierOutcome,
   keepsStoredOutcome,
   normaliseWord,
 } from "../utils/courierOutcome.js";
@@ -308,6 +309,29 @@ export async function createShipmentForSession(
 }
 
 /**
+ * A cancellation started while the AWB was being assigned: take the booking back. If that
+ * fails the AWB is recorded, so the cancellation asks for it to be cancelled in the panel.
+ */
+async function cancelBookingAfterAssign(
+  orderId: string,
+  shiprocketOrderId: string,
+  awbNumber: string
+): Promise<void> {
+  try {
+    await shiprocketCancelOrder({ shiprocketOrderIds: [shiprocketOrderId] });
+  } catch (err) {
+    logger.error(
+      { err, orderId, shiprocketOrderId, awbNumber },
+      "[Shiprocket Service] A booking of a cancelled order may still be live, cancel it in the Shiprocket panel"
+    );
+    await prisma.order.update({
+      where: { id: orderId },
+      data: { awbNumber, courierCancelFailedAt: new Date() },
+    });
+  }
+}
+
+/**
  * The order was cancelled while the courier was booking it: take the booking back. Never
  * fails the job; a failure is logged for the team.
  */
@@ -327,6 +351,8 @@ async function cancelBookingOfCancelledOrder(
       { err, orderId, shiprocketOrderId },
       "[Shiprocket Service] A booking of a cancelled order may still be live, cancel it in the Shiprocket panel"
     );
+    // Puts it on the admin attention list. A raw statement leaves updatedAt alone.
+    await prisma.$executeRaw`UPDATE "orders" SET "courierCancelFailedAt" = ${new Date()} WHERE "id" = ${orderId}`;
   }
 }
 
@@ -669,8 +695,9 @@ export async function pushDimensionsAssignAwbAndSchedulePickup(
     shipmentId: order.shiprocketShipmentId,
   });
 
-  await prisma.order.update({
-    where: { id: orderId },
+  // Guarded: a cancellation started while the courier was assigning the AWB wins.
+  const written = await prisma.order.updateMany({
+    where: { id: orderId, cancelRequestedAt: null },
     data: {
       awbNumber: awbResult.awbCode,
       courierId: awbResult.courierId,
@@ -683,6 +710,12 @@ export async function pushDimensionsAssignAwbAndSchedulePickup(
       trackingUrl: buildShiprocketTrackingUrl(awbResult.awbCode),
     },
   });
+  if (written.count !== 1) {
+    await cancelBookingAfterAssign(orderId, order.shiprocketOrderId, awbResult.awbCode);
+    throw new ConflictError(
+      `Order ${orderId} is cancelled or being cancelled, the booking was taken back`
+    );
+  }
 
   logger.info(
     { orderId, awbCode: awbResult.awbCode, courierName: awbResult.courierName },
@@ -1204,7 +1237,11 @@ export async function refreshTrackingForOrder(
     }
 
     // Conditional: shippedAt (only if currently null AND Shiprocket has it).
-    if (order.shippedAt === null && shiprocket.pickupDate !== null) {
+    // A booking cancelled before it left has a planned pickup date but was never shipped.
+    const neverLeft =
+      courierOutcome(rawStatus) === "CANCELLED" &&
+      (order.status === "READY_TO_SHIP" || order.status === "SHIPROCKET_FAILED");
+    if (order.shippedAt === null && shiprocket.pickupDate !== null && !neverLeft) {
       const flip = await tx.order.updateMany({
         where: { id: orderId, shippedAt: null },
         data: { shippedAt: shiprocket.pickupDate },
