@@ -537,8 +537,13 @@ export async function updateCoupon(
       }
 
       // The total limit cannot be set below the uses already counted: redeemed ones
-      // and reservations still inside the window.
-      if (data.usageLimit !== undefined && merged.usageLimit !== null) {
+      // and reservations still inside the window. An unchanged limit always saves: the uses
+      // can already exceed it, when a payment made within its hold was processed late.
+      if (
+        data.usageLimit !== undefined &&
+        merged.usageLimit !== null &&
+        merged.usageLimit !== existing.usageLimit
+      ) {
         const counted = await tx.couponRedemption.count({
           where: {
             couponId: id,

@@ -16,7 +16,10 @@ export const WS_MAX_TOTAL = 200;
 
 // Per visitor address (only when WS_LIMIT_IP is "on"): connection attempts
 // in a rolling window, counted before the database is asked anything.
-export const WS_MAX_ATTEMPTS_PER_ADDRESS = 10;
+// One open page retries about six times in its first minute if the connection
+// keeps failing, and several phones can share an address. A refused page still
+// shows progress by asking the server every few seconds.
+export const WS_MAX_ATTEMPTS_PER_ADDRESS = 30;
 export const WS_ATTEMPT_WINDOW_MS = 60 * 1000;
 
 // Dead connections (closed laptops, lost networks) are dropped when they stop answering.

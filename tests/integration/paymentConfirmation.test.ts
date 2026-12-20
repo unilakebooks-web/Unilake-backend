@@ -24,6 +24,14 @@ import {
 } from "../../src/services/paymentConfirmation.service.js";
 import { AppError } from "../../src/utils/errors.js";
 
+// Sending a replaced payment back is covered with fakes (tests/unit/replacedPayment.test.ts): no refund call leaves here.
+const replaced = vi.hoisted(() => ({
+  refundReplacedPayment: vi.fn(async () => undefined),
+  recordExtraPaymentRefundEvent: vi.fn(async () => false),
+  sweepExtraPaymentRefunds: vi.fn(async () => 0),
+}));
+vi.mock("../../src/services/extraPayment.service.js", () => replaced);
+
 const MARK = "__vitest_payconf__";
 const RUN = Math.random().toString(36).slice(2, 8);
 const COMIC_ID = "00000000-0000-4000-8000-000000000100";
@@ -216,7 +224,7 @@ describe("confirming a payment from the customer's page", () => {
     expect(spy).toHaveBeenCalledTimes(1);
   });
 
-  it("reports but never applies a payment on a superseded Razorpay order", async () => {
+  it("never applies a payment on a superseded Razorpay order, and sends it back", async () => {
     const { sessionId, orderId } = await makeOrder({
       superseded: [`order_old_${MARK}_${RUN}`],
     });
@@ -232,6 +240,9 @@ describe("confirming a payment from the customer's page", () => {
     expect(result.confirmed).toBe(false);
     expect(spy).toHaveBeenCalledTimes(2); // the current order, then the replaced one
     expect((await state(orderId, sessionId)).order.status).toBe("CREATED");
+    expect(replaced.refundReplacedPayment).toHaveBeenCalledWith(
+      expect.objectContaining({ orderId, razorpayOrderId: `order_old_${MARK}_${RUN}`, amount: 99900 })
+    );
   });
 
   it("runs the paid steps again for an order that is PAID while its session is still PAID", async () => {

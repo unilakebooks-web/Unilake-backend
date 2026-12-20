@@ -34,11 +34,14 @@ import { createContactEnquirySchema } from "../../src/validators/contactEnquiry.
 import {
   FORM_BUSY_MESSAGE,
   FORM_DAILY_CAP,
+  FORM_STALE_MESSAGE,
+  USAGE_LIMITS,
 } from "../../src/config/usageLimits.js";
 
 const feedbackBody = (extra: Record<string, unknown> = {}) => ({
   name: "Asha",
   message: "More animal stories please",
+  formAgeMs: 9000,
   ...extra,
 });
 
@@ -158,26 +161,37 @@ describe("guardForm discards scripts quietly", () => {
       feedbackBody({ formAgeMs: 1000, confirm_ref: "  " })
     );
     expect(next).toHaveBeenCalledWith();
-    expect(req.body).toEqual(feedbackBody());
+    expect(req.body).toEqual({
+      name: "Asha",
+      message: "More animal stories please",
+    });
   });
 
-  it("lets an older page that sends neither field through", async () => {
-    const { next } = await run("feedbackForm", feedbackBody());
-    expect(next).toHaveBeenCalledWith();
+  it("tells a sender without the open time to refresh, and counts nothing", async () => {
+    const { next, res } = await run(
+      "feedbackForm",
+      feedbackBody({ formAgeMs: undefined })
+    );
+    expect(next.mock.calls[0]![0]).toMatchObject({
+      statusCode: 400,
+      message: FORM_STALE_MESSAGE,
+    });
+    expect(res.status).not.toHaveBeenCalled();
+    expect(store.counts.size).toBe(0);
   });
 });
 
 describe("guardForm limits", () => {
   it("does not count addresses while the address switch is off", async () => {
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i <= USAGE_LIMITS.feedbackForm.max; i++) {
       const { next } = await run("feedbackForm", feedbackBody());
       expect(next).toHaveBeenCalledWith();
     }
   });
 
-  it("allows 5 an hour from one address and refuses the 6th when the switch is on", async () => {
+  it("allows the hourly number from one address and refuses the next when the switch is on", async () => {
     settings.usageLimitIpEnabled = true;
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < USAGE_LIMITS.feedbackForm.max; i++) {
       const { next } = await run("feedbackForm", feedbackBody());
       expect(next).toHaveBeenCalledWith();
     }
@@ -192,7 +206,7 @@ describe("guardForm limits", () => {
 
   it("counts different addresses and different forms separately", async () => {
     settings.usageLimitIpEnabled = true;
-    for (let i = 0; i < 5; i++) await run("feedbackForm", feedbackBody());
+    for (let i = 0; i < USAGE_LIMITS.feedbackForm.max; i++) await run("feedbackForm", feedbackBody());
     const other = await run("feedbackForm", feedbackBody(), "5.6.7.8");
     expect(other.next).toHaveBeenCalledWith();
     const contact = await run("contactForm", feedbackBody());
@@ -201,7 +215,7 @@ describe("guardForm limits", () => {
 
   it("treats the same IPv6 network as one address", async () => {
     settings.usageLimitIpEnabled = true;
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < USAGE_LIMITS.feedbackForm.max; i++) {
       await run("feedbackForm", feedbackBody(), `2001:db8:1:2:${i}::1`);
     }
     const { next } = await run(

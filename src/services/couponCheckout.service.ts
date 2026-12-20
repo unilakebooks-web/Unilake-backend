@@ -54,8 +54,9 @@ import { REVENUE_STATUSES } from "../config/stats.js";
 //     enforced by counting redemption rows under that lock, so two customers
 //     can never both take the last use.
 //   - A reservation older than the window stops counting (no background job).
-//   - The payment turns it into REDEEMED, whatever its state: the customer has
-//     already paid the discounted price.
+//   - The payment turns it into REDEEMED. A payment after the window is honoured
+//     only while the coupon's limits still have room; otherwise the caller
+//     cancels the order and refunds it in full.
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
@@ -773,14 +774,21 @@ export async function releasePaidCouponInTx(
 
 /**
  * Called from the payment-captured transaction, only by the delivery that flips
- * the order to PAID. Turns the order's reservation into a redemption, even one
- * that lapsed: the customer has already paid the discounted price. A RELEASED
+ * the order to PAID. Turns the order's reservation into a redemption. A RELEASED
  * use (coupon removed, full price paid) is left alone. DB writes only.
+ *
+ * A lapsed reservation no longer held its use, so others may have taken it. If
+ * the payment was made after the hold ended and a limit is full now, the use is
+ * released and "over_limit" is returned: the caller must cancel the order and
+ * refund it in the same transaction. A payment made within the hold is honoured
+ * however late it is processed. `paidAt` is Razorpay's time of the payment;
+ * without it the time of processing is used.
  */
 export async function redeemCouponInTx(
   tx: Prisma.TransactionClient,
-  orderId: string
-) {
+  orderId: string,
+  paidAt?: Date
+): Promise<"over_limit" | void> {
   const redemption = await tx.couponRedemption.findUnique({
     where: { orderId },
   });
@@ -788,7 +796,10 @@ export async function redeemCouponInTx(
   // at full price: it must not be counted as a use of the coupon.
   if (!redemption || redemption.status !== "RESERVED") return;
 
-  const lapsed = redemption.createdAt <= reservationCutoff(new Date());
+  if (await lapsedUseIsOverLimit(tx, redemption, paidAt)) {
+    await releaseCouponInTx(tx, orderId, "paid after the hold lapsed, limit reached");
+    return "over_limit";
+  }
 
   await tx.couponRedemption.updateMany({
     where: { orderId, status: "RESERVED" },
@@ -799,16 +810,60 @@ export async function redeemCouponInTx(
       releaseReason: null,
     },
   });
+}
 
-  if (lapsed) {
-    logger.warn(
-      {
-        orderId,
-        couponId: redemption.couponId,
-      },
-      "Coupon redeemed by a payment after its reservation had lapsed; its usage limit may now be exceeded"
-    );
-  }
+/**
+ * Whether a reservation had lapsed when it was paid and a limit of its coupon is now full,
+ * counted as checkout counts it. Takes the coupon's row lock before reading the
+ * clock, so a customer reserving at the same moment either sees this use as
+ * redeemed or is seen here. A payment made within the hold is not counted
+ * against the limits: if it is processed after the hold ended, others may have
+ * taken the use meanwhile, and the coupon then ends up over its limit.
+ */
+async function lapsedUseIsOverLimit(
+  tx: Prisma.TransactionClient,
+  redemption: {
+    couponId: string;
+    orderId: string;
+    userId: string;
+    createdAt: Date;
+  },
+  paidAt: Date | undefined
+): Promise<boolean> {
+  const { couponId, orderId, userId, createdAt } = redemption;
+
+  await tx.$queryRaw`SELECT id FROM coupons WHERE id = ${couponId} FOR UPDATE`;
+  const now = new Date();
+  if (createdAt > reservationCutoff(paidAt ?? now)) return false;
+
+  const limits = await tx.coupon.findUniqueOrThrow({
+    where: { id: couponId },
+    select: { usageLimit: true, perCustomerLimit: true },
+  });
+  if (limits.usageLimit === null && limits.perCustomerLimit === null)
+    return false;
+
+  const order = await tx.order.findUniqueOrThrow({
+    where: { id: orderId },
+    select: { shippingPhone: true },
+  });
+  const phoneOrderIds = await orderIdsWithSamePhone(tx, order.shippingPhone);
+  const { totalUses, userUses } = await countUses(
+    tx,
+    couponId,
+    userId,
+    now,
+    orderId,
+    phoneOrderIds
+  );
+  const over =
+    (limits.usageLimit !== null && totalUses >= limits.usageLimit) ||
+    (limits.perCustomerLimit !== null && userUses >= limits.perCustomerLimit);
+  logger.warn(
+    { orderId, couponId, over },
+    "Coupon order paid after its reservation had lapsed"
+  );
+  return over;
 }
 
 /** The order that an earlier (replaced) Razorpay order belonged to, if any. */

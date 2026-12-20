@@ -1,7 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { config } from "../config/env.js";
 import {
-  TOO_MANY_REQUESTS_MESSAGE,
+  tooManyRequestsMessage,
   USAGE_LIMITS,
   type UsageLimitName,
 } from "../config/usageLimits.js";
@@ -25,7 +25,7 @@ export const limitUsage = (name: UsageLimitName) => {
       if (!result.allowed) {
         return next(
           new TooManyRequestsError(
-            TOO_MANY_REQUESTS_MESSAGE,
+            tooManyRequestsMessage(result.retryAfterSeconds),
             result.retryAfterSeconds
           )
         );

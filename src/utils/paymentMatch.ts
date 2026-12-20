@@ -5,6 +5,8 @@ export interface PaymentFields {
   amount?: unknown;
   currency?: unknown;
   amount_refunded?: unknown;
+  /** When the payment was made, in seconds. */
+  created_at?: unknown;
 }
 
 /** The fields of our order the payment is compared with. */
@@ -46,4 +48,12 @@ export function paymentMatchesOrder(
     asNumber(payment.amount) === expected &&
     refunded === 0
   );
+}
+
+/** When Razorpay says the payment was made. Undefined when it does not say. Only for data that came from Razorpay. */
+export function paymentMadeAt(payment: PaymentFields): Date | undefined {
+  const seconds = payment.created_at;
+  return typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
+    ? new Date(seconds * 1000)
+    : undefined;
 }

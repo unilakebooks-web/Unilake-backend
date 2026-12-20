@@ -17,13 +17,15 @@ import webhookRouter from "./routes/webhooks.js";
 import internalRouter from "./routes/internal.js";
 import { isAllowedOrigin, isCrossSiteRequest, isForeignWrite } from "./utils/corsOrigin.js";
 import { config } from "./config/env.js";
+import { TRUSTED_PROXY_HOPS } from "./utils/clientAddress.js";
+import { authClientAddress } from "./middlewares/authClientAddress.js";
 
 (BigInt.prototype as any).toJSON = function () {
   return this.toString();
 };
 
 const app = express();
-app.set("trust proxy", 1);
+app.set("trust proxy", TRUSTED_PROXY_HOPS);
 
 // app.use(
 //   pinoHttp({
@@ -63,7 +65,7 @@ app.use(
   })
 );
 app.use(helmet());
-app.all("/api/auth/*splat", toNodeHandler(auth));
+app.all("/api/auth/*splat", authClientAddress, toNodeHandler(auth));
 
 // Webhooks must be mounted BEFORE express.json() so signature verification
 // can read the exact raw bytes as sent by the provider. Same pattern as Better Auth.

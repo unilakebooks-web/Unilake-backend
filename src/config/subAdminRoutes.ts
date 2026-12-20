@@ -1,4 +1,4 @@
-// The only /api/admin routes a SUB_ADMIN may use: the order routes. Everything else is
+// The only /api/admin routes a SUB_ADMIN may use: the order routes and the unread order count. Everything else is
 // closed to a sub-admin by default, so a route added later stays closed until it is listed here on
 // purpose. requireStaff reads this list; tests/integration/adminRouteWalk.test.ts proves it against
 // every route the admin router really registers.
@@ -36,6 +36,8 @@ export const SUB_ADMIN_ROUTES: StaffRoute[] = [
   staffRoute("PATCH", `/orders/${ID}/shipping-address`),
   staffRoute("POST", `/orders/${ID}/shipping-address/retry-sync`),
   staffRoute("PATCH", `/orders/${ID}/notification-email`),
+  staffRoute("GET", "/unread"),
+  staffRoute("POST", "/unread/orders/seen"),
 ];
 
 /** True when a SUB_ADMIN may call this method and path (the path as seen below the /api/admin mount). */

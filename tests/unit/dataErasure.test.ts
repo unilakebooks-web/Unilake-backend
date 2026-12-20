@@ -88,6 +88,7 @@ vi.mock("../../src/lib/prisma.js", () => {
       findMany: vi.fn(async () => []),
       updateMany: write("orderRefund.updateMany"),
     },
+    extraPaymentRefund: { updateMany: write("extraPaymentRefund.updateMany") },
     order: {
       findMany: vi.fn(async () =>
         world.inTransaction && world.ordersUnderLock
@@ -281,6 +282,19 @@ describe("runErasure: the whole run", () => {
     expect(mail.erased).toHaveBeenCalledWith("parent@example.com", []);
   });
 
+  it("deletes a print PDF from the private bucket", async () => {
+    r2.objectExists.mockImplementation(async (bucket: string, key: string) =>
+      world.exists.has(`${bucket}:${key}`)
+    );
+    r2.deleteKeyChecked.mockImplementation(async (bucket: string, key: string) => {
+      world.exists.delete(`${bucket}:${key}`);
+    });
+    world.exists.add(`private:pdfs/${S1}.pdf`);
+    await expect(runErasure("req-1", deps)).resolves.toEqual({ status: "DONE" });
+    expect(r2.deleteKeyChecked).toHaveBeenCalledWith("private", `pdfs/${S1}.pdf`);
+    expect(r2.deleteKeyChecked).toHaveBeenCalledTimes(1);
+  });
+
   it("takes only personal columns off orders: no amount, date, number, state, city or pin code", async () => {
     await runErasure("req-1", deps);
     const [{ data }] = writesOf("order.updateMany");
@@ -308,6 +322,7 @@ describe("runErasure: the whole run", () => {
     expect(withOrder.data).toMatchObject({
       childName: null,
       age: null,
+      birthMonth: null,
       rawPhotoUrls: [],
       bestPhotoUrl: null,
     });
@@ -973,6 +988,11 @@ describe("an unfinished refund", () => {
     expect(writesOf("orderRefund.updateMany")[0].data).toEqual({
       reason: null,
       failureReason: null,
+    });
+    // The refunds of replaced payments too: an admin's closing note sits in their failure reason.
+    expect(writesOf("extraPaymentRefund.updateMany")[0]).toMatchObject({
+      where: { orderId: { in: expect.any(Array) } },
+      data: { failureReason: null },
     });
     expect(
       writesOf("order.updateMany").some((w) => w.data.cancelReason === null)

@@ -109,16 +109,20 @@ const THUMBNAIL_WEBP_QUALITY = 82;
  * dropped, so a phone photo does not come out sideways.
  *
  * @param buffer - The uploaded file, as read back from R2
+ * @param maxEdge - Long edge cap, for a picture drawn larger than a card
  * @returns WebP bytes, ready to upload
  * @throws ValidationError if the bytes are not a readable image
  */
-export const buildThumbnailImage = async (buffer: Buffer): Promise<Buffer> => {
+export const buildThumbnailImage = async (
+  buffer: Buffer,
+  maxEdge = THUMBNAIL_MAX_EDGE
+): Promise<Buffer> => {
   try {
     return await sharp(buffer)
       .rotate()
       .resize({
-        width: THUMBNAIL_MAX_EDGE,
-        height: THUMBNAIL_MAX_EDGE,
+        width: maxEdge,
+        height: maxEdge,
         // "inside" caps the long edge and keeps the aspect ratio: never crops.
         fit: "inside",
         // A small image is not enlarged: that adds bytes and blur for nothing.

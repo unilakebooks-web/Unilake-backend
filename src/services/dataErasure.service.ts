@@ -388,7 +388,12 @@ export async function previewErasure(
   for (const id of sessionIds) {
     photoFiles += await countPrefix("private", `sessions/${id}/`);
     pageFiles += await countPrefix("public", `sessions/${id}/`);
-    if (await objectExists("public", pdfKeyFor(id))) pdfFiles += 1;
+    // Print PDFs are private; one not yet moved is still in the public bucket.
+    if (
+      (await objectExists("public", pdfKeyFor(id))) ||
+      (await objectExists("private", pdfKeyFor(id)))
+    )
+      pdfFiles += 1;
   }
 
   return {
@@ -521,14 +526,20 @@ async function deleteBookFiles(sessionIds: string[]): Promise<number> {
     deleted += await deletePrefix("private", folder);
     deleted += await deletePrefix("public", folder);
     const pdf = pdfKeyFor(id);
-    if (await objectExists("public", pdf)) {
-      await deleteKeyChecked("public", pdf);
-      deleted += 1;
+    for (const bucket of ["public", "private"] as const) {
+      if (await objectExists(bucket, pdf)) {
+        await deleteKeyChecked(bucket, pdf);
+        deleted += 1;
+      }
     }
     const left =
       (await countPrefix("private", folder)) +
       (await countPrefix("public", folder));
-    if (left > 0 || (await objectExists("public", pdf))) {
+    if (
+      left > 0 ||
+      (await objectExists("public", pdf)) ||
+      (await objectExists("private", pdf))
+    ) {
       throw new Error("files are left after deleting");
     }
   }
@@ -543,12 +554,16 @@ async function scrubMessages(
     razorpayOrderId: string | null;
     supersededRazorpayOrderIds: string[];
     awbNumber: string | null;
+    replacedAwbNumbers?: string[];
   }[]
 ): Promise<number> {
   const orderIds = orders.map((o) => o.id);
   if (orderIds.length === 0) return 0;
   const razorpayIds = orders.flatMap(razorpayIdsOf);
-  const awbs = orders.flatMap((o) => (o.awbNumber ? [o.awbNumber] : []));
+  const awbs = orders.flatMap((o) => [
+    ...(o.awbNumber ? [o.awbNumber] : []),
+    ...(o.replacedAwbNumbers ?? []),
+  ]);
   const rows = await tx.$queryRaw<{ id: string; payloadJson: unknown }[]>`
     SELECT "id", "payloadJson" FROM "webhook_events"
     WHERE "orderId" = ANY(${orderIds}::text[])
@@ -627,7 +642,7 @@ async function eraseRecords(
     await tx.$queryRaw`SELECT "id" FROM "order_sessions" WHERE "id" = ANY(${sessionIds}::text[]) FOR UPDATE`;
     const orders = await tx.order.findMany({
       where: { orderSessionId: { in: sessionIds } },
-      select: { ...orderSelect, awbNumber: true },
+      select: { ...orderSelect, awbNumber: true, replacedAwbNumbers: true },
     });
     const blockers = await databaseBlockers(
       subject,
@@ -654,6 +669,7 @@ async function eraseRecords(
       childName: null,
       pronounKey: null,
       age: null,
+      birthMonth: null,
       rawPhotoUrls: [],
       bestPhotoUrl: null,
       photoScoreJson: Prisma.DbNull,
@@ -687,6 +703,11 @@ async function eraseRecords(
     await tx.orderRefund.updateMany({
       where: { orderId: { in: orderIds } },
       data: { reason: null, failureReason: null },
+    });
+    // The admin's closing note is kept with the failure reason, so it goes too.
+    await tx.extraPaymentRefund.updateMany({
+      where: { orderId: { in: orderIds } },
+      data: { failureReason: null },
     });
     await tx.orderAddressChange.updateMany({
       where: { orderId: { in: orderIds } },

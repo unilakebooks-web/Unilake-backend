@@ -15,6 +15,7 @@ import {
   refundMove,
   refundStatusOf,
 } from "./refund.service.js";
+import { recordExtraPaymentRefundEvent } from "./extraPayment.service.js";
 
 type PaymentEntity = { id?: string; order_id?: string; captured?: boolean };
 
@@ -88,21 +89,6 @@ export async function handleRefundEvent(
     return;
   }
   await linkEvent(eventId, order.id);
-  // The refund can be reported before the payment itself was processed here; it is still
-  // recorded, or it would be lost.
-  const beforeCapture =
-    !order.razorpayPaymentId &&
-    !!payment?.order_id &&
-    order.razorpayOrderId === payment.order_id;
-  if (order.razorpayPaymentId !== paymentId && !beforeCapture) {
-    // Money of a second payment: the order's own sale is unchanged.
-    logger.error(
-      { eventId, paymentId, orderId: order.id, refundId: refund.id },
-      "Refund of a payment that is not the order's own, not counted"
-    );
-    return;
-  }
-
   // The event name is the newer word: a "created" message can still say the old status.
   const status =
     eventType === "refund.processed"
@@ -110,6 +96,23 @@ export async function handleRefundEvent(
       : eventType === "refund.failed"
         ? "FAILED"
         : refundStatusOf(refund.status);
+
+  // The refund can be reported before the payment itself was processed here; it is still
+  // recorded, or it would be lost.
+  const beforeCapture =
+    !order.razorpayPaymentId &&
+    !!payment?.order_id &&
+    order.razorpayOrderId === payment.order_id;
+  if (order.razorpayPaymentId !== paymentId && !beforeCapture) {
+    // The refund of a payment on a replaced Razorpay order has its own record.
+    if (await recordExtraPaymentRefundEvent(paymentId, refund, status)) return;
+    // Money of a second payment: the order's own sale is unchanged.
+    logger.error(
+      { eventId, paymentId, orderId: order.id, refundId: refund.id },
+      "Refund of a payment that is not the order's own, not counted"
+    );
+    return;
+  }
 
   const row = await prisma.$transaction(async (tx) => {
     await lockOrder(tx, order.id);

@@ -5,6 +5,7 @@ import {
   getPublicUrl,
   getSignedUploadUrl,
 } from "../lib/r2.js";
+import { optimiseNewUpload, saveOptimised } from "./imageUpload.service.js";
 import { logger } from "../lib/logger.js";
 import { prisma } from "../lib/prisma.js";
 import { ConflictError, NotFoundError } from "../utils/errors.js";
@@ -38,16 +39,17 @@ export const createCountry = async (data: CreateCountryInput) => {
       "Attempting to create new country record..."
     );
 
-    const resolvedFlagUrl = getPublicUrl(data.flagKey);
+    const flag = await optimiseNewUpload(data.flagKey, "flags");
+    const resolvedFlagUrl = getPublicUrl(flag?.key ?? data.flagKey);
 
-    const newCountry = await prisma.country.create({
+    const newCountry = await saveOptimised(flag, prisma.country.create({
       data: {
         code: data.code,
         name: data.name,
         currencyCode: data.currencyCode,
         flagUrl: resolvedFlagUrl, // ⬅️ Map the resolved URL to the Prisma schema field
       },
-    });
+    }));
 
     logger.info({ countryId: newCountry.id }, "Successfully created country");
 
@@ -76,12 +78,13 @@ export const updateCountry = async (
     );
 
     let finalFlagUrl: string | undefined;
+    const flag = await optimiseNewUpload(data.flagKey, "flags");
 
     if (data.flagKey) {
-      finalFlagUrl = getPublicUrl(data.flagKey);
+      finalFlagUrl = getPublicUrl(flag?.key ?? data.flagKey);
     }
 
-    const updatedCountry = await prisma.country.update({
+    const updatedCountry = await saveOptimised(flag, prisma.country.update({
       where: { id: countryId },
       data: {
         ...(data.code !== undefined && { code: data.code }),
@@ -91,7 +94,7 @@ export const updateCountry = async (
         }),
         ...(finalFlagUrl !== undefined && { flagUrl: finalFlagUrl }),
       },
-    });
+    }));
 
     logger.info({ countryId }, "Successfully updated country");
     return updatedCountry;

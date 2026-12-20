@@ -6,6 +6,8 @@ import { SAMPLE_REFUSAL_MESSAGE } from "../config/sample.js";
 import type { Order, OrderSessionStatus } from "../generated/prisma/client.js";
 import { REVENUE_STATUSES } from "../config/stats.js";
 import { applyCapturedPayment } from "./webhook.service.js";
+import { refundReplacedPayment } from "./extraPayment.service.js";
+import { paymentMadeAt } from "../utils/paymentMatch.js";
 
 /**
  * Lets the customer's own page ask "was my payment received?", so an order is
@@ -29,6 +31,8 @@ const RAZORPAY_TIMEOUT_MS = 8_000;
 const RERUN_AFTER_MS = 60_000;
 /** Replaced Razorpay orders looked at per check (the most recent ones). */
 const MAX_SUPERSEDED_LOOKUPS = 3;
+/** The replaced Razorpay orders of a session are looked at again after this long. */
+const SUPERSEDED_RECHECK_MS = 30_000;
 /** Razorpay lookups running at once from this endpoint. */
 const MAX_LOOKUPS_AT_ONCE = 5;
 /** The throttle map is cleaned of entries older than PRUNE_AFTER_MS once it holds more than PRUNE_ABOVE sessions. */
@@ -37,8 +41,9 @@ const PRUNE_AFTER_MS = 60_000;
 
 // Per process: Cloud Run may run several instances, each with its own map.
 const lastCheck = new Map<string, number>();
-// Alerts already logged in this process (a key per kind and session: "mismatch:", "superseded:" and the
-// "superseded-checked:" done-mark): each is logged once, not on every poll of a customer waiting for 90 seconds.
+// When each session's replaced Razorpay orders were last looked at.
+const supersededCheckedAt = new Map<string, number>();
+// Alerts already logged in this process (a key per kind and session: "mismatch:" and "superseded:"): each is logged once, not on every poll of a customer waiting for 90 seconds.
 // Emptied when it grows past PRUNE_ABOVE, so an alert may then be logged again.
 const alertsLogged = new Set<string>();
 let lookupsRunning = 0;
@@ -91,39 +96,48 @@ function isThrottled(sessionId: string): boolean {
 }
 
 /**
- * A payment on an earlier Razorpay order of this Order (the customer changed the coupon) is
- * reported like the webhook does, never applied. Once per process and session, so the customer's
- * polling does not repeat the alert.
+ * A payment on an earlier Razorpay order of this Order (the customer changed the coupon) is never
+ * applied: it is sent back, as the webhook does. Looked at again only after a while, so the
+ * customer's polling does not ask Razorpay every time.
  */
-async function reportSupersededPayments(
+async function refundSupersededPayments(
   sessionId: string,
   order: Pick<Order, "id" | "razorpayOrderId" | "supersededRazorpayOrderIds">
 ): Promise<void> {
-  // Looked at once per process and session; a lookup that failed is tried again next time.
-  const doneKey = `superseded-checked:${sessionId}`;
-  if (alertsLogged.has(doneKey)) return;
+  const last = supersededCheckedAt.get(sessionId);
+  if (last !== undefined && Date.now() - last < SUPERSEDED_RECHECK_MS) return;
   // The latest few only: each lookup can wait up to the Razorpay limit.
   for (const oldId of order.supersededRazorpayOrderIds.slice(
     -MAX_SUPERSEDED_LOOKUPS
   )) {
     const old = await withRazorpayTimeout(razorpay.orders.fetchPayments(oldId));
-    const paidOld = (old.items ?? []).find((p) => p.status === "captured");
-    if (paidOld) {
+    const paidOld = (old.items ?? []).filter(
+      (p) => p.status === "captured" && p.order_id === oldId
+    );
+    for (const payment of paidOld) {
       logOnce(`superseded:${sessionId}`, () =>
-        logger.error(
+        logger.warn(
           {
             razorpayOrderId: oldId,
-            razorpayPaymentId: paidOld.id,
+            razorpayPaymentId: payment.id,
             orderId: order.id,
             currentRazorpayOrderId: order.razorpayOrderId,
           },
-          "Captured payment found on a SUPERSEDED Razorpay order, the customer paid an earlier amount, admin follow-up needed"
+          "Captured payment found on a SUPERSEDED Razorpay order, the customer paid an earlier amount"
         )
       );
+      await refundReplacedPayment({
+        orderId: order.id,
+        razorpayOrderId: oldId,
+        razorpayPaymentId: payment.id,
+        amount: payment.amount,
+        currency: payment.currency,
+      });
     }
   }
-  // Marked done only now, after every lookup succeeded (a failed one is tried again next time).
-  alertsLogged.add(doneKey);
+  // Marked only now, after every lookup succeeded (a failed one is tried again next time).
+  if (supersededCheckedAt.size > PRUNE_ABOVE) supersededCheckedAt.clear();
+  supersededCheckedAt.set(sessionId, Date.now());
 }
 
 export async function confirmPaymentWithRazorpay(
@@ -256,7 +270,7 @@ export async function confirmPaymentWithRazorpay(
     let payment: Awaited<ReturnType<typeof capturedOn>>;
     try {
       payment = await capturedOn(order.razorpayOrderId);
-      if (!payment) await reportSupersededPayments(sessionId, order);
+      if (!payment) await refundSupersededPayments(sessionId, order);
     } finally {
       lookupsRunning -= 1;
     }
@@ -273,8 +287,16 @@ export async function confirmPaymentWithRazorpay(
       { ...order, orderSession },
       order.razorpayOrderId,
       payment.id,
-      null
+      null,
+      paymentMadeAt(payment)
     );
+    // Paid in the old window as well: that one goes back. Never holds up the answer's success.
+    await refundSupersededPayments(sessionId, order).catch((err) => {
+      logger.error(
+        { sessionId, orderId: order.id, err },
+        "Could not check the replaced Razorpay orders for payments"
+      );
+    });
     return await latest();
   } catch (err) {
     // `err`, not `error`: see webhook.service.ts. The customer's page asks again.

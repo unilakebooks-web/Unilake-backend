@@ -21,10 +21,13 @@ export const STAFF_ROUTES: string[] = [
   "PATCH /orders/:orderId/shipping-address",
   "POST /orders/:orderId/shipping-address/retry-sync",
   "PATCH /orders/:orderId/notification-email",
+  "GET /unread",
+  "POST /unread/orders/seen",
 ];
 
 export const MASTER_ROUTES: string[] = [
   "GET /status",
+  "POST /unread/contact-enquiries/seen",
   "GET /stats/summary",
   "GET /stats/timeseries",
   "GET /stats/content-health",

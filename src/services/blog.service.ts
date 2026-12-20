@@ -12,6 +12,7 @@ import {
   NotFoundError,
   ValidationError,
 } from "../utils/errors.js";
+import { optimiseNewUpload, saveOptimised } from "./imageUpload.service.js";
 import type { Prisma } from "../generated/prisma/client.js";
 
 const UPLOAD_EXPIRY_SECONDS = 15 * 60;
@@ -168,10 +169,14 @@ export async function createBlog(data: {
   const slug = await generateUniqueSlug(data.title);
   await assertComicsExist(data.featuredComicIds ?? []);
 
+  // A blog's cover is drawn wider than a card, so it keeps a longer edge.
+  const cover = await optimiseNewUpload(data.coverImageKey, "blogs", null, 1600);
+  const coverImageKey = cover?.key ?? data.coverImageKey;
+
   try {
     // isActive is left unset so the DB default (false) applies - a new post is
     // never live while it is still being written.
-    const blog = await prisma.blog.create({
+    const blog = await saveOptimised(cover, prisma.blog.create({
       data: {
         slug,
         title: data.title,
@@ -184,8 +189,8 @@ export async function createBlog(data: {
         ...(data.metaDescription !== undefined && {
           metaDescription: data.metaDescription,
         }),
-        ...(data.coverImageKey !== undefined && {
-          coverImageUrl: getPublicUrl(data.coverImageKey),
+        ...(coverImageKey !== undefined && {
+          coverImageUrl: getPublicUrl(coverImageKey),
         }),
         ...(data.ogTitle != null && { ogTitle: data.ogTitle }),
         ...(data.ogDescription != null && {
@@ -213,7 +218,7 @@ export async function createBlog(data: {
         }),
       },
       include: FEATURED_COMIC_IDS_INCLUDE,
-    });
+    }));
 
     logger.info({ blogId: blog.id, slug: blog.slug }, "Blog created");
 
@@ -300,12 +305,20 @@ export async function updateBlog(
   // The slug is never touched here - it is frozen at create so that a title
   // edit can never 404 a link someone already shared.
 
+  if (data.featuredComicIds !== undefined) {
+    await assertComicsExist(data.featuredComicIds);
+    updateData.featuredComics = featuredComicsWrite(data.featuredComicIds);
+  }
+
   // Cover image: omitted = unchanged, a key = replace, null = clear.
   // Guard on oldUrl !== newUrl so re-submitting the same key (an edit form
   // that resends every field) never deletes the live file.
-  if (data.coverImageKey !== undefined) {
+  const cover = await optimiseNewUpload(data.coverImageKey, "blogs", existing.coverImageUrl, 1600);
+  const coverImageKey = cover?.key ?? data.coverImageKey;
+
+  if (coverImageKey !== undefined) {
     const newCoverUrl =
-      data.coverImageKey === null ? null : getPublicUrl(data.coverImageKey);
+      coverImageKey === null ? null : getPublicUrl(coverImageKey);
 
     updateData.coverImageUrl = newCoverUrl;
     if (newCoverUrl !== existing.coverImageUrl) contentChanged = true;
@@ -335,18 +348,13 @@ export async function updateBlog(
     updateData.publishedAt = new Date();
   }
 
-  if (data.featuredComicIds !== undefined) {
-    await assertComicsExist(data.featuredComicIds);
-    updateData.featuredComics = featuredComicsWrite(data.featuredComicIds);
-  }
-
   let updated;
   try {
-    updated = await prisma.blog.update({
+    updated = await saveOptimised(cover, prisma.blog.update({
       where: { id },
       data: updateData,
       include: FEATURED_COMIC_IDS_INCLUDE,
-    });
+    }));
   } catch (error: unknown) {
     // A featured comic was deleted between assertComicsExist and the insert.
     if ((error as { code?: string }).code === "P2003") {

@@ -25,7 +25,7 @@ export const pdfWorker = new Worker(
     const result = await compilePdfForSession(orderSessionId);
 
     logger.info(
-      { jobId: job.id, orderSessionId, pdfDownloadUrl: result.pdfDownloadUrl },
+      { jobId: job.id, orderSessionId, pdfUrl: result.pdfUrl },
       "[PDF Worker] Compilation complete"
     );
 

@@ -2,6 +2,7 @@ import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { sendEmail, emailDomain } from "../lib/email.js";
 import { config } from "../config/env.js";
+import { RESERVATION_WINDOW_MINUTES } from "../config/coupon.js";
 
 // ============================================================
 // NOTIFICATION SERVICE - Layer 3
@@ -865,11 +866,15 @@ function renderRefundBody(
 }
 
 /** Where the money stands when an order is cancelled. */
-export type CancelledRefund =
+export type CancelledRefund = (
   | { state: "started"; amount: string }
   | { state: "waiting" }
   | { state: "refunded"; amount: string }
-  | { state: "none" };
+  | { state: "none" }
+) & {
+  /** Cancelled by the system: paid after the coupon hold ran out, with no use left. */
+  couponLimit?: boolean;
+};
 
 function renderCancelledBody(
   args: BodyArgs & { refund: CancelledRefund; reference: string }
@@ -877,6 +882,11 @@ function renderCancelledBody(
   const lines = [
     `Your order for ${escapeHtml(kids(args.childName))} personalized book has been cancelled.`,
   ];
+  if (args.refund.couponLimit) {
+    lines.push(
+      `Your coupon was held for ${RESERVATION_WINDOW_MINUTES} minutes. Your payment arrived after that, when the coupon had no uses left, so we could not make the book at the discounted price and are returning your payment in full. You are welcome to create a new preview and order again.`
+    );
+  }
   if (args.refund.state === "started") {
     lines.push(
       `We have started your refund of <strong>${escapeHtml(args.refund.amount)}</strong>. It goes back to the way you paid and usually reaches your account in 5 to 7 working days.`
@@ -900,8 +910,9 @@ function renderCancelledBody(
 }
 
 /**
- * An admin cancelled the order. Caller: refund.service, once per order (after the guarded
- * cancelNotifiedAt write), fire-and-forget.
+ * An order was cancelled, by an admin or because it was paid too late for its coupon.
+ * Caller: refund.service, once per order (after the guarded cancelNotifiedAt write),
+ * fire-and-forget.
  */
 export async function notifyOrderCancelled(
   orderId: string,
@@ -1036,6 +1047,74 @@ export async function notifyDataErasureRefused(
   return safeSend(to, "About your data request", renderEmailShell(body));
 }
 
+
+/**
+ * A payment made in an earlier payment window (the price or coupon changed after it was opened) is
+ * being sent back. Caller: extraPayment.service, at most once for each wording.
+ */
+export async function notifyExtraPaymentRefund(
+  orderId: string,
+  amount: string,
+  onItsWay: boolean
+): Promise<NotifyResult> {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: {
+      status: true,
+      notificationEmail: true,
+      orderSession: {
+        select: { id: true, notificationEmail: true, childName: true },
+      },
+    },
+  });
+  if (!order) return { sent: false, reason: "order_not_found" };
+
+  const to = resolveRecipient(order.orderSession.notificationEmail, order.notificationEmail);
+  if (!to) return { sent: false, reason: "no_recipient_email" };
+
+  const state = onItsWay
+    ? `We have started a full refund of <strong>${escapeHtml(amount)}</strong>. It goes back to the way you paid and usually reaches your account in 5 to 7 working days.`
+    : `We are sending <strong>${escapeHtml(amount)}</strong> back to you in full. The refund has not gone through yet. Our team is looking after it, and we will email you when it is on its way.`;
+  const next =
+    order.status === "CREATED"
+      ? `<p>Your order is not paid yet. You can pay the current price from your preview page.</p>
+    ${renderButton(previewUrl(order.orderSession.id), "Go to My Preview")}`
+      : order.status === "CANCELLED"
+        ? ""
+        : "<p>Your order and the payment for it are not affected.</p>";
+  return safeSend(
+    to,
+    onItsWay ? "Your refund is on its way" : "We are refunding your payment",
+    renderEmailShell(`
+    <p>Hi,</p>
+    <p>We received a payment for ${escapeHtml(kids(order.orderSession.childName))} personalized book from an earlier payment window. The price or coupon changed after that window was opened, so we could not use the payment for your order.</p>
+    <p>${state}</p>
+    ${next}
+    <p>Order reference: ${escapeHtml(orderId.slice(0, 8))}</p>
+    ${renderSignOff("Regards,")}
+  `.trim())
+  );
+}
+
+/** Tells the support inbox that such a refund needs a person, for example when Razorpay refused it. */
+export async function notifyTeamExtraPaymentStuck(
+  orderId: string,
+  razorpayPaymentId: string,
+  amount: string
+): Promise<NotifyResult> {
+  return sendTeamEmail(
+    SUPPORT_EMAIL,
+    "A refund has not gone through: check it in Razorpay",
+    [
+      ["Payment", razorpayPaymentId],
+      ["Amount", amount],
+    ],
+    {
+      href: `${config.frontendUrl}/admin/orders/${encodeURIComponent(orderId)}`,
+      label: "Open the order",
+    }
+  );
+}
 
 // -- Team alerts -------------------------------------------------------------
 // To the team's own addresses (services/teamMail.service.ts). Callers pass only what the team needs to open

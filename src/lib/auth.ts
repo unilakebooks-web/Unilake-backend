@@ -12,6 +12,9 @@ export const auth = betterAuth({
   }),
   emailAndPassword: {
     enabled: true,
+    // Customers sign in with Google or Facebook. New password accounts would need no proof of
+    // owning the address, so none can be made. Existing ones can still sign in.
+    disableSignUp: true,
   },
   socialProviders: {
     google: {

@@ -11,6 +11,7 @@ import {
   subjectAddresses,
   type DataSubject,
 } from "./dataSubject.service.js";
+import { fromSmallestUnit } from "./refund.service.js";
 
 // The copy of a person's data. Field by field on purpose: internal ids of staff, tokens, password
 // hashes and stored provider messages must never come along because a column was added.
@@ -59,6 +60,7 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
       status: true,
       childName: true,
       age: true,
+      birthMonth: true,
       pronounKey: true,
       coverType: true,
       notificationEmail: true,
@@ -112,6 +114,22 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
     },
   });
 
+  // Refunds of payments made on a replaced checkout are not linked to the order by a relation.
+  const replacedPaymentRefunds = await prisma.extraPaymentRefund.findMany({
+    where: { orderId: { in: sessions.flatMap((s) => (s.order ? [s.order.id] : [])) } },
+    orderBy: { createdAt: "asc" },
+    select: {
+      orderId: true,
+      razorpayPaymentId: true,
+      amount: true,
+      currency: true,
+      status: true,
+      createdAt: true,
+      notifiedAt: true,
+      closedAt: true,
+    },
+  });
+
   const books = [];
   for (const session of sessions) {
     const {
@@ -148,6 +166,12 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
             discountAmount: money(order.discountAmount),
             refundedAmount: money(order.refundedAmount ?? null),
             refunds: order.refunds?.map((r) => ({ ...r, amount: money(r.amount) })),
+            replacedPaymentRefunds: replacedPaymentRefunds
+              .filter((r) => r.orderId === order.id)
+              .map(({ orderId: _orderId, amount, ...r }) => ({
+                ...r,
+                amount: money(fromSmallestUnit(amount, r.currency)),
+              })),
             webhookEvents: undefined,
             paymentAndCourierEvents: order.webhookEvents,
           }

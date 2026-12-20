@@ -10,6 +10,7 @@ import { canRetryPdf } from "../utils/canRetryPdf.js";
 import {
   cancelPlan,
   refundState,
+  cancellationRefund,
   refundView,
   unrefundedAmount,
 } from "../utils/refundState.js";
@@ -19,6 +20,8 @@ import {
   publicStatusOfOrder,
   toShipmentIssue,
 } from "../utils/courierOutcome.js";
+import { printPdfLink } from "./printPdf.service.js";
+import { fromSmallestUnit } from "./refund.service.js";
 
 /**
  * List all orders belonging to a user, most recent first.
@@ -127,6 +130,8 @@ export async function listUserOrders(userId: string) {
       pdfDeletedAt: true,
       paidAfterDeletionAt: true,
       refundedAmount: true,
+      razorpayPaymentId: true,
+      refunds: { select: CUSTOMER_REFUND_SELECT },
       orderSession: {
         select: {
           id: true,
@@ -158,6 +163,7 @@ export async function listUserOrders(userId: string) {
     currency: order.currency,
     publicStatus: publicStatusOfOrder(order),
     refund: customerRefund(order),
+    cancellation: customerCancellation(order),
     // Set only when the courier cancelled, returned or lost the parcel.
     shipmentIssue: toShipmentIssue(order),
     trackingStatus: order.trackingStatus,
@@ -167,6 +173,28 @@ export async function listUserOrders(userId: string) {
     pdfDeleted: !!order.pdfDeletedAt,
     paidAfterDeletion: !!order.paidAfterDeletionAt,
   }));
+}
+
+const CUSTOMER_REFUND_SELECT = {
+  status: true,
+  failureReason: true,
+  closedAt: true,
+  closedById: true,
+} as const;
+
+/**
+ * Where the money of a cancelled, paid order stands, or null. The same words as the preview page
+ * uses (session.service.ts). ⚠️ Shown by the frontend's order list and order page.
+ */
+function customerCancellation(
+  order: Parameters<typeof cancellationRefund>[0] & {
+    status: string;
+    razorpayPaymentId: string | null;
+  }
+) {
+  return order.status === "CANCELLED" && order.razorpayPaymentId
+    ? { refund: cancellationRefund(order) }
+    : null;
 }
 
 /** What the customer sees of a refund: the label and the total, or null. */
@@ -188,6 +216,7 @@ export async function getUserOrder(orderId: string, userId: string) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: {
+      refunds: { select: CUSTOMER_REFUND_SELECT },
       orderSession: {
         select: {
           id: true,
@@ -232,6 +261,7 @@ export async function getUserOrder(orderId: string, userId: string) {
     listAmount: order.listAmount?.toString() ?? null,
     publicStatus: publicStatusOfOrder(order),
     refund: customerRefund(order),
+    cancellation: customerCancellation(order),
     shipmentIssue: toShipmentIssue(order),
     shipping: {
       name: order.shippingName,
@@ -243,12 +273,14 @@ export async function getUserOrder(orderId: string, userId: string) {
       country: order.shippingCountry,
       phone: order.shippingPhone,
     },
-    // Automatic data deletion (feature 6): a deleted PDF has no link.
-    pdfDownloadUrl: order.pdfDeletedAt ? null : order.pdfDownloadUrl,
-    pdfDownloadExpiry: order.pdfDownloadExpiry,
+    // An expiring link, made for the owner checked above. A deleted PDF has none.
+    ...(await printPdfLink(order)),
     trackingStatus: order.trackingStatus,
     courierName: order.courierName,
     awbNumber: order.awbNumber,
+    // No link once the order is cancelled or the courier reports a problem with the parcel.
+    trackingUrl:
+      order.status === "CANCELLED" || toShipmentIssue(order) ? null : order.trackingUrl,
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
     photoDeleted: !!order.orderSession.photoDeletedAt,
@@ -672,6 +704,14 @@ export async function getAdminOrderDetail(orderId: string) {
     throw new NotFoundError("Order not found");
   }
 
+  // Only an order whose coupon changed during checkout can have these.
+  const replacedPaymentRefunds = order.supersededRazorpayOrderIds?.length
+    ? await prisma.extraPaymentRefund.findMany({
+        where: { orderId: order.id },
+        orderBy: { createdAt: "asc" },
+      })
+    : [];
+
   return {
     id: order.id,
     createdAt: order.createdAt,
@@ -719,9 +759,8 @@ export async function getAdminOrderDetail(orderId: string) {
 
     pdf: {
       pdfUrl: order.pdfUrl,
-      // Automatic data deletion (feature 6): a deleted PDF has no link, and the screen hides its button.
-      pdfDownloadUrl: order.pdfDeletedAt ? null : order.pdfDownloadUrl,
-      pdfDownloadExpiry: order.pdfDownloadExpiry,
+      // An expiring link. A deleted PDF has none, and the screen hides its button.
+      ...(await printPdfLink(order)),
       pdfDeleted: !!order.pdfDeletedAt,
     },
 
@@ -791,6 +830,16 @@ export async function getAdminOrderDetail(orderId: string) {
       : pickGeneratedCover(order.orderSession.pageVersions),
 
     webhookEvents: order.webhookEvents,
+
+    // ⚠️ Read by the frontend's payment notice (app/types/order.ts).
+    replacedPaymentRefunds: replacedPaymentRefunds.map((r) => ({
+      id: r.id,
+      closedAt: r.closedAt ?? null,
+      razorpayPaymentId: r.razorpayPaymentId,
+      amount: fromSmallestUnit(r.amount, r.currency).toFixed(2),
+      currency: r.currency,
+      status: r.status,
+    })),
 
     // Delivery address edits: whether one is allowed now (and why not), and the
     // history with the sync state of each change.

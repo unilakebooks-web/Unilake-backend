@@ -25,6 +25,8 @@ describe("isSubAdminRoute: the order routes are open", () => {
     ["PATCH", `/orders/${ID}/shipping-address`],
     ["POST", `/orders/${ID}/shipping-address/retry-sync`],
     ["PATCH", `/orders/${ID}/notification-email`],
+    ["GET", "/unread"],
+    ["POST", "/unread/orders/seen"],
   ];
 
   it("is the same set of routes the classification lists as staff", () => {

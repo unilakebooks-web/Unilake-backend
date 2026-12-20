@@ -8,6 +8,7 @@ import {
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { assertUploadedVideo } from "./videoUpload.service.js";
+import { optimiseNewUpload, saveOptimised } from "./imageUpload.service.js";
 import type { Prisma } from "../generated/prisma/client.js";
 import type { HowItWorksStep } from "../validators/howItWorks.schema.js";
 
@@ -125,8 +126,12 @@ export async function updateHowItWorks(data: {
     }
   }
 
-  if (data.posterKey !== undefined) {
-    const newPosterUrl = data.posterKey === null ? null : getPublicUrl(data.posterKey);
+  // The poster fills a tall box, so it keeps a longer edge than a card picture.
+  const poster = await optimiseNewUpload(data.posterKey, "how-it-works", existing?.posterUrl, 1600);
+  const posterKey = poster?.key ?? data.posterKey;
+
+  if (posterKey !== undefined) {
+    const newPosterUrl = posterKey === null ? null : getPublicUrl(posterKey);
     updateData.posterUrl = newPosterUrl;
 
     if (existing?.posterUrl && existing.posterUrl !== newPosterUrl) {
@@ -134,14 +139,17 @@ export async function updateHowItWorks(data: {
     }
   }
 
-  const row = existing
-    ? await prisma.howItWorks.update({
-        where: { id: existing.id },
-        data: updateData,
-      })
-    : await prisma.howItWorks.create({
-        data: updateData as Prisma.HowItWorksCreateInput,
-      });
+  const row = await saveOptimised(
+    poster,
+    existing
+      ? prisma.howItWorks.update({
+          where: { id: existing.id },
+          data: updateData,
+        })
+      : prisma.howItWorks.create({
+          data: updateData as Prisma.HowItWorksCreateInput,
+        })
+  );
 
   // Best-effort, after the DB write succeeds. A failed delete leaves an
   // orphan file in R2, not a broken row.

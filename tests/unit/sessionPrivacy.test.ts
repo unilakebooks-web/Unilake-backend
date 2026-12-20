@@ -55,6 +55,7 @@ const row = (userId: string | null) => ({
   userId,
   childName: "Asha",
   age: 6,
+  birthMonth: "May",
   pronounKey: "SHE",
   coverType: "HARDCOVER",
   status: "PREVIEW_READY",
@@ -153,6 +154,7 @@ describe("GET session", () => {
       expect(out.body.data.detailsHidden).toBe(true);
       expect(out.body.data.childName).toBe("Asha");
       expect(out.body.data.age).toBe(6);
+      expect(out.body.data.birthMonth).toBeNull();
       expect(out.body.data.shippingCountry).toBe("IN");
       expect(out.body.data.wsRoomToken).toBe("ws-token");
       expect(out.body.data.status).toBe("PREVIEW_READY");
@@ -173,6 +175,13 @@ describe("GET session", () => {
     const out = await run(getSessionHandler, {});
     expect(out.body.data.notificationEmail).toBeNull();
     expect(out.body.data.detailsHidden).toBe(true);
+  });
+
+  it("keeps the birth month on a session with no owner, so it can be carried to another photo", async () => {
+    asUser(null);
+    mocks.getOrderSessionId.mockResolvedValue(row(null));
+    const out = await run(getSessionHandler, {});
+    expect(out.body.data.birthMonth).toBe("May");
   });
 
   it("treats a failing login lookup as anonymous", async () => {
@@ -224,6 +233,7 @@ describe("PATCH session", () => {
         { shippingCountry: "US" },
         { childName: "Mira" },
         { age: 7 },
+        { birthMonth: "June" },
         { pronounKey: "SHE" },
       ]) {
         const out = await run(updateSessionHandler, { body });

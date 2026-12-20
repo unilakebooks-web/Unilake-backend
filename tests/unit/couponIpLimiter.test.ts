@@ -138,3 +138,20 @@ describe("coupon attempt limiter, per account and per IP", () => {
     expect(await isCouponAttemptLimited("brand-new", "9.9.9.9")).toBe(false);
   });
 });
+
+describe("coupon attempt limiter, IPv6", () => {
+  beforeEach(() => {
+    redis.store.clear();
+    redis.state.failNext = false;
+    settings.couponIpLimitEnabled = true;
+  });
+
+  it("counts one IPv6 network as one address", async () => {
+    for (let i = 0; i < MAX_FAILED_COUPON_ATTEMPTS_PER_IP; i++) {
+      await recordFailedCouponAttempt(`hopper-${i % 10}`, `2001:db8:1:2::${i}`);
+    }
+    expect(
+      await isCouponAttemptLimited("brand-new", "2001:db8:1:2:ffff::9")
+    ).toBe(true);
+  });
+});

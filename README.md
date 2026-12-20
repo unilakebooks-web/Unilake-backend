@@ -237,7 +237,7 @@ route  ──►  validateBody(schema)  ──►  controller  ──►  servic
 
 | Mount | Auth | Purpose |
 |---|---|---|
-| `/api/auth/*` | - | Better Auth (sign-in, sign-up, OAuth callbacks, session) |
+| `/api/auth/*` | - | Better Auth (sign-in, OAuth callbacks, session; password sign-up is switched off) |
 | `/api/public/*` | none | Catalogue, CMS content, and the personalisation flow (sessions, photo upload, generation, checkout, `POST …/confirm-payment`) |
 | `/api/user/*` | logged in | The customer's addresses, orders, tracking, and send-to-print |
 | `/api/admin/*` | `ADMIN` role; `SUB_ADMIN` only the order routes | Comics, pages, speech bubbles, fonts, pricing, CMS, orders and shipping, users, customers, stats (see "Staff roles" below) |
@@ -318,6 +318,11 @@ What happens at each stage:
    worker, which creates the shipment. An admin then enters the real package
    dimensions, which assigns the AWB and books pickup (email 5). Shiprocket
    webhooks keep tracking up to date; delivery sends email 6.
+
+The print PDF is kept in the **private** bucket at `pdfs/{sessionId}.pdf`. No
+link is stored: the order detail endpoints make a one-hour signed link for staff
+or the owner (`services/printPdf.service.ts`). PDFs built before this are moved
+with `src/scripts/move-print-pdfs.ts` (dry run by default).
 
 **Expiry.** Unpaid sessions live for **7 days** from creation
 (`SESSION_LIFETIME_DAYS` in `session.service.ts` - the frontend keeps a copy of
@@ -487,7 +492,7 @@ Shiprocket webhooks are set up the same way, with
 Admin: `/api/admin/coupons` (list, create, edit, switch on or off, delete, `POST /coupons/bulk` to create up to `MAX_BULK_COUPONS` single-use coupons with generated codes in one go, and `/coupons/customers` to search accounts for a customer-only coupon). Customers: `POST /api/public/sessions/:id/coupon-preview` prices a code, `GET /api/public/sessions/:id/coupon-offers` lists the codes that fit the order, and `POST .../checkout` takes an optional `{ couponCode }`.
 
 - The price is always computed on the server (`utils/couponPricing.ts`). `Order.amount` is the amount paid; `listAmount`, `discountAmount` and `couponCode` record how it was reached. The minimum payable is 1.00.
-- Checkout reserves a use under a lock on the coupon row. A reservation lapses after 60 minutes (no job needed); payment turns it into a redemption inside the webhook transaction. If a customer pays on a Razorpay order that was replaced, the event is linked to the order (`supersededRazorpayOrderIds`) and the admin order page shows a notice.
+- Checkout reserves a use under a lock on the coupon row. A reservation lapses after 60 minutes (no job needed); payment turns it into a redemption inside the webhook transaction. A payment made after the lapse (by the time Razorpay gives for it, so a late confirmation of a payment made in time is honoured) is honoured only if the coupon's limits still have room; otherwise the same transaction cancels the order and records a full refund, which is sent and emailed right after (the refunds sweep retries it). If a customer pays on a Razorpay order that was replaced, the event is linked to the order (`supersededRazorpayOrderIds`), and the whole payment is refunded and emailed; these refunds are kept in `extra_payment_refunds`, apart from the order's own, and have their own sweep. That table comes from a migration which must be applied before this code is deployed.
 - Dates are read in IST; a date-only end date means the end of that day. A sweeper (`jobs/workers`, every 4 hours) switches expired coupons off.
 - Every code of one bulk creation shares a `batchId` (older batches were filled in by the migration that added it). With `?groupBatches=true` the admin list returns `{ items, pagination }`, one item per coupon or per batch, with the batch's totals. `GET /coupons/batches/:batchId` returns a batch and its codes; `PATCH /coupons/batches/:batchId/status` with `{ isActive }` switches every code of the batch, leaving used-up and expired codes off when switching on, and returns the counts.
 - Wrong guesses are limited to 10 per 10 minutes per customer (Redis; fails open if Redis is down).

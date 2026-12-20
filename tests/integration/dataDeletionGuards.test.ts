@@ -491,7 +491,7 @@ describe("what the customer and the admin are shown", () => {
       photoDeleted: false,
       filesDeleted: false,
       pdfDeleted: false,
-      pdfDownloadUrl: "https://example.test/signed.pdf",
+      pdfDownloadUrl: expect.stringContaining(`/pdfs/${RUN}-b.pdf?X-Amz-`),
     });
   });
 });

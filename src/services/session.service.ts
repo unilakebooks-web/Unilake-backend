@@ -1,4 +1,4 @@
-import { isCancelLocked } from "../utils/refundState.js";
+import { isCancelLocked, cancellationRefund } from "../utils/refundState.js";
 import { prisma } from "../lib/prisma.js";
 import {
   ConflictError,
@@ -16,7 +16,7 @@ import type {
 import { Prisma } from "../generated/prisma/client.js";
 import { PDFDocument } from "pdf-lib";
 import sharp from "sharp";
-import { downloadFileToBuffer, getKeyFromPublicUrl,  uploadFile, getPublicUrl, getSignedUploadUrl, deleteFile, getObjectInfo, readObjectHead } from "../lib/r2.js";
+import { downloadFileToBuffer, getKeyFromPublicUrl,  uploadFile, getSignedUploadUrl, deleteFile, getObjectInfo, readObjectHead } from "../lib/r2.js";
 import { MAX_PHOTO_BYTES, MIN_PHOTO_BYTES, PHOTO_SIGNATURE_BYTES } from "../config/photoUpload.js";
 import { detectPhotoKind, photoKindFromKey } from "../utils/imageSignature.js";
 import { shiprocketQueue } from "../jobs/queues.js";
@@ -371,7 +371,7 @@ async function changeAddressOfUnpaidOrder(
   input: UpdateSessionInput
 ) {
   const lockedStill = (
-    ["childName", "age", "pronounKey", "coverType"] as const
+    ["childName", "age", "birthMonth", "pronounKey", "coverType"] as const
   ).filter((field) => input[field] !== undefined);
   if (lockedStill.length > 0) {
     throw new ConflictError(
@@ -510,6 +510,7 @@ export async function updateOrderSession(
     const lockedFields: (keyof UpdateSessionInput)[] = [
       "childName",
       "age",
+      "birthMonth",
       "pronounKey",
       "coverType",
       "shippingName",
@@ -543,6 +544,7 @@ export async function updateOrderSession(
   const data: Prisma.OrderSessionUpdateInput = {};
   if (input.childName !== undefined) data.childName = input.childName;
   if (input.age !== undefined) data.age = input.age;
+  if (input.birthMonth !== undefined) data.birthMonth = input.birthMonth;
   if (input.pronounKey !== undefined) data.pronounKey = input.pronounKey;
   if (input.notificationEmail !== undefined)
     data.notificationEmail = input.notificationEmail;
@@ -605,6 +607,13 @@ export const getOrderSessionId = async (sessionId: string) => {
           status: true,
           pdfDeletedAt: true,
           paidAfterDeletionAt: true,
+          // What the customer's screen says about a cancellation or a refunded extra payment.
+          id: true,
+          refundedAmount: true,
+          supersededRazorpayOrderIds: true,
+          refunds: {
+            select: { status: true, failureReason: true, closedAt: true, closedById: true },
+          },
         },
       },
     },
@@ -703,6 +712,14 @@ export const getOrderSessionId = async (sessionId: string) => {
     (session.expiresAt < new Date() &&
       !EXPIRY_EXEMPT_STATUSES.includes(session.status));
 
+  // Only an order whose coupon changed during checkout can have such a payment.
+  const extraRefunds = session.order?.supersededRazorpayOrderIds?.length
+    ? await prisma.extraPaymentRefund.findMany({
+        where: { orderId: session.order.id },
+        select: { razorpayPaymentId: true },
+      })
+    : [];
+
   return {
     id: session.id,
     comicId: session.comicId,
@@ -710,6 +727,7 @@ export const getOrderSessionId = async (sessionId: string) => {
     childName: session.childName,
     pronounKey: session.pronounKey,
     age: session.age,
+    birthMonth: session.birthMonth,
     notificationEmail: session.notificationEmail,
     coverType: session.coverType,
     status: session.status,
@@ -734,6 +752,12 @@ export const getOrderSessionId = async (sessionId: string) => {
     comic: session.comic,
     pages,
     coupon: couponSummary(session.order),
+    // ⚠️ Both are shown by the frontend (app/types/session.ts).
+    cancellation:
+      session.order?.status === "CANCELLED"
+        ? { refund: cancellationRefund(session.order) }
+        : null,
+    refundedPaymentIds: extraRefunds.map((r) => r.razorpayPaymentId),
   };
 };
 
@@ -1816,10 +1840,10 @@ export async function sendToPrint(
  *      re-enqueueing Shiprocket (BullMQ retry after a crash).
  *   3. Download every selected image from R2, convert PNG->JPEG at 85% quality
  *      using sharp, embed into a new PDF page sized to the image dimensions.
- *   4. Save PDF bytes, upload to R2 public bucket at pdfs/{sessionId}.pdf,
+ *   4. Save PDF bytes, upload to R2 private bucket at pdfs/{sessionId}.pdf,
  *      with a Content-Disposition carrying the human-readable download name
  *      (see utils/pdfFilename.ts). The key itself stays the UUID.
- *   5. Update Order (pdfUrl, pdfDownloadUrl) + flip session to SHIPMENT_QUEUED
+ *   5. Update Order (pdfUrl) + flip session to SHIPMENT_QUEUED
  *      in one transaction.
  *   6. Enqueue Shiprocket OUTSIDE the transaction.
  *
@@ -1828,7 +1852,7 @@ export async function sendToPrint(
  */
 export async function compilePdfForSession(
   orderSessionId: string
-): Promise<{ pdfUrl: string; pdfDownloadUrl: string }> {
+): Promise<{ pdfUrl: string }> {
   // 1. Fetch everything we need
   const session = await prisma.orderSession.findUnique({
     where: { id: orderSessionId },
@@ -1855,12 +1879,12 @@ export async function compilePdfForSession(
       { orderSessionId },
       "compilePdfForSession: order cancelled or being cancelled, nothing to build"
     );
-    return { pdfUrl: "", pdfDownloadUrl: "" };
+    return { pdfUrl: "" };
   }
 
   // Idempotent retry path - worker crashed mid-run and BullMQ re-fired.
   // If session is already past COMPILING_PDF, someone finished it. Return
-  // the existing URLs so the worker can still enqueue Shiprocket.
+  // the existing key so the worker can still enqueue Shiprocket.
   if (
     session.status === "SHIPMENT_QUEUED" ||
     session.status === "COMPLETED" ||
@@ -1868,12 +1892,9 @@ export async function compilePdfForSession(
   ) {
     logger.info(
       { orderSessionId, status: session.status },
-      "compilePdfForSession called on already-compiled session, returning existing URLs"
+      "compilePdfForSession called on already-compiled session, returning the existing PDF"
     );
-    return {
-      pdfUrl: session.order.pdfUrl ?? "",
-      pdfDownloadUrl: session.order.pdfDownloadUrl ?? "",
-    };
+    return { pdfUrl: session.order.pdfUrl ?? "" };
   }
 
   // 2. Flip to COMPILING_PDF. Guard on CONFIRMED (fresh run) OR
@@ -1974,13 +1995,12 @@ export async function compilePdfForSession(
     "PDF built in memory"
   );
 
-  // 5. Upload to R2 public bucket. Key uses sessionId (UUID) so it's
-  // unguessable - same security model as unlisted YouTube URLs.
+  // 5. Upload to the R2 private bucket: the print file is only ever reached
+  // through an expiring link made for staff or the owner (printPdf.service.ts).
   //
   // The readable name ("Aarav_Hardcover_The_Magic_Treehouse_3f6a1c2e.pdf")
   // travels as Content-Disposition stored on the object, NOT in the key: the
-  // key stays unguessable and free of the child's name, and pdfDownloadUrl is
-  // unchanged. R2 serves the header on every GET, so whoever downloads the
+  // key stays free of the child's name. R2 serves the header on every GET, so whoever downloads the
   // file gets this name. Deterministic, so a retried compile re-uploads with
   // the same name.
   const pdfKey = `pdfs/${orderSessionId}.pdf`;
@@ -1991,18 +2011,17 @@ export async function compilePdfForSession(
     orderId: session.order.id,
   });
 
-  await uploadFile("public", pdfKey, pdfBuffer, "application/pdf", {
+  await uploadFile("private", pdfKey, pdfBuffer, "application/pdf", {
     contentDisposition: buildAttachmentContentDisposition(downloadFilename),
   });
-  const pdfPublicUrl = getPublicUrl(pdfKey);
 
   logger.info(
-    { orderSessionId, pdfKey, pdfPublicUrl, downloadFilename },
-    "PDF uploaded to R2 public bucket"
+    { orderSessionId, pdfKey, downloadFilename },
+    "PDF uploaded to R2 private bucket"
   );
 
-  // 6. Persist URLs on Order + flip session to SHIPMENT_QUEUED in one txn.
-  // pdfDownloadExpiry stays null - public bucket URLs don't expire.
+  // 6. Persist the key on Order + flip session to SHIPMENT_QUEUED in one txn.
+  // No link is stored: an expiring one is made each time it is asked for.
   const orderId = session.order.id;
 
   await prisma.$transaction(async (tx) => {
@@ -2010,7 +2029,7 @@ export async function compilePdfForSession(
       where: { id: orderId },
       data: {
         pdfUrl: pdfKey,
-        pdfDownloadUrl: pdfPublicUrl,
+        pdfDownloadUrl: null,
         pdfDownloadExpiry: null,
       },
     });
@@ -2029,7 +2048,7 @@ export async function compilePdfForSession(
 
   logger.info(
     { orderSessionId, orderId },
-    "Order updated with PDF URLs, session flipped to SHIPMENT_QUEUED"
+    "Order updated with the PDF, session flipped to SHIPMENT_QUEUED"
   );
 
   // 7. Enqueue Shiprocket OUTSIDE the transaction. Redis never inside
@@ -2045,8 +2064,5 @@ export async function compilePdfForSession(
     "Shiprocket job enqueued after PDF compilation"
   );
 
-  return {
-    pdfUrl: pdfKey,
-    pdfDownloadUrl: pdfPublicUrl,
-  };
+  return { pdfUrl: pdfKey };
 }
