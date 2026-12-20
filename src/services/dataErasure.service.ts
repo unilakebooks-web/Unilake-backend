@@ -665,6 +665,7 @@ async function eraseRecords(
       childName: null,
       pronounKey: null,
       age: null,
+      birthMonth: null,
       rawPhotoUrls: [],
       bestPhotoUrl: null,
       photoScoreJson: Prisma.DbNull,

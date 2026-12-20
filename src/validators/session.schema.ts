@@ -4,9 +4,16 @@ export const createSessionSchema = z.object({
   comicId: z.string().uuid(),
 });
 
+/** The values the two personalisation forms offer for the child's birth month. */
+const BIRTH_MONTHS = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+] as const;
+
 export const updateSessionSchema = z.object({
   childName: z.string().min(1).max(50).optional(),
   age: z.number().int().min(0).max(18).optional(),
+  birthMonth: z.enum(BIRTH_MONTHS, { message: "Invalid birth month" }).optional(),
   pronounKey: z.enum(['HE', 'SHE', 'THEY']).optional(),
   notificationEmail: z.string().email("Invalid email address").optional(),
   coverType: z.enum(['HARDCOVER', 'SOFTCOVER']).optional(),

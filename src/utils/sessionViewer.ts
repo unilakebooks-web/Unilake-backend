@@ -89,6 +89,9 @@ export function redactSessionDetails<T extends { userId?: string | null }>(
   // Others learn that an order was cancelled, so their screen stops waiting, but nothing about the money.
   if (copy.cancellation) copy.cancellation = {};
   if ("refundedPaymentIds" in copy) copy.refundedPaymentIds = [];
+  // Not shown anywhere in the book, so on an owned session it is the owner's too. A session with no
+  // owner keeps it, or a visitor who is not signed in could not carry it to another photo.
+  if (session.userId && "birthMonth" in copy) copy.birthMonth = null;
   copy.detailsHidden = true;
   return copy as T & { detailsHidden?: true };
 }
@@ -117,6 +120,7 @@ const OWNER_ONLY_BOOK_FIELDS = [
   "coverType",
   "childName",
   "age",
+  "birthMonth",
   "pronounKey",
 ] as const;
 

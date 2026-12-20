@@ -371,7 +371,7 @@ async function changeAddressOfUnpaidOrder(
   input: UpdateSessionInput
 ) {
   const lockedStill = (
-    ["childName", "age", "pronounKey", "coverType"] as const
+    ["childName", "age", "birthMonth", "pronounKey", "coverType"] as const
   ).filter((field) => input[field] !== undefined);
   if (lockedStill.length > 0) {
     throw new ConflictError(
@@ -510,6 +510,7 @@ export async function updateOrderSession(
     const lockedFields: (keyof UpdateSessionInput)[] = [
       "childName",
       "age",
+      "birthMonth",
       "pronounKey",
       "coverType",
       "shippingName",
@@ -543,6 +544,7 @@ export async function updateOrderSession(
   const data: Prisma.OrderSessionUpdateInput = {};
   if (input.childName !== undefined) data.childName = input.childName;
   if (input.age !== undefined) data.age = input.age;
+  if (input.birthMonth !== undefined) data.birthMonth = input.birthMonth;
   if (input.pronounKey !== undefined) data.pronounKey = input.pronounKey;
   if (input.notificationEmail !== undefined)
     data.notificationEmail = input.notificationEmail;
@@ -725,6 +727,7 @@ export const getOrderSessionId = async (sessionId: string) => {
     childName: session.childName,
     pronounKey: session.pronounKey,
     age: session.age,
+    birthMonth: session.birthMonth,
     notificationEmail: session.notificationEmail,
     coverType: session.coverType,
     status: session.status,
