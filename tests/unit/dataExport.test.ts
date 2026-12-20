@@ -5,15 +5,22 @@ const db = vi.hoisted(() => ({
   sessions: vi.fn(),
   queryRaw: vi.fn(),
   sign: vi.fn(),
+  extras: vi.fn(),
 }));
 
 vi.mock("../../src/config/env.js", () => ({
-  config: { r2: { publicUrlBase: "https://media.example.test" } },
+  config: {
+    r2: { publicUrlBase: "https://media.example.test" },
+    razorpay: { razorpayKeyId: "rzp_test_fake", razorpayKeySecret: "fake" },
+  },
 }));
 vi.mock("../../src/lib/r2.js", () => ({ getSignedDownloadUrl: db.sign }));
+// Reached through the refund helpers; nothing here sends mail.
+vi.mock("../../src/lib/email.js", () => ({}));
 vi.mock("../../src/lib/prisma.js", () => ({
   prisma: {
     orderSession: { findMany: db.sessions },
+    extraPaymentRefund: { findMany: db.extras },
     marketingConsent: { findUnique: vi.fn(async () => null) },
     user: {
       findUnique: vi.fn(async () => ({
@@ -66,6 +73,7 @@ const answer = (row: unknown) =>
 beforeEach(() => {
   db.sign.mockReset().mockResolvedValue("signed");
   db.queryRaw.mockReset().mockResolvedValue([]);
+  db.extras.mockReset().mockResolvedValue([]);
   answer(session());
 });
 
@@ -97,6 +105,38 @@ describe("buildDataExport", () => {
     expect(out.account).toMatchObject({ signInMethods: ["google"] });
     expect(JSON.stringify(out)).not.toContain("rawPhotoUrls");
     expect(out.contactMessagesIncluded).toBe(false);
+  });
+
+  it("lists the refunds of replaced payments of the person's own orders", async () => {
+    const createdAt = new Date("2027-01-05T10:00:00Z");
+    db.extras.mockResolvedValue([
+      {
+        orderId: "order-1",
+        razorpayPaymentId: "pay_old",
+        amount: 79900,
+        currency: "INR",
+        status: "PROCESSED",
+        createdAt,
+        notifiedAt: createdAt,
+        closedAt: null,
+      },
+    ]);
+    const out = await buildDataExport(subject);
+    expect(out.books[0]!.order!.replacedPaymentRefunds).toEqual([
+      {
+        razorpayPaymentId: "pay_old",
+        amount: "799",
+        currency: "INR",
+        status: "PROCESSED",
+        createdAt,
+        notifiedAt: createdAt,
+        closedAt: null,
+      },
+    ]);
+    const asked = db.extras.mock.calls[0]![0];
+    expect(asked.where).toEqual({ orderId: { in: ["order-1"] } });
+    expect(Object.keys(asked.select)).not.toContain("failureReason");
+    expect(Object.keys(asked.select)).not.toContain("closedById");
   });
 
   it("signs nothing once the photo is deleted", async () => {
