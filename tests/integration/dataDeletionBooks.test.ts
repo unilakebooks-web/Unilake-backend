@@ -20,6 +20,7 @@ import {
   deletePrefix,
   objectExists,
   pdfKeyFor,
+  deleteKeyChecked,
   uploadFile,
 } from "../../src/lib/r2.js";
 import {
@@ -187,7 +188,6 @@ async function wipe() {
       deletePrefix("private", `sessions/${id}/`),
     ])
   );
-  const { deleteKeyChecked } = await import("../../src/lib/r2.js");
   for (const id of ids)
     await deleteKeyChecked("public", pdfKeyFor(id)).catch(() => {});
   const orders = await prisma.order.findMany({
@@ -401,6 +401,15 @@ describe("R4: the final PDF", () => {
     expect(await objectExists("public", pdfKeyFor(s.id))).toBe(true);
     await sweepDataDeletion(deps());
     expect(await objectExists("public", pdfKeyFor(s.id))).toBe(false);
+    expect((await ord(s.orderId)).pdfDeletedAt).not.toBeNull();
+  });
+
+  it("deletes a PDF kept in the private bucket", async () => {
+    const s = await mkDelivered({ deliveredAt: ago(46 * DAY), withPdf: true });
+    await uploadFile("private", pdfKeyFor(s.id), Buffer.from("pdf"), "application/pdf");
+    await deleteKeyChecked("public", pdfKeyFor(s.id));
+    await sweepDataDeletion(deps());
+    expect(await objectExists("private", pdfKeyFor(s.id))).toBe(false);
     expect((await ord(s.orderId)).pdfDeletedAt).not.toBeNull();
   });
 

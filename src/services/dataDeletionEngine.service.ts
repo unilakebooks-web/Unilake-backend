@@ -412,7 +412,7 @@ async function computeProof(
     keys = rows
       .filter((r) => r.pdfUrl === pdfKeyFor(r.orderSessionId))
       .map((r) => ({
-        bucket: "public" as const,
+        bucket: "private" as const,
         key: r.pdfUrl as string,
         prefix: r.pdfUrl as string,
       }));
@@ -421,6 +421,12 @@ async function computeProof(
   if (candidates.length === 0) return "none";
   for (const candidate of candidates) {
     if (await proofHolds(candidate.bucket, candidate.key, candidate.prefix))
+      return "ok";
+    // A print PDF built before they became private may still be in the public bucket.
+    if (
+      kind === "pdfs" &&
+      (await proofHolds("public", candidate.key, candidate.prefix))
+    )
       return "ok";
   }
   return "failed";
@@ -911,10 +917,15 @@ async function finishClaimedItem(
     if (item.scope === "PDF") {
       const key = pdfKeyFor(await sessionIdOfOrder(item.subjectId));
       checkDeadline(ctx);
-      if (await objectExists("public", key, signal())) {
-        await deleteKeyChecked("public", key, signal());
-        if (await objectExists("public", key, signal()))
+      let found = false;
+      for (const bucket of ["public", "private"] as const) {
+        if (!(await objectExists(bucket, key, signal()))) continue;
+        found = true;
+        await deleteKeyChecked(bucket, key, signal());
+        if (await objectExists(bucket, key, signal()))
           return failNow(ctx, item, "verify_failed:pdf");
+      }
+      if (found) {
         ctx.counters.deleted += 1;
         await finishDone(item, ctx.deps.now(), false);
         return { kind: "done", deleted: 1, ghost: false };
@@ -1149,12 +1160,17 @@ async function processPdf(
 ): Promise<ItemOutcome> {
   const sessionId = candidate.sessionId as string;
   const key = pdfKeyFor(sessionId);
-  const exists = await objectExists("public", key, signal());
+  const inPublic = await objectExists("public", key, signal());
+  const inPrivate = await objectExists("private", key, signal());
+  const exists = inPublic || inPrivate;
   if (!exists) {
     const proof = await bucketProof(ctx, "pdfs");
     if (proof === "failed") throw new RunStop("proof_failed:pdfs");
   }
-  const claimed = await claimItem(ctx, candidate, { public: exists ? 1 : 0 });
+  const claimed = await claimItem(ctx, candidate, {
+    public: inPublic ? 1 : 0,
+    private: inPrivate ? 1 : 0,
+  });
   if ("refused" in claimed) return { kind: "refused", reason: claimed.refused };
   if (!exists && ctx.proofs.get("pdfs") === "none")
     return failNow(ctx, claimed.item, "ghost_unproven");

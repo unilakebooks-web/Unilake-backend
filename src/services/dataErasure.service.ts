@@ -388,7 +388,12 @@ export async function previewErasure(
   for (const id of sessionIds) {
     photoFiles += await countPrefix("private", `sessions/${id}/`);
     pageFiles += await countPrefix("public", `sessions/${id}/`);
-    if (await objectExists("public", pdfKeyFor(id))) pdfFiles += 1;
+    // Print PDFs are private; one not yet moved is still in the public bucket.
+    if (
+      (await objectExists("public", pdfKeyFor(id))) ||
+      (await objectExists("private", pdfKeyFor(id)))
+    )
+      pdfFiles += 1;
   }
 
   return {
@@ -521,14 +526,20 @@ async function deleteBookFiles(sessionIds: string[]): Promise<number> {
     deleted += await deletePrefix("private", folder);
     deleted += await deletePrefix("public", folder);
     const pdf = pdfKeyFor(id);
-    if (await objectExists("public", pdf)) {
-      await deleteKeyChecked("public", pdf);
-      deleted += 1;
+    for (const bucket of ["public", "private"] as const) {
+      if (await objectExists(bucket, pdf)) {
+        await deleteKeyChecked(bucket, pdf);
+        deleted += 1;
+      }
     }
     const left =
       (await countPrefix("private", folder)) +
       (await countPrefix("public", folder));
-    if (left > 0 || (await objectExists("public", pdf))) {
+    if (
+      left > 0 ||
+      (await objectExists("public", pdf)) ||
+      (await objectExists("private", pdf))
+    ) {
       throw new Error("files are left after deleting");
     }
   }

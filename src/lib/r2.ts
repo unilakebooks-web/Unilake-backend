@@ -106,7 +106,7 @@ export const getKeyFromPublicUrl = (url: string): string => {
 
 /**
  * Generates a temporary, cryptographically signed URL for reading or downloading
- * an asset from the private bucket.
+ * an asset from the private bucket (or, when `bucket` says so, the public one).
  * * @param key - The unique file path/name inside the private bucket
  * @param expirySeconds - Time window in seconds before the link automatically expires
  * @returns A promise that resolves to the signed URL string
@@ -114,15 +114,18 @@ export const getKeyFromPublicUrl = (url: string): string => {
 
 export const getSignedDownloadUrl = async (
   key: string,
-  expirySeconds: number
+  expirySeconds: number,
+  bucket: "public" | "private" = "private"
 ): Promise<string> => {
+  const targetBucketName = bucket === "public" ? config.r2.publicBucket : config.r2.privateBucket;
+
   logger.info(
-    { bucket: config.r2.privateBucket, key, expirySeconds },
-    "Generating secure signed download URL for private asset"
+    { bucket: targetBucketName, key, expirySeconds },
+    "Generating secure signed download URL"
   );
 
   const command = new GetObjectCommand({
-    Bucket: config.r2.privateBucket,
+    Bucket: targetBucketName,
     Key: key,
   });
 
