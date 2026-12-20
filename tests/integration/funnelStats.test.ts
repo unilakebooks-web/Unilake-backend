@@ -23,6 +23,7 @@ type Book = {
   signedIn?: boolean;
   delivery?: boolean;
   order?: "CREATED" | "PAID" | "CANCELLED" | "DELIVERED";
+  cancelledAt?: Date;
   sample?: boolean;
   createdAt?: Date;
 };
@@ -56,6 +57,7 @@ async function book(b: Book) {
         status: b.order,
         shippedAt: delivered,
         deliveredAt: delivered,
+        cancelledAt: b.cancelledAt ?? null,
       },
     });
   }
@@ -113,6 +115,8 @@ beforeAll(async () => {
   await book({ signedIn: true, order: "CREATED" });
   await book({ signedIn: true, order: "CANCELLED" });
   await book({ signedIn: true, order: "PAID" });
+  // Paid, then cancelled by an admin: still counts as paid.
+  await book({ signedIn: true, order: "CANCELLED", cancelledAt: new Date() });
   await book({ signedIn: true, order: "DELIVERED" });
   await book({ sample: true, photo: true });
   await book({ createdAt: new Date(Date.now() - 40 * 24 * 60 * 60 * 1000) });
@@ -126,22 +130,22 @@ afterAll(async () => {
 describe("getFunnelStats", () => {
   it("counts each book up to the furthest step it reached", async () => {
     expect(await mine("7d")).toMatchObject({
-      started: 11,
-      photoUploaded: 9,
-      previewRequested: 8,
-      previewProduced: 7,
-      signedIn: 6,
-      deliveryFilled: 5,
-      checkoutStarted: 4,
-      paid: 2,
+      started: 12,
+      photoUploaded: 10,
+      previewRequested: 9,
+      previewProduced: 8,
+      signedIn: 7,
+      deliveryFilled: 6,
+      checkoutStarted: 5,
+      paid: 3,
       shipped: 1,
       delivered: 1,
     });
   });
 
   it("includes an older book only when the range reaches it", async () => {
-    expect((await mine("30d"))?.started).toBe(11);
-    expect((await mine("all"))?.started).toBe(12);
+    expect((await mine("30d"))?.started).toBe(12);
+    expect((await mine("all"))?.started).toBe(13);
   });
 });
 

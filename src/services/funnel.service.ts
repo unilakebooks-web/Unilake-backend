@@ -79,7 +79,9 @@ export async function getFunnelStats(range: StatsRange) {
         CASE
           WHEN o."deliveredAt" IS NOT NULL THEN 9
           WHEN o."shippedAt" IS NOT NULL THEN 8
-          WHEN o.status::text IN (${Prisma.join(REVENUE_STATUSES)}) THEN 7
+          -- Only a paid order can be cancelled, so a cancelled one did reach Paid.
+          WHEN o.status::text IN (${Prisma.join(REVENUE_STATUSES)})
+            OR o."cancelledAt" IS NOT NULL THEN 7
           WHEN o.id IS NOT NULL THEN 6
           WHEN s."shippingName" IS NOT NULL THEN 5
           WHEN EXISTS (
