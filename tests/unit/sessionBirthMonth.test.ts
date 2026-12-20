@@ -3,8 +3,12 @@ import { updateSessionSchema } from "../../src/validators/session.schema.js";
 
 describe("birth month on a session update", () => {
   it("accepts a month name, alone or with other details", () => {
-    expect(updateSessionSchema.parse({ birthMonth: "March" })).toEqual({ birthMonth: "March" });
-    expect(updateSessionSchema.safeParse({ age: 5, birthMonth: "December" }).success).toBe(true);
+    expect(updateSessionSchema.parse({ birthMonth: "March" })).toEqual({
+      birthMonth: "March",
+    });
+    expect(
+      updateSessionSchema.safeParse({ age: 5, birthMonth: "December" }).success
+    ).toBe(true);
   });
 
   it("stays optional", () => {
