@@ -285,6 +285,7 @@ import {
   getStatsSummaryHandler,
   getStatsTimeseriesHandler,
 } from "../controllers/stats.controller.js";
+import { getFunnelStatsHandler } from "../controllers/funnel.controller.js";
 import {
   listAdminUsersHandler,
   updateUserRoleHandler,
@@ -349,6 +350,7 @@ router.get("/status", (req, res) => {
 router.get("/stats/summary", getStatsSummaryHandler); // KPIs + pipeline + triage + recent + top comics
 router.get("/stats/timeseries", getStatsTimeseriesHandler); // chart series, IST buckets, zero-filled
 router.get("/stats/content-health", getContentHealthHandler); // storefront config state, no range
+router.get("/stats/funnel", getFunnelStatsHandler); // books started and how far they got
 
 // comic routes
 router.get("/comics", getAdminComicsHandler); // get the comic rotues
