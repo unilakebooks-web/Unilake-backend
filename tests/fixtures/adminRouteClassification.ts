@@ -28,6 +28,7 @@ export const MASTER_ROUTES: string[] = [
   "GET /stats/summary",
   "GET /stats/timeseries",
   "GET /stats/content-health",
+  "GET /stats/funnel",
   "GET /comics",
   "GET /comics/:comicId",
   "POST /comics/thumbnails/upload-urls",
