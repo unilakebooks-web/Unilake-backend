@@ -816,7 +816,9 @@ export async function redeemCouponInTx(
  * Whether a reservation had lapsed when it was paid and a limit of its coupon is now full,
  * counted as checkout counts it. Takes the coupon's row lock before reading the
  * clock, so a customer reserving at the same moment either sees this use as
- * redeemed or is seen here.
+ * redeemed or is seen here. A payment made within the hold is not counted
+ * against the limits: if it is processed after the hold ended, others may have
+ * taken the use meanwhile, and the coupon then ends up over its limit.
  */
 async function lapsedUseIsOverLimit(
   tx: Prisma.TransactionClient,
