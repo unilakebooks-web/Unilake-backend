@@ -870,6 +870,17 @@ describe("which later refunds settle a failed one", () => {
     expect(db.refunds[1]!.closedAt).toBeNull();
   });
 
+  it("money used for an earlier failure does not count against a later one", async () => {
+    await failOne("100");
+    await refund("100", "0");
+    razorpayFake.next = ["400"];
+    await refund("50", "100");
+    expect(db.refunds[2]!.closedAt).toBeNull();
+    await refund("50", "100");
+    expect(db.refunds[0]!.closedAt).toBeInstanceOf(Date);
+    expect(db.refunds[2]!.closedAt).toBeInstanceOf(Date);
+  });
+
   it("any, once nothing is left to refund", async () => {
     await failOne("999");
     await refund("500", "0");
