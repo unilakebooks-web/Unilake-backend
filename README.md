@@ -298,6 +298,17 @@ What happens at each stage:
    paying customer. Nothing the browser sends is trusted. While the session is
    `AWAITING_PAYMENT` and the order unpaid, the delivery address may still be
    changed, in the same country only (`updateOrderSession`).
+   **Cancel and refund** are admin only (`/api/admin/orders/:id/...`); customers
+   cannot do either. A paid order that has not shipped can be cancelled
+   (`orderCancel.service.ts`): the courier booking is cancelled first (by an
+   admin in the Shiprocket panel once an AWB exists), the order becomes
+   `CANCELLED`, the coupon use is given back (not when the courier had already
+   ended the shipment) and whatever was not yet refunded is refunded through
+   Razorpay. An INR rest below 1.00, the smallest Razorpay refunds, is left and
+   the cancellation still goes through. A shipped or delivered order cannot be
+   cancelled, only refunded, in full or in part. No refund is possible while the
+   payment is disputed. Refunds made in the Razorpay dashboard are recorded from
+   its webhook; they do not cancel the order.
 4. **Selection.** When every paid page settles: `PAID_PAGES_READY`, email 3.
    The customer can regenerate pages (more variants allowed after payment) and
    picks one variant per page.
@@ -454,8 +465,14 @@ directly. To exercise payment locally:
 
 1. Expose the backend with a tunnel (for example `ngrok http 8080`).
 2. In the Razorpay **test-mode** dashboard, point a webhook at
-   `https://<tunnel>/api/webhooks/razorpay`, subscribe to `payment.captured`
-   and `payment.failed`, and put its secret in `RAZORPAY_WEBHOOK_SECRET`.
+   `https://<tunnel>/api/webhooks/razorpay`, subscribe to the events below, and
+   put its secret in `RAZORPAY_WEBHOOK_SECRET`. The live webhook needs the same
+   events:
+   - `payment.captured`, `payment.failed`
+   - `refund.created`, `refund.processed`, `refund.failed`
+   - `payment.dispute.created`, `payment.dispute.under_review`,
+     `payment.dispute.action_required`, `payment.dispute.won`,
+     `payment.dispute.lost`, `payment.dispute.closed`
 
 Without a webhook, a test payment succeeds in Razorpay and the order is marked
 paid when the customer's page confirms it (`confirm-payment`); a customer who
