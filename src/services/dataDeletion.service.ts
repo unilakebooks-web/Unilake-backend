@@ -796,20 +796,22 @@ async function reverifyDoneItems(
           where: { id: item.subjectId },
           select: { orderSessionId: true },
         });
-        if (
-          order &&
-          (await objectExists(
-            "public",
-            pdfKeyFor(order.orderSessionId),
-            storageSignal()
-          ))
-        ) {
-          await deleteKeyChecked(
-            "public",
-            pdfKeyFor(order.orderSessionId),
-            storageSignal()
-          );
-          leftover += 1;
+        for (const bucket of ["public", "private"] as const) {
+          if (
+            order &&
+            (await objectExists(
+              bucket,
+              pdfKeyFor(order.orderSessionId),
+              storageSignal()
+            ))
+          ) {
+            await deleteKeyChecked(
+              bucket,
+              pdfKeyFor(order.orderSessionId),
+              storageSignal()
+            );
+            leftover += 1;
+          }
         }
       }
       if (leftover > 0)
@@ -1244,12 +1246,13 @@ async function clearBlocker(
       select: { orderSessionId: true },
     });
     if (!order) return "not_found";
-    const exists = await objectExists(
-      "public",
-      pdfKeyFor(order.orderSessionId),
-      storageSignal()
-    );
-    return (exists ? 1 : 0) === (pre.public ?? 0) ? null : "files_changed";
+    const key = pdfKeyFor(order.orderSessionId);
+    const exists =
+      (await objectExists("public", key, storageSignal())) ||
+      (await objectExists("private", key, storageSignal()));
+    // Moving a PDF to the private bucket is not a change: only whether it is still there counts.
+    const before = (pre.public ?? 0) + (pre.private ?? 0) > 0;
+    return exists === before ? null : "files_changed";
   }
   const session = await prisma.orderSession.findUnique({
     where: { id: item.subjectId },

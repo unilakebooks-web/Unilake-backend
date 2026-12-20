@@ -319,6 +319,11 @@ What happens at each stage:
    dimensions, which assigns the AWB and books pickup (email 5). Shiprocket
    webhooks keep tracking up to date; delivery sends email 6.
 
+The print PDF is kept in the **private** bucket at `pdfs/{sessionId}.pdf`. No
+link is stored: the order detail endpoints make a one-hour signed link for staff
+or the owner (`services/printPdf.service.ts`). PDFs built before this are moved
+with `src/scripts/move-print-pdfs.ts` (dry run by default).
+
 **Expiry.** Unpaid sessions live for **7 days** from creation
 (`SESSION_LIFETIME_DAYS` in `session.service.ts` - the frontend keeps a copy of
 this window, change both together). After that they are flipped to `FAILED` on

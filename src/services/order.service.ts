@@ -19,6 +19,7 @@ import {
   publicStatusOfOrder,
   toShipmentIssue,
 } from "../utils/courierOutcome.js";
+import { printPdfLink } from "./printPdf.service.js";
 
 /**
  * List all orders belonging to a user, most recent first.
@@ -243,9 +244,8 @@ export async function getUserOrder(orderId: string, userId: string) {
       country: order.shippingCountry,
       phone: order.shippingPhone,
     },
-    // Automatic data deletion (feature 6): a deleted PDF has no link.
-    pdfDownloadUrl: order.pdfDeletedAt ? null : order.pdfDownloadUrl,
-    pdfDownloadExpiry: order.pdfDownloadExpiry,
+    // An expiring link, made for the owner checked above. A deleted PDF has none.
+    ...(await printPdfLink(order)),
     trackingStatus: order.trackingStatus,
     courierName: order.courierName,
     awbNumber: order.awbNumber,
@@ -719,9 +719,8 @@ export async function getAdminOrderDetail(orderId: string) {
 
     pdf: {
       pdfUrl: order.pdfUrl,
-      // Automatic data deletion (feature 6): a deleted PDF has no link, and the screen hides its button.
-      pdfDownloadUrl: order.pdfDeletedAt ? null : order.pdfDownloadUrl,
-      pdfDownloadExpiry: order.pdfDownloadExpiry,
+      // An expiring link. A deleted PDF has none, and the screen hides its button.
+      ...(await printPdfLink(order)),
       pdfDeleted: !!order.pdfDeletedAt,
     },
 
