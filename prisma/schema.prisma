@@ -821,6 +821,7 @@ enum RefundSource {
   ADMIN // started from our admin panel
   RAZORPAY // made elsewhere, for example in the Razorpay dashboard
   DISPUTE_LOST
+  MANUAL // paid outside Razorpay and recorded by an admin, never sent to Razorpay
 }
 
 // One row per refund of an order's payment. The row id is also the idempotency key and the
@@ -1110,6 +1111,7 @@ enum SitePageSlug {
   TERMS
   REFUND
   ABOUT
+  SHIPPING
 }
 
 model SitePage {
@@ -1141,6 +1143,7 @@ enum PageSeoSlug {
   TERMS
   REFUND
   REVIEWS
+  SHIPPING
 }
 
 model PageSeo {

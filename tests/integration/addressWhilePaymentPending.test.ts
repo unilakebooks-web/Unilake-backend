@@ -305,7 +305,7 @@ describe("changing the delivery address after payment was started but not finish
       orderStatus: "PAID",
     });
     await expect(updateOrderSession(sessionId, newAddress)).rejects.toThrow(
-      /locked at checkout/
+      /can no longer be changed/
     );
   });
 

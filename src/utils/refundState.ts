@@ -64,9 +64,12 @@ export function cancellationRefund(order: {
     failureReason: string | null;
     closedAt: Date | null;
     closedById: string | null;
+    source?: string;
   }[];
 }): CancellationRefund {
-  if (order.refundedAmount.gte(order.amount)) return "sent";
+  // "sent" tells the customer the money went back the way they paid, which a hand payment did not.
+  const done = order.refunds.some((r) => r.source === "MANUAL") ? "settled" : "sent";
+  if (order.refundedAmount.gte(order.amount)) return done;
   const waiting = order.refunds.filter((r) => r.status === "REQUESTED");
   // No answer of any kind is recorded yet, so nothing has gone wrong.
   if (waiting.some((r) => !r.failureReason)) return "sending";
@@ -74,7 +77,7 @@ export function cancellationRefund(order: {
     return "delayed";
   if (order.refunds.some((r) => r.closedById)) return "settled";
   return belowMinimumRefund(order.amount.minus(order.refundedAmount), order.currency)
-    ? "sent"
+    ? done
     : "delayed";
 }
 

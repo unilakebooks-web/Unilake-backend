@@ -71,6 +71,7 @@ const queueMock = vi.hoisted(() => ({
   getJob: vi.fn(),
 }));
 
+vi.mock("../../src/services/couponCheckout.service.js", () => ({}));
 vi.mock("../../src/config/env.js", () => ({ config: settings }));
 vi.mock("../../src/lib/redis.js", () => ({ redisClient: redis.client }));
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: prismaMock }));

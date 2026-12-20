@@ -1073,6 +1073,7 @@ describe("changing only the name flag", () => {
       active: false,
       token: null,
       showName: false,
+      access: "manage",
     });
     expect((await call("GET", `/api/public/shares/${t}`)).status).toBe(404);
   });

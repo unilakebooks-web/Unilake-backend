@@ -18,7 +18,7 @@ import {
   rerunPaidStepsForOrder,
 } from "../services/orderRetry.service.js";
 import { cancelPaidOrder } from "../services/orderCancel.service.js";
-import { closeFailedRefund, refundOrder } from "../services/refund.service.js";
+import { closeFailedRefund, recordManualRefund, refundOrder } from "../services/refund.service.js";
 import { listRefundAttention } from "../services/refundAttention.service.js";
 import { buildBillOfSupplyPdf } from "../services/billOfSupply.service.js";
 import { z } from "zod";
@@ -287,6 +287,22 @@ export const refundOrderHandler = asyncHandler(
     }
 
     const result = await refundOrder(parseResult.data.orderId, req.body, req.user!.id);
+
+    sendSuccess(res, 200, result, "The refund is recorded");
+  }
+);
+
+// POST /api/admin/orders/:orderId/manual-refund (Master admin only)
+export const manualRefundHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const parseResult = retryShiprocketParamsSchema.safeParse(req.params);
+    if (!parseResult.success) {
+      throw new ValidationError(
+        parseResult.error.issues[0]?.message ?? "Invalid order ID"
+      );
+    }
+
+    const result = await recordManualRefund(parseResult.data.orderId, req.body, req.user!.id);
 
     sendSuccess(res, 200, result, "The refund is recorded");
   }

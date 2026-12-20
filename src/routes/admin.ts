@@ -199,9 +199,9 @@ import {
   toggleBlogStatusHandler,
   updateBlogHandler,
 } from "../controllers/blog.controller.js";
-import { listAdminOrdersHandler, getAdminOrderDetailHandler, confirmDimensionsHandler, retryShiprocketHandler, getOrderLabelHandler, refreshTrackingHandler, getBillOfSupplyHandler, setSentToPrinterHandler, listOrdersNeedingAttentionHandler, retryPdfHandler, rerunPaidStepsHandler, cancelOrderHandler, refundOrderHandler, closeRefundHandler } from "../controllers/order.controller.js";
+import { listAdminOrdersHandler, getAdminOrderDetailHandler, confirmDimensionsHandler, retryShiprocketHandler, getOrderLabelHandler, refreshTrackingHandler, getBillOfSupplyHandler, setSentToPrinterHandler, listOrdersNeedingAttentionHandler, retryPdfHandler, rerunPaidStepsHandler, cancelOrderHandler, refundOrderHandler, closeRefundHandler, manualRefundHandler } from "../controllers/order.controller.js";
 import { confirmDimensionsBodySchema, setSentToPrinterBodySchema } from "../validators/order.schema.js";
-import { cancelOrderBodySchema, refundOrderBodySchema, closeRefundBodySchema } from "../validators/order.schema.js";
+import { cancelOrderBodySchema, refundOrderBodySchema, closeRefundBodySchema, manualRefundBodySchema } from "../validators/order.schema.js";
 import { changeNotificationEmailHandler, editOrderAddressHandler, retryAddressSyncHandler, markAddressSyncedHandler } from "../controllers/order.controller.js";
 import { changeNotificationEmailBodySchema, editOrderAddressBodySchema, markAddressSyncedBodySchema } from "../validators/order.schema.js";
 import {
@@ -696,6 +696,11 @@ router.post(
   "/orders/:orderId/refund",
   validateBody(refundOrderBodySchema),
   refundOrderHandler
+);
+router.post(
+  "/orders/:orderId/manual-refund",
+  validateBody(manualRefundBodySchema),
+  manualRefundHandler
 );
 router.post(
   "/orders/:orderId/refunds/:refundId/close",

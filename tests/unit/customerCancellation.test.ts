@@ -3,7 +3,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Prisma } from "../../src/generated/prisma/client.js";
 
 const prismaMock = vi.hoisted(() => ({
-  order: { findMany: vi.fn(), findUnique: vi.fn() },
+  order: { findMany: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn() },
   pageVersion: { findMany: vi.fn(async () => []) },
 }));
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: prismaMock }));
@@ -114,6 +114,7 @@ describe("the customer's cancelled order", () => {
       failureReason: true,
       closedAt: true,
       closedById: true,
+      source: true,
     };
     expect(prismaMock.order.findMany.mock.calls[0]![0].select.refunds).toEqual({
       select,
@@ -121,5 +122,26 @@ describe("the customer's cancelled order", () => {
     expect(
       prismaMock.order.findUnique.mock.calls[0]![0].include.refunds
     ).toEqual({ select });
+  });
+});
+
+describe("an older unpaid order", () => {
+  const unpaid = (id: string) =>
+    row({ id, status: "CREATED", razorpayPaymentId: null, refunds: [] });
+
+  it("reads Not paid in the list, the newer one does not", async () => {
+    prismaMock.order.findMany.mockResolvedValue([unpaid("new"), unpaid("old")]);
+    const [newer, older] = await listUserOrders("u1");
+    expect(newer!.publicStatus.label).toBe("Awaiting payment");
+    expect(older!.publicStatus).toEqual({ code: "AWAITING_PAYMENT", label: "Not paid" });
+  });
+
+  it.each([
+    [{ id: "new" }, "Not paid"],
+    [null, "Awaiting payment"],
+  ])("on its own page, with newer order %o, reads %s", async (newer, label) => {
+    prismaMock.order.findUnique.mockResolvedValue(unpaid("old"));
+    prismaMock.order.findFirst.mockResolvedValue(newer);
+    expect((await getUserOrder("old", "u1")).publicStatus.label).toBe(label);
   });
 });

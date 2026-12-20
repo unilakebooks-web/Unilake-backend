@@ -43,6 +43,7 @@ import {
   UPLOAD_URL_SESSION_WINDOW_SECONDS,
 } from "../config/usageLimits.js";
 import { couponSummary } from "../utils/couponSummary.js";
+import { changeCoverOfUnpaidOrder } from "./couponCheckout.service.js";
 import { SAMPLE_REFUSAL_MESSAGE } from "../config/sample.js";
 import {
   buildAttachmentContentDisposition,
@@ -480,13 +481,22 @@ export async function updateOrderSession(
     return changeAddressOfUnpaidOrder(session, input);
   }
 
+  // Before payment the cover may still be changed, on its own: it changes the price.
+  if (
+    session.status === "AWAITING_PAYMENT" &&
+    input.coverType !== undefined &&
+    Object.values(input).filter((value) => value !== undefined).length === 1
+  ) {
+    return changeCoverOfUnpaidOrder(session.id, input.coverType);
+  }
+
   // Post-payment lock: once the customer has paid (or is at the Razorpay modal),
   // these fields are frozen. childName/pronounKey/age are baked into the paid
   // images, coverType was priced at checkout, shipping was snapshotted onto the
   // Order row. notificationEmail stays editable until payment (it's never
   // printed), then it is frozen too: see isPaidLocked below.
-  // At the modal (AWAITING_PAYMENT) only the delivery address may still change, in the
-  // same country: changeAddressOfUnpaidOrder above handles that before this block.
+  // At the modal (AWAITING_PAYMENT) only the delivery address (same country) and the cover
+  // may still change: the two functions above handle those before this block.
   const isLocked =
     session.status === "AWAITING_PAYMENT" ||
     POST_PAYMENT_STATUSES.includes(session.status);
@@ -612,7 +622,7 @@ export const getOrderSessionId = async (sessionId: string) => {
           refundedAmount: true,
           supersededRazorpayOrderIds: true,
           refunds: {
-            select: { status: true, failureReason: true, closedAt: true, closedById: true },
+            select: { status: true, failureReason: true, closedAt: true, closedById: true, source: true },
           },
         },
       },

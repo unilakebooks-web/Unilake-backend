@@ -1107,3 +1107,199 @@ export async function repriceUnpaidOrder(args: {
     slot?.();
   }
 }
+
+// ------------------------------------------------------------
+// Changing the cover on an unpaid order
+// ------------------------------------------------------------
+
+/** Each change leaves a replaced Razorpay order behind, so one order takes only so many. */
+const MAX_REPLACED_PAYMENT_ORDERS = 20;
+
+const coverLockedMessage =
+  "Cannot edit coverType: session is at status AWAITING_PAYMENT and these fields are locked at checkout. Only notificationEmail can be updated.";
+const coverPaidMessage =
+  "Payment has already gone through for this order, so the cover can no longer be changed. Please contact support if it needs to change.";
+const coverChangedMessage =
+  "This order changed while the cover was being saved. Please reload the page and try again.";
+
+/**
+ * The customer started payment and did not pay: they may still choose the other cover.
+ * The price depends on the cover and a Razorpay order's amount cannot be edited, so, as for
+ * a coupon change, a new Razorpay order is swapped onto the same Order and the old id is
+ * kept in supersededRazorpayOrderIds: a payment that still lands on it is refunded, never
+ * applied. The status of the order and of the session stays as it is.
+ *
+ * A coupon on the order is priced again for the new cover; one that no longer applies is
+ * removed and named in `couponRemoved`. The caller has already checked who may write.
+ */
+export async function changeCoverOfUnpaidOrder(
+  sessionId: string,
+  coverType: CoverType
+) {
+  // One change at a time per book, so a double click makes one new Razorpay order.
+  const release = await acquireSlot(`cover:${sessionId}`);
+  try {
+    return await swapCover(sessionId, coverType);
+  } finally {
+    release();
+  }
+}
+
+async function swapCover(sessionId: string, coverType: CoverType) {
+  // Read inside the queue, so a second request sees what the first one saved.
+  const session = await prisma.orderSession.findUnique({
+    where: { id: sessionId },
+  });
+  if (!session) throw new NotFoundError("OrderSession not found");
+  const order = await prisma.order.findUnique({
+    where: { orderSessionId: sessionId },
+  });
+  if (!order) throw new ConflictError(coverLockedMessage);
+  if (order.status === "CANCELLED") {
+    throw new ConflictError(
+      "This order was cancelled, so the cover cannot be changed. Please contact support."
+    );
+  }
+  if (order.status !== "CREATED") throw new ConflictError(coverPaidMessage);
+  if (session.status !== "AWAITING_PAYMENT" || !order.razorpayOrderId) {
+    throw new ConflictError(coverChangedMessage);
+  }
+  if (order.coverType === coverType && session.coverType === coverType) {
+    return { ...session, couponRemoved: null };
+  }
+  if (
+    order.supersededRazorpayOrderIds.length >= MAX_REPLACED_PAYMENT_ORDERS
+  ) {
+    throw new ConflictError(
+      "This order has been changed too many times. Please contact support."
+    );
+  }
+  const oldRazorpayOrderId = order.razorpayOrderId;
+
+  const { listPrice, currency, countryCode } = await lookupListPrice({
+    comicId: session.comicId,
+    shippingCountry: order.countryCode,
+    coverType,
+  });
+
+  let priced: PricedCoupon | null = null;
+  let couponRemoved: string | null = null;
+  if (order.couponCode) {
+    if (!session.userId) throw new ConflictError(coverChangedMessage);
+    try {
+      priced = await priceCoupon({
+        userId: session.userId,
+        rawCode: order.couponCode,
+        comicId: session.comicId,
+        countryCode,
+        coverType,
+        currency,
+        listPrice,
+        excludeOrderId: order.id,
+        // The code is already on the order, so this is not a guess.
+        skipAttemptLimit: true,
+        phone: order.shippingPhone,
+      });
+    } catch (error) {
+      if (!(error instanceof AppError && error.code.startsWith("COUPON_"))) {
+        throw error;
+      }
+      couponRemoved = order.couponCode;
+    }
+  }
+  const finalAmount = priced ? priced.finalAmount : listPrice;
+
+  // Money already on its way for the old amount would only be refunded after the swap.
+  let razorpayOrder;
+  let paymentStarted = false;
+  try {
+    const payments = await razorpay.orders.fetchPayments(oldRazorpayOrderId);
+    paymentStarted = (payments.items ?? []).some(
+      (p) => p.status === "captured" || p.status === "authorized"
+    );
+    if (!paymentStarted) {
+      razorpayOrder = await razorpay.orders.create({
+        amount: toSmallestUnit(finalAmount.toNumber(), currency),
+        currency,
+        receipt: `session_${session.id.slice(0, 30)}`,
+        notes: {
+          sessionId: session.id,
+          comicId: session.comicId,
+          userId: session.userId ?? "",
+          coverType,
+        },
+      });
+    }
+  } catch (error: any) {
+    logger.error(
+      { sessionId, err: error?.error || error?.message || error },
+      "Razorpay call failed while changing the cover"
+    );
+    throw new Error(
+      "Payment gateway is temporarily unavailable. Please try again."
+    );
+  }
+  if (!razorpayOrder) {
+    throw new ConflictError(
+      "A payment for this order is being processed, so the cover cannot be changed now. Please check again in a few minutes."
+    );
+  }
+  const razorpayOrderId = razorpayOrder.id;
+
+  const slot = priced ? await acquireSlot(`coupon:${priced.couponId}`) : null;
+  try {
+    const updated = await prisma.$transaction(async (tx) => {
+      // Guarded on the status and the Razorpay id we read: a payment or a coupon change
+      // that landed meanwhile matches nothing.
+      const { count } = await tx.order.updateMany({
+        where: {
+          id: order.id,
+          status: "CREATED",
+          razorpayOrderId: oldRazorpayOrderId,
+        },
+        data: {
+          razorpayOrderId,
+          supersededRazorpayOrderIds: { push: oldRazorpayOrderId },
+          coverType,
+          currency,
+          amount: finalAmount,
+          listAmount: priced ? listPrice : null,
+          discountAmount: priced ? priced.discountAmount : 0,
+          couponCode: priced ? priced.code : null,
+        },
+      });
+      if (count !== 1) throw new ConflictError(coverChangedMessage);
+      await assertSessionFilesKept(tx, session.id);
+
+      const { count: sessionChanged } = await tx.orderSession.updateMany({
+        where: {
+          id: session.id,
+          status: "AWAITING_PAYMENT",
+          updatedAt: session.updatedAt,
+        },
+        data: { coverType },
+      });
+      if (sessionChanged !== 1) throw new ConflictError(coverChangedMessage);
+
+      if (priced) {
+        await reserveCouponInTx(tx, {
+          priced,
+          orderId: order.id,
+          userId: session.userId!,
+        });
+      } else if (couponRemoved) {
+        await releaseCouponInTx(tx, order.id, "code does not apply to the new cover");
+      }
+
+      return tx.orderSession.findUniqueOrThrow({ where: { id: session.id } });
+    }, COUPON_TRANSACTION_OPTIONS);
+
+    logger.info(
+      { orderId: order.id, coverType, couponRemoved: couponRemoved !== null },
+      "Cover of an unpaid order changed; the previous Razorpay order was superseded"
+    );
+    return { ...updated, couponRemoved };
+  } finally {
+    slot?.();
+  }
+}

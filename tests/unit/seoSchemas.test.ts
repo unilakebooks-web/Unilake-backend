@@ -29,7 +29,7 @@ const UUID = (n: number) =>
 const blogBase = { title: "A post", body: "<p>Hello</p>" };
 
 describe("page SEO slug and body", () => {
-  it("accepts all eleven pages and nothing else", () => {
+  it("accepts all twelve pages and nothing else", () => {
     for (const slug of [
       "HOME",
       "COMICS",
@@ -42,6 +42,7 @@ describe("page SEO slug and body", () => {
       "TERMS",
       "REFUND",
       "REVIEWS",
+      "SHIPPING",
     ]) {
       expect(pageSeoSlugParamSchema.safeParse(slug).success).toBe(true);
     }
@@ -110,8 +111,8 @@ describe("page SEO slug and body", () => {
 });
 
 describe("site page slug accepts ABOUT", () => {
-  it("accepts the four pages and names ABOUT in the message", () => {
-    for (const slug of ["PRIVACY", "TERMS", "REFUND", "ABOUT"]) {
+  it("accepts the five pages and names ABOUT in the message", () => {
+    for (const slug of ["PRIVACY", "TERMS", "REFUND", "ABOUT", "SHIPPING"]) {
       expect(sitePageSlugParamSchema.safeParse(slug).success).toBe(true);
     }
     const bad = sitePageSlugParamSchema.safeParse("CONTACT");
