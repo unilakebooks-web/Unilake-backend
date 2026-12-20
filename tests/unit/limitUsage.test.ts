@@ -22,7 +22,10 @@ vi.mock("../../src/utils/usageLimiter.js", async () => {
 import { limitUsage } from "../../src/middlewares/limitUsage.js";
 import { errorHandler } from "../../src/middlewares/errorHandler.js";
 import { TooManyRequestsError } from "../../src/utils/errors.js";
-import { USAGE_LIMITS } from "../../src/config/usageLimits.js";
+import {
+  tooManyRequestsMessage,
+  USAGE_LIMITS,
+} from "../../src/config/usageLimits.js";
 
 const req = (ip: string | undefined, sessionId = "s1") =>
   ({ ip, params: { sessionId } }) as never;
@@ -71,9 +74,7 @@ describe("limitUsage (per visitor address)", () => {
     const err = next.mock.calls[0]![0] as TooManyRequestsError;
     expect(err).toBeInstanceOf(TooManyRequestsError);
     expect(err.statusCode).toBe(429);
-    expect(err.message).toBe(
-      "Too many requests, please try again in a few minutes."
-    );
+    expect(err.message).toBe(tooManyRequestsMessage(1200));
     expect(err.retryAfterSeconds).toBe(1200);
   });
 
@@ -112,5 +113,21 @@ describe("the 429 answer", () => {
         message: "Too many requests, please try again in a few minutes.",
       },
     });
+  });
+});
+
+describe("the refusal message", () => {
+  it.each([
+    [1, "in 1 minute,"],
+    [61, "in 2 minutes,"],
+    [3600, "in 60 minutes,"],
+  ])("for %s seconds says %s", (seconds, expected) => {
+    expect(tooManyRequestsMessage(seconds)).toContain(expected);
+  });
+
+  it("can always take the photo of a book that was allowed to start", () => {
+    expect(USAGE_LIMITS.uploadUrl.max).toBeGreaterThan(
+      USAGE_LIMITS.createSession.max
+    );
   });
 });

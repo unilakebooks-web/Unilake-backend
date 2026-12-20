@@ -9,19 +9,25 @@
 // PER VISITOR ADDRESS (only when USAGE_LIMIT_IP is "on")
 // ============================================================
 //
-// Generous on purpose: a family makes one to five books, and many phones share
-// one mobile network address. Every limit counts requests in a rolling hour that
-// starts at the first request.
+// Generous on purpose, so a real family is never stopped: many phones share one
+// mobile network or office address. Every limit counts requests in a rolling
+// hour that starts at the first request.
 export const USAGE_LIMIT_WINDOW_SECONDS = 60 * 60;
 
 export const USAGE_LIMITS = {
-  createSession: { max: 20, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
-  uploadUrl: { max: 30, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
-  generate: { max: 10, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+  // Starting a book. A family starts one to five, plus a few retries with
+  // another photo, so this fits several families behind one address.
+  createSession: { max: 30, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+  // A photo upload link. Kept above the number of book starts, so a book that
+  // was allowed to start can still take its photo, with room for a retry.
+  uploadUrl: { max: 40, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+  // Making the preview pages, the step that costs money. Above what families
+  // sharing an address use; the daily cap below bounds the total spend.
+  generate: { max: 20, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
   // The feedback and contact forms: a real person sends one or two a day, and
   // an office or a mobile network can share one address.
-  feedbackForm: { max: 5, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
-  contactForm: { max: 5, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+  feedbackForm: { max: 10, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+  contactForm: { max: 10, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
 } as const;
 
 export type UsageLimitName = keyof typeof USAGE_LIMITS;
@@ -75,6 +81,14 @@ export const FORM_MIN_FILL_MILLISECONDS = 1000;
 // ============================================================
 export const TOO_MANY_REQUESTS_MESSAGE =
   "Too many requests, please try again in a few minutes.";
+// For the per address limit: says how long to wait, rounded up, and where to get help.
+export function tooManyRequestsMessage(retryAfterSeconds: number): string {
+  const minutes = Math.max(1, Math.ceil(retryAfterSeconds / 60));
+  const wait = minutes === 1 ? "1 minute" : `${minutes} minutes`;
+  return `Too many tries from your internet connection. Please try again in ${wait}, or write to us at support@unilakekids.com.`;
+}
+export const FORM_STALE_MESSAGE =
+  "Please refresh the page and send your message again.";
 export const FORM_BUSY_MESSAGE =
   "We are receiving a lot of messages right now. Please email us at support@unilakekids.com instead.";
 export const BUSY_TODAY_MESSAGE =

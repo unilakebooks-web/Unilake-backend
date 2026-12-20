@@ -110,6 +110,10 @@ export const config = {
   // Leave it off until the address the server reads from the proxy has been checked to be the visitor's own; otherwise every
   // visitor would share one counter. Anything else means off.
   wsLimitIpEnabled: process.env.WS_LIMIT_IP === "on",
+  // Optional. "on" makes the sign-in attempt limit count the address this server trusts instead of the first X-Forwarded-For
+  // entry, which the caller can make up (middlewares/authClientAddress.ts). Leave it off until that address has been checked
+  // behind the live proxy. Anything else means off.
+  authLimitIpEnabled: process.env.AUTH_LIMIT_IP === "on",
   // Optional. The most free preview page jobs accepted per UTC day over all visitors. A missing, zero or invalid value means the default.
   dailyPreviewJobCap: positiveIntegerOr(process.env.DAILY_PREVIEW_JOB_CAP, DEFAULT_DAILY_PREVIEW_JOB_CAP),
   // Optional. "on" lets the hourly purge sweep delete staff activity log rows older than the retention period (config/staffActivityLog.ts).

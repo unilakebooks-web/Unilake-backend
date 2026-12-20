@@ -14,6 +14,8 @@ vi.mock("../../src/services/session.service.js", () => ({
 vi.mock("../../src/config/websocket.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/config/websocket.js")>()),
   WS_MAX_TOTAL: 30,
+  // Kept below the total cap, so only the per address limit is what refuses here.
+  WS_MAX_ATTEMPTS_PER_ADDRESS: 10,
   WS_PING_INTERVAL_MS: 40,
   WS_PONG_DEADLINE_MS: 120,
 }));

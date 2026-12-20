@@ -56,3 +56,16 @@ describe("public form routes", () => {
     expect(middlewareNames(method, path)).toContain(expected);
   });
 });
+
+// The website's own server reads public pages from a few addresses shared by
+// every visitor, so no read may carry a per address limit.
+describe("public reads", () => {
+  it("carry no address limit", () => {
+    const limited = (router as unknown as { stack: Layer[] }).stack.filter(
+      (l) =>
+        l.route?.methods.get &&
+        l.route.stack.some((s) => s.name.startsWith("limitUsage"))
+    );
+    expect(limited).toEqual([]);
+  });
+});
