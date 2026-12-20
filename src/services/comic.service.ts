@@ -633,7 +633,7 @@ export async function deleteComic(comicId: string) {
       .map((url) => url.replace(`${publicBase}/`, ""))
   );
   // The promo video is nullable and most comics have none, so this is usually
-  // empty. It still has to be swept: a video can be ~100 MB, and nothing else
+  // empty. It still has to be swept: a video can be up to 150 MB, and nothing else
   // in the system would ever reference it again once the comic row is gone.
   const videoKeys = comic.previewVideoUrl
     ? [comic.previewVideoUrl.replace(`${publicBase}/`, "")]
