@@ -109,4 +109,53 @@ describe("private print PDFs", () => {
     expect(await objectExists("public", key)).toBe(true);
     expect(await objectExists("private", key)).toBe(true);
   });
+
+  it.each([
+    ["an empty --only", ["--only="]],
+    ["--only and the id apart", ["--only", randomUUID()]],
+    ["an id that is not one", ["--only=abc"]],
+    ["a mistyped flag", ["--comit"]],
+    ["--only twice", [`--only=${randomUUID()}`, `--only=${randomUUID()}`]],
+    ["--delete-differing for every book", ["--delete-differing"]],
+  ])("refuses %s and does nothing", async (_name, args) => {
+    const { key } = await mkPdf("public");
+    expect(() => script("--commit", "--delete-public", ...args)).toThrow(
+      /Nothing was done/
+    );
+    expect(await objectExists("public", key)).toBe(true);
+    expect(await objectExists("private", key)).toBe(false);
+  });
+
+  it("removes a stale public file that differs, only when asked", async () => {
+    const { id, key } = await mkPdf("public");
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await uploadFile("private", key, Buffer.from("rebuilt"), "application/pdf");
+
+    expect(script(`--only=${id}`, "--delete-differing")).toContain(
+      "1 public would be deleted"
+    );
+    expect(await objectExists("public", key)).toBe(true);
+
+    expect(script(`--only=${id}`, "--commit", "--delete-differing")).toContain(
+      "1 public deleted"
+    );
+    expect(await objectExists("public", key)).toBe(false);
+    expect(await (await fetch(await link(key))).text()).toBe("rebuilt");
+  });
+
+  it("keeps a differing public file that is the newer one", async () => {
+    const { id, key } = await mkPdf("private");
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await uploadFile(
+      "public",
+      key,
+      Buffer.from("newer file"),
+      "application/pdf"
+    );
+    expect(() =>
+      script(`--only=${id}`, "--commit", "--delete-differing")
+    ).toThrow();
+    expect(await objectExists("public", key)).toBe(true);
+    expect(await objectExists("private", key)).toBe(true);
+  });
 });

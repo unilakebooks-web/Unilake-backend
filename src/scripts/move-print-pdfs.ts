@@ -10,6 +10,12 @@
  * bucket, checks the copy has the same size and ETag, and only with --delete-public removes the public
  * object. A private object that differs from the public one is left alone, both kept, and reported.
  *
+ * A BOOK REPORTED AS DIFFERS
+ * The app serves the private object, so the public one is normally a leftover of an older build. After
+ * opening the private file and checking it is the right book, remove the leftover with
+ * --commit --delete-differing --only=<sessionId>. If the public object is the newer of the two the flag
+ * refuses: delete the private object by hand in the R2 dashboard, then run the move again for that book.
+ *
  * SAFETY
  * Dry-run by default: prints what it would do and writes nothing. Safe to run again.
  * Exits with a failure code if anything needs a look.
@@ -18,7 +24,10 @@
  *   npx tsx src/scripts/move-print-pdfs.ts                            # dry run
  *   npx tsx src/scripts/move-print-pdfs.ts --commit                   # copy, keep the public copies
  *   npx tsx src/scripts/move-print-pdfs.ts --commit --delete-public   # copy, then delete the public copies
- *   add --only=<sessionId> to any of these to handle one book
+ *   npx tsx src/scripts/move-print-pdfs.ts --commit --delete-differing --only=<sessionId>
+ *   add --only=<sessionId> to any of the first three to handle one book
+ *
+ * Any other argument is refused, so a mistyped one cannot widen a run to every book.
  */
 
 import {
@@ -30,14 +39,33 @@ import {
 import { config } from "../config/env.js";
 import { r2Client } from "../lib/r2.js";
 
-const COMMIT = process.argv.includes("--commit");
-const DELETE_PUBLIC = process.argv.includes("--delete-public");
-const ONLY = process.argv
-  .find((a) => a.startsWith("--only="))
-  ?.slice("--only=".length);
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const PDF_KEY = new RegExp(`^pdfs/${UUID}\\.pdf$`);
+const ONLY_ARG = new RegExp(`^--only=(${UUID})$`);
+const FLAGS = ["--commit", "--delete-public", "--delete-differing"];
 
-const PDF_KEY =
-  /^pdfs\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pdf$/;
+function refuse(reason: string): never {
+  console.error(
+    `${reason}\nNothing was done. See the usage notes at the top of this script.`
+  );
+  process.exit(1);
+}
+
+const args = process.argv.slice(2);
+const unknown = args.filter((a) => !FLAGS.includes(a) && !ONLY_ARG.test(a));
+if (unknown.length > 0)
+  refuse(`Unknown argument: ${unknown.map((a) => `"${a}"`).join(" ")}`);
+const onlyArgs = args.filter((a) => ONLY_ARG.test(a));
+if (onlyArgs.length > 1) refuse("Give --only once");
+
+const COMMIT = args.includes("--commit");
+const DELETE_PUBLIC = args.includes("--delete-public");
+const DELETE_DIFFERING = args.includes("--delete-differing");
+const ONLY = onlyArgs[0]?.match(ONLY_ARG)?.[1];
+if (DELETE_DIFFERING && !ONLY)
+  refuse(
+    "--delete-differing needs --only=<sessionId>: check one book at a time"
+  );
 
 const PUBLIC = config.r2.publicBucket;
 const PRIVATE = config.r2.privateBucket;
@@ -47,7 +75,11 @@ async function head(bucket: string, key: string) {
     const object = await r2Client.send(
       new HeadObjectCommand({ Bucket: bucket, Key: key })
     );
-    return { size: object.ContentLength, etag: object.ETag };
+    return {
+      size: object.ContentLength,
+      etag: object.ETag,
+      modified: object.LastModified,
+    };
   } catch (error) {
     if (
       (error as { $metadata?: { httpStatusCode?: number } }).$metadata
@@ -69,16 +101,38 @@ const counts = {
   failed: 0,
 };
 
+/** Two different files under one key. The public one goes only on request, and only if it is not the newer. */
+async function handleDiffering(
+  key: string,
+  source: Head,
+  copy: Head
+): Promise<void> {
+  const publicIsNewer =
+    !source.modified || !copy.modified || source.modified > copy.modified;
+  if (!DELETE_DIFFERING || publicIsNewer) {
+    counts.skipped++;
+    console.log(
+      `DIFFERS  ${key}: the private copy is not the same file, both kept` +
+        (publicIsNewer ? " (the public one is newer)" : "")
+    );
+    return;
+  }
+  counts.deleted++;
+  console.log(
+    `delete   ${key} (public, differs from the private file that is served)`
+  );
+  if (COMMIT) {
+    await r2Client.send(new DeleteObjectCommand({ Bucket: PUBLIC, Key: key }));
+  }
+}
+
 async function moveOne(key: string): Promise<void> {
   const source = await head(PUBLIC, key);
   if (!source) return; // removed since the listing
 
   let copy = await head(PRIVATE, key);
   if (copy && !same(source, copy)) {
-    counts.skipped++;
-    console.log(
-      `DIFFERS  ${key}: the private copy is not the same file, both kept`
-    );
+    await handleDiffering(key, source, copy);
     return;
   }
   if (copy) {
