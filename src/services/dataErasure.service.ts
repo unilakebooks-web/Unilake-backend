@@ -688,6 +688,11 @@ async function eraseRecords(
       where: { orderId: { in: orderIds } },
       data: { reason: null, failureReason: null },
     });
+    // The admin's closing note is kept with the failure reason, so it goes too.
+    await tx.extraPaymentRefund.updateMany({
+      where: { orderId: { in: orderIds } },
+      data: { failureReason: null },
+    });
     await tx.orderAddressChange.updateMany({
       where: { orderId: { in: orderIds } },
       data: { before: {}, after: {}, syncNote: null },

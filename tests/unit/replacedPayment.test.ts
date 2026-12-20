@@ -517,6 +517,25 @@ describe("a payment in a replaced payment window", () => {
     expect(fetchFake.mock.calls.length).toBe(calls);
   });
 
+  it("keeps the closing note written while the sweep was looking at the row", async () => {
+    await failedRow();
+    // The admin closes it after the sweep has read it and before the sweep writes to it.
+    const list = fetchFake.getMockImplementation()!;
+    fetchFake.mockImplementationOnce(async (url, init) => {
+      await closeFailedRefund(
+        order().id,
+        db.extras[0]!.id,
+        "paid by bank transfer",
+        "admin-1"
+      );
+      return list(url, init);
+    });
+    await sweepExtraPaymentRefunds(hourLater());
+    expect(db.extras[0]!.failureReason).toContain(
+      "Closed: paid by bank transfer"
+    );
+  });
+
   it("cannot be closed while it is still being sent, or through another order", async () => {
     arrange();
     razorpayFake.next = ["timeout"];

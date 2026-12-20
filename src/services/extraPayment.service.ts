@@ -323,7 +323,8 @@ export async function sweepExtraPaymentRefunds(
           await tellOnce(row);
           // Moves updatedAt, so the next run takes others first.
           await prisma.extraPaymentRefund.updateMany({
-            where: { id: row.id, status: "FAILED" },
+            // Not over the note of an admin who closed it meanwhile.
+            where: { id: row.id, status: "FAILED", closedById: null },
             data: { failureReason: "Razorpay reported that the refund failed" },
           });
         }
