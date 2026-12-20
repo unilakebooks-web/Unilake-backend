@@ -125,6 +125,15 @@ async function applyRazorpayRefund(
         razorpayRefundId: refundId,
       },
     });
+    // Accepted: what an earlier try recorded no longer applies. A closed one keeps its note.
+    await prisma.extraPaymentRefund.updateMany({
+      where: {
+        id: row.id,
+        closedById: null,
+        status: { in: ["PENDING", "PROCESSED"] },
+      },
+      data: { failureReason: null },
+    });
   }
   return prisma.extraPaymentRefund.findUniqueOrThrow({ where: { id: row.id } });
 }

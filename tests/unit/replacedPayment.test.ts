@@ -530,6 +530,27 @@ describe("a payment in a replaced payment window", () => {
     );
   });
 
+  it("drops the reason of an earlier try once the refund is accepted", async () => {
+    arrange();
+    razorpayFake.next = ["400"];
+    await capture("evt-1");
+    expect(db.extras[0]!.failureReason).toBeTruthy();
+
+    razorpayFake.next = ["pending"];
+    await sweepExtraPaymentRefunds(later());
+    expect(db.extras[0]).toMatchObject({
+      status: "PENDING",
+      failureReason: null,
+    });
+
+    razorpayFake.refunds[0]!.status = "failed";
+    await refundEvent("refund.failed", { status: "failed" });
+    await sweepExtraPaymentRefunds(hourLater());
+    expect(db.extras[0]!.failureReason).toBe(
+      "Razorpay reported that the refund failed"
+    );
+  });
+
   it("keeps the closing note written while the sweep was looking at the row", async () => {
     await failedRow();
     // The admin closes it after the sweep has read it and before the sweep writes to it.
