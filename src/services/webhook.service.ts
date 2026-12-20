@@ -25,6 +25,8 @@ import {
   redeemCouponInTx,
 } from "./couponCheckout.service.js";
 import { scrubIfOrderErased } from "./erasedMessage.service.js";
+import { handleDisputeEvent, handleRefundEvent } from "./refundEvents.service.js";
+import { isCancelLocked } from "../utils/refundState.js";
 
 /**
  * Handle an incoming Razorpay webhook.
@@ -35,7 +37,8 @@ import { scrubIfOrderErased } from "./erasedMessage.service.js";
  *  3. Insert WebhookEvent row (unique on eventId - dedupes retries).
  *  4. On `payment.captured`: flip Order + Session to PAID, enqueue paid pages.
  *  5. On `payment.failed`: log for support, no state change.
- *  6. Everything else: log and ignore.
+ *  6. On `refund.*` and `payment.dispute.*`: record them (refundEvents.service.ts).
+ *  7. Everything else: log and ignore.
  *
  * Returns nothing meaningful; controller returns 200 as long as no throw.
  */
@@ -65,8 +68,14 @@ export async function handleRazorpayWebhook(
 
   const eventType: string = payload.event;
   const paymentEntity = payload.payload?.payment?.entity;
+  const refundEntity = payload.payload?.refund?.entity;
+  const disputeEntity = payload.payload?.dispute?.entity;
+  // A payment can have several refunds, so their own id comes first.
   const entityId: string | undefined =
-    paymentEntity?.id ?? payload.payload?.order?.entity?.id;
+    refundEntity?.id ??
+    disputeEntity?.id ??
+    paymentEntity?.id ??
+    payload.payload?.order?.entity?.id;
 
   // Idempotency key.
   //
@@ -139,6 +148,27 @@ export async function handleRazorpayWebhook(
       );
       break;
 
+    case "refund.created":
+    case "refund.processed":
+    case "refund.failed":
+      await orDropEventRow(
+        eventId,
+        handleRefundEvent(eventType, eventId, refundEntity, paymentEntity)
+      );
+      break;
+
+    case "payment.dispute.created":
+    case "payment.dispute.under_review":
+    case "payment.dispute.action_required":
+    case "payment.dispute.won":
+    case "payment.dispute.lost":
+    case "payment.dispute.closed":
+      await orDropEventRow(
+        eventId,
+        handleDisputeEvent(eventType, eventId, disputeEntity, paymentEntity)
+      );
+      break;
+
     default:
       logger.info({ eventType, eventId }, "Razorpay webhook event ignored");
   }
@@ -151,6 +181,18 @@ export async function handleRazorpayWebhook(
         { supersededRazorpayOrderIds: { has: paidOrderId } },
       ],
     });
+  }
+}
+
+/** A failed handling removes the dedupe row, so Razorpay's retry is processed. */
+async function orDropEventRow(eventId: string, handling: Promise<void>): Promise<void> {
+  try {
+    await handling;
+  } catch (error) {
+    await prisma.webhookEvent.delete({ where: { eventId } }).catch((err) => {
+      logger.error({ err, eventId }, "Failed to clean up WebhookEvent row after a refund event failed");
+    });
+    throw error;
   }
 }
 
@@ -210,7 +252,7 @@ async function handlePaymentCaptured(
     order.orderSession.status !== "PAID" &&
     order.orderSession.status !== "AWAITING_PAYMENT";
 
-  if (order.status !== "CREATED" && enqueueAlreadySucceeded) {
+  if (order.status !== "CREATED" && (enqueueAlreadySucceeded || isCancelLocked(order))) {
     logger.info(
       { orderId: order.id, currentStatus: order.status, sessionStatus: order.orderSession.status },
       "payment.captured on already-processed order, skipping"
@@ -408,6 +450,9 @@ export async function applyCapturedPayment(
     });
     return;
   }
+
+  // Run again for an order that was cancelled: nothing is made for it.
+  if (isCancelLocked(order)) return;
 
   // Enqueue paid-page generation OUTSIDE the transaction.
   // Never enqueue inside $transaction (Redis doesn't roll back with Prisma).

@@ -8,7 +8,13 @@ import { ADDRESS_HISTORY_SELECT, getAddressEditState } from "./orderAddress.serv
 import { AWAITING_CUSTOMER_PRINT } from "../config/reminders.js";
 import { canRetryPdf } from "../utils/canRetryPdf.js";
 import {
-  courierOutcomeOfOrder,
+  cancelPlan,
+  refundState,
+  refundView,
+  unrefundedAmount,
+} from "../utils/refundState.js";
+import {
+  courierOutcomeForAdmin,
   deliveredAfterFailure,
   publicStatusOfOrder,
   toShipmentIssue,
@@ -120,6 +126,7 @@ export async function listUserOrders(userId: string) {
       // Automatic data deletion (feature 6): which files are gone.
       pdfDeletedAt: true,
       paidAfterDeletionAt: true,
+      refundedAmount: true,
       orderSession: {
         select: {
           id: true,
@@ -150,6 +157,7 @@ export async function listUserOrders(userId: string) {
     amount: order.amount.toString(),
     currency: order.currency,
     publicStatus: publicStatusOfOrder(order),
+    refund: customerRefund(order),
     // Set only when the courier cancelled, returned or lost the parcel.
     shipmentIssue: toShipmentIssue(order),
     trackingStatus: order.trackingStatus,
@@ -159,6 +167,15 @@ export async function listUserOrders(userId: string) {
     pdfDeleted: !!order.pdfDeletedAt,
     paidAfterDeletion: !!order.paidAfterDeletionAt,
   }));
+}
+
+/** What the customer sees of a refund: the label and the total, or null. */
+function customerRefund(order: {
+  amount: Prisma.Decimal;
+  refundedAmount?: Prisma.Decimal | null;
+}) {
+  const state = refundState(order);
+  return state === "NONE" ? null : { state, amount: order.refundedAmount!.toFixed(2) };
 }
 
 /**
@@ -214,6 +231,7 @@ export async function getUserOrder(orderId: string, userId: string) {
     discountAmount: order.discountAmount.toString(),
     listAmount: order.listAmount?.toString() ?? null,
     publicStatus: publicStatusOfOrder(order),
+    refund: customerRefund(order),
     shipmentIssue: toShipmentIssue(order),
     shipping: {
       name: order.shippingName,
@@ -451,6 +469,8 @@ export async function listAdminOrders(filters: ListAdminOrdersQueryInput) {
         sentToPrinterAt: true,
         pdfDeletedAt: true,
         paidAfterDeletionAt: true,
+        refundedAmount: true,
+        cancelRequestedAt: true,
         orderSession: {
           select: {
             // Needed to key the batched cover lookup below - not rendered.
@@ -539,7 +559,7 @@ export async function listAdminOrders(filters: ListAdminOrdersQueryInput) {
       (paymentsByOrder.get(o.id) ?? 0) >= 2,
     currency: o.currency,
     status: o.status,
-    courierOutcome: courierOutcomeOfOrder(o),
+    courierOutcome: courierOutcomeForAdmin(o),
     courierDelivered: deliveredAfterFailure(o),
     trackingStatus: o.trackingStatus,
     awbNumber: o.awbNumber,
@@ -551,6 +571,9 @@ export async function listAdminOrders(filters: ListAdminOrdersQueryInput) {
     filesDeleted: !!o.orderSession.filesDeletedAt,
     pdfDeleted: !!o.pdfDeletedAt,
     paidAfterDeletion: !!o.paidAfterDeletionAt,
+    refundState: refundState(o),
+    refundedAmount: o.refundedAmount?.toFixed(2) ?? "0.00",
+    cancelPending: !!o.cancelRequestedAt && o.status !== "CANCELLED",
     childName: o.orderSession.childName,
     comicTitle: o.orderSession.comic.title,
     // Null when nothing is generated yet - the client renders a placeholder.
@@ -636,6 +659,7 @@ export async function getAdminOrderDetail(orderId: string) {
           payloadJson: true,
         },
       },
+      refunds: { orderBy: { createdAt: "desc" } },
       // Every admin change of the delivery address, newest first.
       addressChanges: {
         orderBy: { seq: "desc" },
@@ -662,7 +686,7 @@ export async function getAdminOrderDetail(orderId: string) {
     coverType: order.coverType,
 
     status: order.status,
-    courierOutcome: courierOutcomeOfOrder(order),
+    courierOutcome: courierOutcomeForAdmin(order),
     courierDelivered: deliveredAfterFailure(order),
     publicStatus: publicStatusOfOrder(order),
 
@@ -738,6 +762,16 @@ export async function getAdminOrderDetail(orderId: string) {
       sentToPrinterAt: order.sentToPrinterAt,
     },
 
+    refund: {
+      state: refundState(order),
+      refundedAmount: order.refundedAmount?.toFixed(2) ?? "0.00",
+      // Still open to a new refund: unconfirmed requests are already taken off.
+      remaining: unrefundedAmount(order.amount, order.refunds ?? []).toFixed(2),
+      history: (order.refunds ?? []).map(refundView),
+    },
+    cancellation: cancellationView(order),
+    dispute: order.disputeId ? { id: order.disputeId, status: order.disputeStatus } : null,
+
     canMarkSentToPrinter: canMarkSentToPrinter(order),
     canRetryPdf: canRetryPdf(order),
 
@@ -765,6 +799,37 @@ export async function getAdminOrderDetail(orderId: string) {
   };
 }
 
+/** What the order page needs for its Cancel and Refund buttons. The services check again. */
+function cancellationView(order: Parameters<typeof cancelPlan>[0] & {
+  cancelRequestedAt: Date | null;
+  cancelledAt: Date | null;
+  cancelReason: string | null;
+  cancelledById: string | null;
+  sentToPrinterAt: Date | null;
+}) {
+  const plan = cancelPlan(order);
+  // A reason on an order that is neither held nor cancelled: the courier refused to cancel.
+  const refused =
+    order.status !== "CANCELLED" && !order.cancelRequestedAt && !!order.cancelReason;
+  return {
+    action: plan.action,
+    blockedReason: plan.action === "cancel" ? null : plan.reason,
+    courier: plan.action === "cancel" ? plan.courier : null,
+    releasesCoupon: plan.action === "cancel" && plan.releaseCoupon,
+    needsPrinterConfirmation: plan.action === "cancel" && !!order.sentToPrinterAt,
+    needsCourierConfirmation:
+      plan.action === "cancel" &&
+      (plan.courier === "panel" || (plan.courier === "api" && refused)),
+    // Held by a cancellation that can no longer happen: the screen offers to remove the hold.
+    holdToRemove:
+      !!order.cancelRequestedAt && order.status !== "CANCELLED" && plan.action !== "cancel",
+    requestedAt: order.cancelRequestedAt,
+    cancelledAt: order.cancelledAt,
+    reason: refused ? null : order.cancelReason,
+    cancelledById: refused ? null : order.cancelledById,
+  };
+}
+
 // ============================================================
 // SENT TO PRINTER (admin marks an order as handed to the printer)
 // ============================================================
@@ -776,8 +841,9 @@ export async function getAdminOrderDetail(orderId: string) {
 function canMarkSentToPrinter(order: {
   pdfUrl: string | null;
   status: string;
+  cancelRequestedAt?: Date | null;
 }): boolean {
-  return !!order.pdfUrl && order.status !== "CANCELLED";
+  return !!order.pdfUrl && order.status !== "CANCELLED" && !order.cancelRequestedAt;
 }
 
 // One atomic statement per action. Raw SQL on purpose: prisma.order.update
@@ -799,6 +865,7 @@ export async function setOrderSentToPrinter(
         AND "sentToPrinterAt" IS NULL
         AND "pdfUrl" IS NOT NULL AND "pdfUrl" <> ''
         AND "status" <> 'CANCELLED'
+        AND "cancelRequestedAt" IS NULL
       RETURNING "sentToPrinterAt"
     `;
 
@@ -813,7 +880,13 @@ export async function setOrderSentToPrinter(
     // Nothing changed: report what the order is now.
     const order = await prisma.order.findUnique({
       where: { id: orderId },
-      select: { id: true, sentToPrinterAt: true, pdfUrl: true, status: true },
+      select: {
+        id: true,
+        sentToPrinterAt: true,
+        pdfUrl: true,
+        status: true,
+        cancelRequestedAt: true,
+      },
     });
     if (!order) {
       throw new NotFoundError("Order not found");

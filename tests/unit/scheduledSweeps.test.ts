@@ -12,9 +12,13 @@ const sweeps = vi.hoisted(() => ({
   reminders: vi.fn(),
   broadcasts: vi.fn(),
   teamSummary: vi.fn(),
+  refunds: vi.fn(),
 }));
 vi.mock("../../src/services/teamMail.service.js", () => ({
   sendDailyTeamSummary: sweeps.teamSummary,
+}));
+vi.mock("../../src/services/refund.service.js", () => ({
+  sweepRefunds: sweeps.refunds,
 }));
 vi.mock("../../src/services/session.service.js", () => ({
   sweepExpiredSessions: sweeps.sessions,
@@ -73,6 +77,7 @@ beforeEach(() => {
   sweeps.reminders.mockReset().mockResolvedValue(4);
   sweeps.broadcasts.mockReset().mockResolvedValue(5);
   sweeps.teamSummary.mockReset().mockResolvedValue(0);
+  sweeps.refunds.mockReset().mockResolvedValue(0);
 });
 
 describe("runScheduledSweeps", () => {
@@ -93,6 +98,7 @@ describe("runScheduledSweeps", () => {
       ["stuck pages", 1, null],
       ["expired coupons", 0, null],
       ["sample books", 3, null],
+      ["refunds", 0, null],
       ["data deletion", 6, null],
       ["staff activity log", 0, null],
       ["payment messages", 0, null],
@@ -121,7 +127,7 @@ describe("runScheduledSweeps", () => {
     expect(sweeps.samples).toHaveBeenCalledTimes(1);
     expect(sweeps.deletion).toHaveBeenCalledTimes(1);
     const before = out.results.filter((r) => r.name !== "reminder emails" && r.name !== "broadcast emails");
-    expect(before).toHaveLength(9);
+    expect(before).toHaveLength(10);
     expect(before.every((r) => r.error === null)).toBe(true);
     expect(out.results.find((r) => r.name === "reminder emails")).toMatchObject({ count: null, error: "failed" });
     expect(JSON.stringify(out)).not.toContain("resend is down");
@@ -197,6 +203,7 @@ describe("runScheduledSweeps", () => {
         ["stuck pages", "timed out"],
         ["expired coupons", null],
         ["sample books", null],
+        ["refunds", null],
         ["data deletion", null],
         ["staff activity log", null],
         ["payment messages", null],

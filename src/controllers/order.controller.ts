@@ -17,6 +17,9 @@ import {
   retryPdfForOrder,
   rerunPaidStepsForOrder,
 } from "../services/orderRetry.service.js";
+import { cancelPaidOrder } from "../services/orderCancel.service.js";
+import { closeFailedRefund, refundOrder } from "../services/refund.service.js";
+import { listRefundAttention } from "../services/refundAttention.service.js";
 import { buildBillOfSupplyPdf } from "../services/billOfSupply.service.js";
 import { z } from "zod";
 import { maskEmail } from "../middlewares/staffActivityLog.js";
@@ -213,7 +216,11 @@ export const retryShiprocketHandler = asyncHandler(
 
 export const listOrdersNeedingAttentionHandler = asyncHandler(
   async (_req: Request, res: Response) => {
-    sendSuccess(res, 200, { categories: await listOrdersNeedingAttention() });
+    const [categories, refundCategories] = await Promise.all([
+      listOrdersNeedingAttention(),
+      listRefundAttention(),
+    ]);
+    sendSuccess(res, 200, { categories, refundCategories });
   }
 );
 
@@ -248,6 +255,62 @@ export const rerunPaidStepsHandler = asyncHandler(
     const result = await rerunPaidStepsForOrder(parseResult.data.orderId);
 
     sendSuccess(res, 200, result, "The book has been started again");
+  }
+);
+
+// POST /api/admin/orders/:orderId/cancel
+// POST /api/admin/orders/:orderId/refund
+// Auth: Master admin only (both stay out of the sub-admin route list)
+
+export const cancelOrderHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const parseResult = retryShiprocketParamsSchema.safeParse(req.params);
+    if (!parseResult.success) {
+      throw new ValidationError(
+        parseResult.error.issues[0]?.message ?? "Invalid order ID"
+      );
+    }
+
+    const result = await cancelPaidOrder(parseResult.data.orderId, req.body, req.user!.id);
+
+    sendSuccess(res, 200, result, "The order is cancelled");
+  }
+);
+
+export const refundOrderHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const parseResult = retryShiprocketParamsSchema.safeParse(req.params);
+    if (!parseResult.success) {
+      throw new ValidationError(
+        parseResult.error.issues[0]?.message ?? "Invalid order ID"
+      );
+    }
+
+    const result = await refundOrder(parseResult.data.orderId, req.body, req.user!.id);
+
+    sendSuccess(res, 200, result, "The refund is recorded");
+  }
+);
+
+// POST /api/admin/orders/:orderId/refunds/:refundId/close (Master admin only)
+const closeRefundParamsSchema = z.object({
+  orderId: z.string().uuid("Invalid order ID format"),
+  refundId: z.string().uuid("Invalid refund ID format"),
+});
+
+export const closeRefundHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const parseResult = closeRefundParamsSchema.safeParse(req.params);
+    if (!parseResult.success) {
+      throw new ValidationError(
+        parseResult.error.issues[0]?.message ?? "Invalid refund ID"
+      );
+    }
+
+    const { orderId, refundId } = parseResult.data;
+    const result = await closeFailedRefund(orderId, refundId, req.body.reason, req.user!.id);
+
+    sendSuccess(res, 200, result, "The failed refund is closed");
   }
 );
 

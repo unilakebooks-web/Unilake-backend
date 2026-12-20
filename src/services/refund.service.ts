@@ -1,0 +1,708 @@
+// The refund ledger: one order_refunds row per refund. Every write to it locks the order row
+// first, so two requests, the sweep and a webhook can never count the same money twice, and
+// orders.refundedAmount is always re-added from the rows.
+
+import { Prisma } from "../generated/prisma/client.js";
+import type { OrderRefund, RefundStatus } from "../generated/prisma/client.js";
+import { prisma } from "../lib/prisma.js";
+import { logger } from "../lib/logger.js";
+import { toSmallestUnit, currencyExponent } from "../lib/razorpay.js";
+import {
+  createRazorpayRefund,
+  listPaymentRefunds,
+  type RazorpayRefund,
+} from "../lib/razorpayRefunds.js";
+import {
+  CANCEL_MAIL_RETRY_AFTER_MS,
+  MIN_INR_REFUND,
+  OPEN_DISPUTE_STATUSES,
+  REFUND_CHECK_AFTER_MS,
+  REFUND_RETRY_AFTER_MS,
+  REFUND_GIVE_UP_AFTER_MS,
+  REFUND_SWEEP_BATCH,
+  REFUND_SWEEP_BUDGET_MS,
+  UNKNOWN_REFUND_REASON,
+} from "../config/refunds.js";
+import {
+  AppError,
+  ConflictError,
+  NotFoundError,
+  ValidationError,
+} from "../utils/errors.js";
+import {
+  cancelPlan,
+  isOpenRefund,
+  refundView,
+  unrefundedAmount,
+} from "../utils/refundState.js";
+import {
+  notifyOrderCancelled,
+  notifyRefundAccepted,
+  type CancelledRefund,
+} from "./notification.service.js";
+
+type Tx = Prisma.TransactionClient;
+
+/** Held until the transaction ends. Every ledger writer takes it first. */
+export async function lockOrder(tx: Tx, orderId: string): Promise<void> {
+  await tx.$queryRaw`SELECT "id" FROM "orders" WHERE "id" = ${orderId} FOR UPDATE`;
+}
+
+/** What Razorpay holds in its smallest unit, back in major units (the reverse of toSmallestUnit). */
+export function fromSmallestUnit(
+  amount: number,
+  currency: string
+): Prisma.Decimal {
+  return new Prisma.Decimal(amount).div(10 ** currencyExponent(currency));
+}
+
+/** An accepted refund settles the earlier failed attempts: they no longer need anyone. */
+async function closeSupersededFailures(tx: Tx, orderId: string): Promise<void> {
+  const rows = await tx.orderRefund.findMany({
+    where: { orderId },
+    select: { id: true, status: true, createdAt: true, closedAt: true },
+  });
+  const accepted = rows.filter(
+    (r) => r.status === "PENDING" || r.status === "PROCESSED"
+  );
+  const ids = rows
+    .filter((r) => r.status === "FAILED" && !r.closedAt)
+    .filter((r) => accepted.some((a) => a.createdAt > r.createdAt))
+    .map((r) => r.id);
+  if (ids.length > 0) {
+    await tx.orderRefund.updateMany({
+      where: { id: { in: ids } },
+      data: { closedAt: new Date() },
+    });
+  }
+}
+
+/**
+ * Sets orders.refundedAmount from the rows: money Razorpay accepted or a lost dispute took.
+ * A raw statement, so updatedAt (read as "last real change") does not move.
+ */
+export async function recomputeRefunded(
+  tx: Tx,
+  orderId: string
+): Promise<void> {
+  await tx.$executeRaw`
+    UPDATE "orders" SET "refundedAmount" = LEAST("amount", COALESCE((
+      SELECT SUM("amount") FROM "order_refunds"
+      WHERE "orderId" = ${orderId} AND "status" IN ('PENDING', 'PROCESSED')
+    ), 0))
+    WHERE "id" = ${orderId}`;
+  await closeSupersededFailures(tx, orderId);
+}
+
+/**
+ * Brings the ledger up to date with the refunds Razorpay holds for the order's payment, for one
+ * made in the Razorpay dashboard or whose message never arrived. Returns how many were new.
+ * `sending` is the request about to be sent, which its caller handles itself.
+ */
+export async function recordRefundsFromRazorpay(
+  order: { id: string; currency: string; paymentId: string },
+  listed: RazorpayRefund[],
+  sending?: string
+): Promise<number> {
+  const live = listed.filter((refund) => refund.status !== "failed");
+  if (live.length === 0) return 0;
+  return prisma.$transaction(async (tx) => {
+    await lockOrder(tx, order.id);
+    const rows = await tx.orderRefund.findMany({
+      where: { orderId: order.id },
+    });
+    let added = 0;
+    for (const refund of live) {
+      if (rows.some((r) => r.razorpayRefundId === refund.id)) continue;
+      // One of our own requests whose answer was lost.
+      const own = rows.find(
+        (r) => r.id === refund.receipt && !r.razorpayRefundId
+      );
+      if (own) {
+        if (own.id === sending) continue;
+        const data = refundMove(own, refundStatusOf(refund.status), refund.id);
+        if (data) await tx.orderRefund.update({ where: { id: own.id }, data });
+      } else {
+        await tx.orderRefund.create({
+          data: {
+            orderId: order.id,
+            razorpayPaymentId: order.paymentId,
+            razorpayRefundId: refund.id,
+            amount: fromSmallestUnit(refund.amount, order.currency),
+            currency: order.currency,
+            status: refundStatusOf(refund.status),
+            source: "RAZORPAY",
+          },
+        });
+        logger.error(
+          { orderId: order.id, razorpayRefundId: refund.id },
+          "[Refunds] Found a refund at Razorpay that was not recorded here"
+        );
+      }
+      added += 1;
+    }
+    if (added > 0) await recomputeRefunded(tx, order.id);
+    return added;
+  });
+}
+
+/**
+ * The same before an admin's action, so it starts from the true amounts. Returns how many were
+ * new. When Razorpay cannot be asked, nothing is recorded; sending looks again and does not send
+ * without that answer.
+ */
+export async function syncRefundsBeforeAction(order: {
+  id: string;
+  currency: string;
+  razorpayPaymentId: string | null;
+}): Promise<number> {
+  const paymentId = order.razorpayPaymentId;
+  if (!paymentId) return 0;
+  let listed: RazorpayRefund[];
+  try {
+    listed = await listPaymentRefunds(paymentId);
+  } catch (err) {
+    logger.warn(
+      { err, orderId: order.id },
+      "[Refunds] Could not list the refunds at Razorpay"
+    );
+    return 0;
+  }
+  return recordRefundsFromRazorpay({ ...order, paymentId }, listed);
+}
+
+export type RefundableOrder = {
+  id: string;
+  amount: Prisma.Decimal;
+  currency: string;
+  razorpayPaymentId: string | null;
+  disputeStatus: string | null;
+};
+
+/**
+ * Records a refund to be sent. Call with the order locked. Returns null when `amount` is
+ * left out (refund everything) and nothing is left to give back.
+ */
+export async function openRefundInTx(
+  tx: Tx,
+  order: RefundableOrder,
+  request: { amount?: Prisma.Decimal; reason: string; adminId: string }
+): Promise<OrderRefund | null> {
+  const rows = await tx.orderRefund.findMany({
+    where: { orderId: order.id },
+    select: { amount: true, status: true, source: true },
+  });
+  // A refund made at Razorpay is already counted below, so it does not block the rest.
+  if (rows.some((r) => isOpenRefund(r) && r.source !== "RAZORPAY")) {
+    throw new ConflictError(
+      "A refund of this order is still in progress. Wait for it to finish."
+    );
+  }
+  const left = unrefundedAmount(order.amount, rows);
+  if (!request.amount && left.lte(0)) return null;
+  if (
+    order.disputeStatus &&
+    OPEN_DISPUTE_STATUSES.includes(order.disputeStatus)
+  ) {
+    throw new ConflictError(
+      "This payment is disputed at Razorpay, which does not allow a refund. Answer the dispute there."
+    );
+  }
+  if (!order.razorpayPaymentId) {
+    throw new ConflictError(
+      "This order has no Razorpay payment recorded, check it in Razorpay."
+    );
+  }
+  const amount = request.amount ?? left;
+  if (amount.decimalPlaces() > Math.min(2, currencyExponent(order.currency))) {
+    throw new ValidationError(
+      `The amount has too many decimal places for ${order.currency}`
+    );
+  }
+  if (amount.lte(0) || amount.gt(left)) {
+    throw new ValidationError(
+      `The amount must be above zero and at most ${left.toFixed(2)} ${order.currency}`
+    );
+  }
+  if (order.currency === "INR" && amount.lt(MIN_INR_REFUND)) {
+    throw new ValidationError(
+      `Razorpay refunds at least ${MIN_INR_REFUND}.00 INR`
+    );
+  }
+  return tx.orderRefund.create({
+    data: {
+      orderId: order.id,
+      razorpayPaymentId: order.razorpayPaymentId,
+      amount,
+      currency: order.currency,
+      source: "ADMIN",
+      reason: request.reason,
+      requestedById: request.adminId,
+    },
+  });
+}
+
+/** The statuses a row may move to from each status: never backwards. */
+const NEXT: Record<RefundStatus, RefundStatus[]> = {
+  REQUESTED: ["PENDING", "PROCESSED", "FAILED"],
+  PENDING: ["PROCESSED", "FAILED"],
+  // Money that did move wins over an earlier "failed".
+  FAILED: ["PROCESSED"],
+  PROCESSED: [],
+};
+
+export function refundStatusOf(status: string | undefined): RefundStatus {
+  if (status === "processed") return "PROCESSED";
+  if (status === "failed") return "FAILED";
+  return "PENDING";
+}
+
+/**
+ * The data that moves a row to `status`, or null when it must not move. A row marked failed
+ * without ever getting a Razorpay id was only our own reading, so any later word wins.
+ */
+export function refundMove(
+  row: Pick<OrderRefund, "status" | "razorpayRefundId">,
+  status: RefundStatus,
+  razorpayRefundId: string
+): Prisma.OrderRefundUpdateInput | null {
+  const falseFailure =
+    row.status === "FAILED" && !row.razorpayRefundId && status !== "FAILED";
+  if (!NEXT[row.status].includes(status) && !falseFailure) {
+    return row.razorpayRefundId ? null : { razorpayRefundId };
+  }
+  return {
+    status,
+    razorpayRefundId,
+    failureReason:
+      status === "FAILED" ? "Razorpay reported that the refund failed" : null,
+    ...(status === "PROCESSED" && { processedAt: new Date() }),
+  };
+}
+
+/** Records what Razorpay says about one of our rows, then tells the customer once. */
+async function applyRefund(
+  row: OrderRefund,
+  refund: RazorpayRefund
+): Promise<OrderRefund> {
+  const updated = await prisma.$transaction(async (tx) => {
+    await lockOrder(tx, row.orderId);
+    const current = await tx.orderRefund.findUniqueOrThrow({
+      where: { id: row.id },
+    });
+    const data = refundMove(current, refundStatusOf(refund.status), refund.id);
+    if (!data) return current;
+    const next = await tx.orderRefund.update({ where: { id: row.id }, data });
+    await recomputeRefunded(tx, row.orderId);
+    return next;
+  });
+  if (updated.status === "FAILED") {
+    logger.error(
+      { orderId: row.orderId, refundId: row.id },
+      "[Refunds] A refund failed at Razorpay, admin follow-up needed"
+    );
+  }
+  await emailRefundOnce(updated);
+  return updated;
+}
+
+/**
+ * Tells the customer once that the order was cancelled, worded by where the refund stands.
+ * Does nothing for an order that is not cancelled or was already told.
+ */
+export async function emailCancellationOnce(orderId: string): Promise<void> {
+  const { count } = await prisma.order.updateMany({
+    where: { id: orderId, status: "CANCELLED", cancelNotifiedAt: null },
+    data: { cancelNotifiedAt: new Date() },
+  });
+  if (count !== 1) return;
+  const order = await prisma.order.findUniqueOrThrow({
+    where: { id: orderId },
+    include: { refunds: true },
+  });
+  const money = (amount: Prisma.Decimal) =>
+    `${order.currency} ${amount.toFixed(2)}`;
+
+  const accepted = order.refunds.find(
+    (r) =>
+      r.source === "ADMIN" &&
+      !r.notifiedAt &&
+      (r.status === "PENDING" || r.status === "PROCESSED")
+  );
+  let refund: CancelledRefund = { state: "none" };
+  if (accepted) {
+    // This mail carries the news, so the refund gets no mail of its own.
+    await prisma.orderRefund.updateMany({
+      where: { id: accepted.id, notifiedAt: null },
+      data: { notifiedAt: new Date() },
+    });
+    refund = { state: "started", amount: money(accepted.amount) };
+  } else if (
+    order.refundedAmount.lt(order.amount) &&
+    order.refunds.length > 0
+  ) {
+    refund = { state: "waiting" };
+  } else if (order.refundedAmount.gt(0)) {
+    refund = { state: "refunded", amount: money(order.refundedAmount) };
+  }
+  notifyOrderCancelled(orderId, refund).catch((err) => {
+    logger.error(
+      { err, orderId },
+      "[Refunds] notifyOrderCancelled failed (swallowed)"
+    );
+  });
+}
+
+/** The customer is told once, when Razorpay has accepted a refund we asked for. */
+export async function emailRefundOnce(row: OrderRefund): Promise<void> {
+  // A cancellation not yet announced is announced instead, with this refund in it.
+  await emailCancellationOnce(row.orderId);
+  if (row.source !== "ADMIN" || row.notifiedAt) return;
+  if (row.status !== "PENDING" && row.status !== "PROCESSED") return;
+  const { count } = await prisma.orderRefund.updateMany({
+    where: { id: row.id, notifiedAt: null },
+    data: { notifiedAt: new Date() },
+  });
+  if (count !== 1) return;
+  notifyRefundAccepted(row.orderId, row.amount.toFixed(2), row.currency).catch(
+    (err) => {
+      logger.error(
+        { err, orderId: row.orderId },
+        "[Refunds] notifyRefundAccepted failed (swallowed)"
+      );
+    }
+  );
+}
+
+/** Keeps the request waiting, with the last answer for the admin. The sweep tries again. */
+async function keepRequested(
+  row: OrderRefund,
+  reason: string
+): Promise<OrderRefund> {
+  logger.error(
+    { orderId: row.orderId, refundId: row.id, reason },
+    "[Refunds] No clear answer from Razorpay, the refund stays requested"
+  );
+  const giveUp = Date.now() - row.createdAt.getTime() > REFUND_GIVE_UP_AFTER_MS;
+  await prisma.orderRefund.updateMany({
+    where: { id: row.id, status: "REQUESTED" },
+    data: {
+      failureReason: reason.slice(0, 500),
+      ...(giveUp && { status: "FAILED" }),
+    },
+  });
+  return prisma.orderRefund.findUniqueOrThrow({ where: { id: row.id } });
+}
+
+/** A cancelled order is owed everything left, so a new request replaces one made on old amounts. */
+async function refundRestOfCancelled(
+  row: OrderRefund
+): Promise<OrderRefund | null> {
+  return prisma.$transaction(async (tx) => {
+    await lockOrder(tx, row.orderId);
+    const order = await tx.order.findUnique({ where: { id: row.orderId } });
+    if (order?.status !== "CANCELLED") return null;
+    return openRefundInTx(tx, order, {
+      reason: row.reason ?? "Order cancelled",
+      adminId: row.requestedById ?? "",
+    });
+  });
+}
+
+/**
+ * Sends a requested refund to Razorpay. Safe to run again and from two places at once: it
+ * first looks for the refund at Razorpay by its receipt, and the call itself carries the row
+ * id as idempotency key with a body built only from the row.
+ */
+export async function sendRefund(refundId: string): Promise<OrderRefund> {
+  const row = await prisma.orderRefund.findUniqueOrThrow({
+    where: { id: refundId },
+  });
+  if (row.status !== "REQUESTED" || row.source !== "ADMIN") return row;
+
+  const existing = async () =>
+    (await listPaymentRefunds(row.razorpayPaymentId)).find(
+      (r) => r.receipt === row.id
+    );
+
+  let listed: RazorpayRefund[];
+  try {
+    listed = await listPaymentRefunds(row.razorpayPaymentId);
+  } catch (err) {
+    return keepRequested(row, err instanceof Error ? err.message : String(err));
+  }
+  let found = listed.find((r) => r.receipt === row.id);
+  if (found) return applyRefund(row, found);
+
+  // A refund we did not know changes what is left, so this request, made on the old amounts, is
+  // not sent. It never reached Razorpay, so failing it is certain.
+  const added = await recordRefundsFromRazorpay(
+    {
+      id: row.orderId,
+      currency: row.currency,
+      paymentId: row.razorpayPaymentId,
+    },
+    listed,
+    row.id
+  );
+  if (added > 0) {
+    await prisma.orderRefund.updateMany({
+      where: { id: row.id, status: "REQUESTED", razorpayRefundId: null },
+      data: {
+        status: "FAILED",
+        failureReason: UNKNOWN_REFUND_REASON,
+        closedAt: new Date(),
+      },
+    });
+    const replacement = await refundRestOfCancelled(row).catch((err) => {
+      logger.error(
+        { err, orderId: row.orderId },
+        "[Refunds] Could not refund what is left"
+      );
+      return null;
+    });
+    if (replacement) return sendRefund(replacement.id);
+    return prisma.orderRefund.findUniqueOrThrow({ where: { id: row.id } });
+  }
+
+  const result = await createRazorpayRefund(
+    row.razorpayPaymentId,
+    {
+      amount: toSmallestUnit(row.amount.toNumber(), row.currency),
+      speed: "normal",
+      receipt: row.id,
+      notes: { orderId: row.orderId },
+    },
+    row.id
+  );
+  if (result.kind === "accepted") return applyRefund(row, result.refund);
+  if (result.kind === "unknown") return keepRequested(row, result.reason);
+
+  // Refused. A repeat of a refund that did go through can be refused too, so look once more.
+  try {
+    found = await existing();
+  } catch (err) {
+    return keepRequested(row, err instanceof Error ? err.message : String(err));
+  }
+  if (found) return applyRefund(row, found);
+
+  logger.error(
+    { orderId: row.orderId, refundId: row.id, reason: result.reason },
+    "[Refunds] Razorpay refused the refund, admin follow-up needed"
+  );
+  // Guarded: a webhook may have settled the row meanwhile.
+  await prisma.orderRefund.updateMany({
+    where: { id: row.id, status: "REQUESTED", razorpayRefundId: null },
+    data: { status: "FAILED", failureReason: result.reason.slice(0, 500) },
+  });
+  return prisma.orderRefund.findUniqueOrThrow({ where: { id: row.id } });
+}
+
+/**
+ * The admin's refund of an order that can no longer be cancelled (shipped or delivered), or of
+ * what is left on a cancelled one. `alreadyRefunded` is the total the admin's screen showed: a
+ * stale screen or a second click after the first refund went through is refused.
+ */
+export async function refundOrder(
+  orderId: string,
+  input: { amount?: string; alreadyRefunded: string; reason: string },
+  adminId: string
+) {
+  const known = await prisma.order.findUnique({ where: { id: orderId } });
+  if (!known) throw new NotFoundError("Order not found");
+  if (
+    cancelPlan(known).action === "refund" &&
+    (await syncRefundsBeforeAction(known)) > 0
+  ) {
+    throw new ConflictError(
+      "A refund made at Razorpay was found and recorded. Reload the page and check what is left."
+    );
+  }
+
+  const row = await prisma.$transaction(async (tx) => {
+    await lockOrder(tx, orderId);
+    const order = await tx.order.findUnique({ where: { id: orderId } });
+    if (!order) throw new NotFoundError("Order not found");
+    const plan = cancelPlan(order);
+    if (plan.action === "cancel") {
+      throw new ConflictError(
+        "This order can still be cancelled. Use Cancel, which refunds it in full."
+      );
+    }
+    if (plan.action === "none") throw new ConflictError(plan.reason);
+    if (!order.refundedAmount.eq(input.alreadyRefunded)) {
+      throw new ConflictError(
+        "The refunds of this order changed, reload the page."
+      );
+    }
+    const created = await openRefundInTx(tx, order, {
+      amount:
+        input.amount === undefined
+          ? undefined
+          : new Prisma.Decimal(input.amount),
+      reason: input.reason,
+      adminId,
+    });
+    if (!created)
+      throw new ConflictError("This order is already refunded in full.");
+    return created;
+  });
+
+  logger.info(
+    {
+      orderId,
+      refundId: row.id,
+      amount: row.amount.toFixed(2),
+      currency: row.currency,
+      adminId,
+    },
+    "[Refunds] Refund requested"
+  );
+  const sent = await sendRefund(row.id).catch((err) => {
+    // The request is stored; the sweep sends it.
+    logger.error(
+      { err, orderId, refundId: row.id },
+      "[Refunds] Sending the refund failed"
+    );
+    return row;
+  });
+  if (sent.failureReason === UNKNOWN_REFUND_REASON) {
+    throw new ConflictError(
+      "A refund made at Razorpay was found and recorded, so nothing was sent. Reload the page."
+    );
+  }
+  return { orderId, refund: refundView(sent) };
+}
+
+/**
+ * An admin's note that a failed refund needs nothing more, for example because it was settled
+ * another way. It then leaves the attention list and no longer holds up a data erasure.
+ */
+export async function closeFailedRefund(
+  orderId: string,
+  refundId: string,
+  reason: string,
+  adminId: string
+) {
+  const row = await prisma.orderRefund.findFirst({
+    where: { id: refundId, orderId },
+  });
+  if (!row) throw new NotFoundError("Refund not found");
+  const { count } = await prisma.orderRefund.updateMany({
+    where: { id: refundId, status: "FAILED", closedById: null },
+    data: {
+      closedAt: new Date(),
+      closedById: adminId,
+      failureReason: `${row.failureReason ?? "Failed"} | Closed: ${reason}`,
+    },
+  });
+  if (count !== 1) {
+    throw new ConflictError(
+      "Only a failed refund that is still open can be closed."
+    );
+  }
+  logger.info(
+    { orderId, refundId, adminId },
+    "[Refunds] Failed refund closed by an admin"
+  );
+  const closed = await prisma.orderRefund.findUniqueOrThrow({
+    where: { id: refundId },
+  });
+  return { orderId, refund: refundView(closed) };
+}
+
+/**
+ * The scheduled sweep: sends requests that got no clear answer, and asks about accepted
+ * refunds that are not yet paid out, for a missed webhook.
+ */
+export async function sweepRefunds(now: Date = new Date()): Promise<number> {
+  const requested = await prisma.orderRefund.findMany({
+    where: {
+      status: "REQUESTED",
+      source: "ADMIN",
+      updatedAt: { lt: new Date(now.getTime() - REFUND_RETRY_AFTER_MS) },
+    },
+    orderBy: { updatedAt: "asc" },
+    take: REFUND_SWEEP_BATCH,
+    select: { id: true },
+  });
+  const pending = await prisma.orderRefund.findMany({
+    where: {
+      status: "PENDING",
+      updatedAt: { lt: new Date(now.getTime() - REFUND_CHECK_AFTER_MS) },
+    },
+    orderBy: { updatedAt: "asc" },
+    take: REFUND_SWEEP_BATCH,
+  });
+
+  // Cancellations whose customer was never told, for example after a restart.
+  const untold = await prisma.order.findMany({
+    where: {
+      status: "CANCELLED",
+      cancelNotifiedAt: null,
+      cancelledAt: { lt: new Date(now.getTime() - CANCEL_MAIL_RETRY_AFTER_MS) },
+    },
+    take: REFUND_SWEEP_BATCH,
+    select: { id: true },
+  });
+
+  const startedAt = Date.now();
+  const inBudget = () => Date.now() - startedAt < REFUND_SWEEP_BUDGET_MS;
+  let count = 0;
+  let failed = 0;
+  for (const { id } of requested) {
+    if (!inBudget()) break;
+    try {
+      if ((await sendRefund(id)).status !== "REQUESTED") count += 1;
+    } catch (err) {
+      failed += 1;
+      logger.error(
+        { err, refundId: id },
+        "[Refunds] Sweep could not send a refund"
+      );
+    }
+  }
+  for (const row of pending) {
+    if (!inBudget()) break;
+    try {
+      const found = (await listPaymentRefunds(row.razorpayPaymentId)).find(
+        (r) => r.id === row.razorpayRefundId
+      );
+      if (found && refundStatusOf(found.status) !== "PENDING") {
+        await applyRefund(row, found);
+        count += 1;
+      } else {
+        // Moves updatedAt, so the next run takes others first.
+        await prisma.orderRefund.updateMany({
+          where: { id: row.id, status: "PENDING" },
+          data: { failureReason: null },
+        });
+      }
+    } catch (err) {
+      failed += 1;
+      logger.error(
+        { err, refundId: row.id },
+        "[Refunds] Sweep could not check a refund"
+      );
+    }
+  }
+  // After the refunds, so the mail says where the money stands now.
+  for (const { id } of untold) {
+    try {
+      await emailCancellationOnce(id);
+    } catch (err) {
+      failed += 1;
+      logger.error(
+        { err, orderId: id },
+        "[Refunds] Sweep could not announce a cancellation"
+      );
+    }
+  }
+  if (failed > 0)
+    throw new AppError(
+      `${failed} refunds could not be handled`,
+      500,
+      "REFUND_SWEEP_FAILED"
+    );
+  return count;
+}

@@ -101,6 +101,11 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
           courierName: true,
           awbNumber: true,
           deliveredAt: true,
+          cancelledAt: true,
+          refundedAmount: true,
+          refunds: {
+            select: { createdAt: true, status: true, amount: true, currency: true, processedAt: true },
+          },
           webhookEvents: { select: { eventType: true, processedAt: true } },
         },
       },
@@ -141,6 +146,8 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
             amount: money(order.amount),
             listAmount: money(order.listAmount),
             discountAmount: money(order.discountAmount),
+            refundedAmount: money(order.refundedAmount ?? null),
+            refunds: order.refunds?.map((r) => ({ ...r, amount: money(r.amount) })),
             webhookEvents: undefined,
             paymentAndCourierEvents: order.webhookEvents,
           }

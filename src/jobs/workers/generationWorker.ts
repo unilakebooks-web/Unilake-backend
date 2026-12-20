@@ -5,6 +5,7 @@
 // → upload → notify. On any error, marks the row FAILED, emits page:error,
 // releases the photo cache, then re-throws so BullMQ's retry policy applies.
 
+import { isCancelLocked } from "../../utils/refundState.js";
 import { Worker, type Job } from "bullmq";
 import { randomUUID } from "crypto";
 import { redisClient } from "../../lib/redis.js";
@@ -359,6 +360,19 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       variantIndex: pageVersion.variantIndex,
       errorMessage: "The files of this preview were deleted",
       isFinal: true,
+    });
+    return;
+  }
+
+  // A cancelled order's pages are not made: the image service is paid per page.
+  const order = await prisma.order.findUnique({
+    where: { orderSessionId: sessionId },
+    select: { status: true, cancelRequestedAt: true },
+  });
+  if (isCancelLocked(order)) {
+    await prisma.pageVersion.updateMany({
+      where: { id: pageVersionId, status: { notIn: ["SD_READY", "FAILED"] } },
+      data: { status: "FAILED", errorMessage: "The order was cancelled" },
     });
     return;
   }

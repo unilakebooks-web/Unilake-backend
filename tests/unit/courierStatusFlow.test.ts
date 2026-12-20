@@ -13,7 +13,9 @@ const prismaMock = vi.hoisted(() => ({
     updateMany: vi.fn(),
     count: vi.fn(),
     groupBy: vi.fn(),
+    fields: { amount: "amount" },
   },
+  orderRefund: { groupBy: vi.fn(async () => []) },
   orderSession: { update: vi.fn() },
   feedback: { count: vi.fn() },
   contactEnquiry: { count: vi.fn() },
@@ -121,10 +123,12 @@ describe("Retry Shiprocket guard", () => {
 
   it("still reconciles a booking that failed after Shiprocket accepted it (recovery path unchanged)", async () => {
     prismaMock.order.findUnique.mockResolvedValue(failedOrder());
+    prismaMock.order.updateMany.mockResolvedValue({ count: 1 });
     const result = await retryPhaseAForFailedOrder(ORDER_ID);
     expect(result).toMatchObject({ status: "READY_TO_SHIP", recovered: true });
-    expect(prismaMock.order.update).toHaveBeenCalledWith({
-      where: { id: ORDER_ID },
+    // Guarded, so a cancellation started meanwhile is not undone.
+    expect(prismaMock.order.updateMany).toHaveBeenCalledWith({
+      where: { id: ORDER_ID, status: "SHIPROCKET_FAILED", cancelRequestedAt: null },
       data: { status: "READY_TO_SHIP" },
     });
     expect(prismaMock.orderSession.update).toHaveBeenCalledWith({
@@ -176,6 +180,24 @@ describe("Refresh tracking", () => {
       });
     }
   );
+
+  it("a booking cancelled before it left is not marked shipped by its planned pickup date", async () => {
+    prismaMock.order.findUnique.mockResolvedValue({
+      id: ORDER_ID,
+      status: "READY_TO_SHIP",
+      awbNumber: "AWB1",
+      shippedAt: null,
+      deliveredAt: null,
+    });
+    courierMock.trackByAwb.mockResolvedValue({
+      ...tracked("CANCELED"),
+      pickupDate: new Date("2027-01-01T00:00:00Z"),
+    });
+    prismaMock.order.updateMany.mockResolvedValue({ count: 1 });
+
+    const result = await refreshTrackingForOrder(ORDER_ID);
+    expect(result.updated.shippedAt).toBeNull();
+  });
 
   it("does not move an order that is already failed, and never touches a delivered one", async () => {
     for (const status of [

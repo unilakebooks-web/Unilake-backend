@@ -611,8 +611,28 @@ model Order {
   pdfDeletedAt        DateTime?
   paidAfterDeletionAt DateTime?
 
+  // Money given back (accepted by Razorpay or lost in a dispute). Always the sum of the matching
+  // order_refunds rows, never added to by hand. Revenue subtracts it.
+  refundedAmount Decimal @default(0) @db.Decimal(10, 2)
+
+  // Set when an admin starts a cancellation: from then on nothing may move the order on.
+  // cancelledAt is set with status CANCELLED; the two differ while a courier booking is being cancelled.
+  cancelRequestedAt DateTime?
+  cancelledAt       DateTime?
+  cancelReason      String?
+  cancelledById     String? // admin user id, no foreign key on purpose
+  cancelNotifiedAt  DateTime? // when the customer was told, claimed once
+  // A courier booking of a cancelled order that could not be taken back: cancel it in the panel.
+  courierCancelFailedAt DateTime?
+
+  // The latest dispute Razorpay reported for this order's payment.
+  disputeId     String?
+  disputeStatus String?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  refunds OrderRefund[]
 
   webhookEvents WebhookEvent[]
 
@@ -784,6 +804,52 @@ model SavedAddress {
 }
 
 // Idempotency tracking for Razorpay + Shiprocket webhooks
+
+enum RefundStatus {
+  REQUESTED // recorded here, Razorpay has not confirmed it yet
+  PENDING // accepted by Razorpay, not yet paid out
+  PROCESSED
+  FAILED
+}
+
+enum RefundSource {
+  ADMIN // started from our admin panel
+  RAZORPAY // made elsewhere, for example in the Razorpay dashboard
+  DISPUTE_LOST
+}
+
+// One row per refund of an order's payment. The row id is also the idempotency key and the
+// receipt sent to Razorpay, so a repeat of the same request can never pay twice.
+model OrderRefund {
+  id      String @id @default(uuid())
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  razorpayPaymentId String
+  razorpayRefundId  String? @unique
+  razorpayDisputeId String? @unique
+
+  amount   Decimal      @db.Decimal(10, 2) // in the order's currency
+  currency String
+  status   RefundStatus @default(REQUESTED)
+  source   RefundSource
+
+  reason        String?
+  requestedById String? // admin user id, no foreign key on purpose
+  failureReason String?
+  notifiedAt    DateTime? // when the customer was emailed about it
+  // A failed refund that needs nothing more: a later one succeeded, or an admin closed it.
+  closedAt   DateTime?
+  closedById String? // set only when an admin closed it
+
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+  processedAt DateTime?
+
+  @@index([orderId])
+  @@index([status, updatedAt])
+  @@map("order_refunds")
+}
 
 model WebhookEvent {
   id      String  @id @default(uuid())

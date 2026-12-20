@@ -757,6 +757,21 @@ export async function releaseCouponInTx(
 }
 
 /**
+ * Gives back the coupon use of a paid order that an admin cancelled. A coupon switched off
+ * when it was used up stays off. DB writes only.
+ */
+export async function releasePaidCouponInTx(
+  tx: Prisma.TransactionClient,
+  orderId: string
+): Promise<void> {
+  const { count } = await tx.couponRedemption.updateMany({
+    where: { orderId, status: { in: ["REDEEMED", "RESERVED"] } },
+    data: { status: "RELEASED", releasedAt: new Date(), releaseReason: "order_cancelled" },
+  });
+  if (count > 0) logger.info({ orderId }, "Coupon use released, order cancelled");
+}
+
+/**
  * Called from the payment-captured transaction, only by the delivery that flips
  * the order to PAID. Turns the order's reservation into a redemption, even one
  * that lapsed: the customer has already paid the discounted price. A RELEASED
