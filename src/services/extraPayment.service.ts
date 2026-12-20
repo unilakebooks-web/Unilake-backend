@@ -4,7 +4,10 @@
 // against what the order was paid or refunded.
 
 import { Prisma } from "../generated/prisma/client.js";
-import type { ExtraPaymentRefund, RefundStatus } from "../generated/prisma/client.js";
+import type {
+  ExtraPaymentRefund,
+  RefundStatus,
+} from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import {
@@ -20,7 +23,11 @@ import {
   REFUND_SWEEP_BUDGET_MS,
 } from "../config/refunds.js";
 import { AppError } from "../utils/errors.js";
-import { fromSmallestUnit, refundMove, refundStatusOf } from "./refund.service.js";
+import {
+  fromSmallestUnit,
+  refundMove,
+  refundStatusOf,
+} from "./refund.service.js";
 import {
   notifyExtraPaymentRefund,
   notifyTeamExtraPaymentStuck,
@@ -62,7 +69,11 @@ export async function refundReplacedPayment(
     return;
   }
   const amount = Number(payment.amount);
-  if (!Number.isInteger(amount) || amount <= 0 || typeof currency !== "string") {
+  if (
+    !Number.isInteger(amount) ||
+    amount <= 0 ||
+    typeof currency !== "string"
+  ) {
     logger.error(
       { orderId, razorpayPaymentId, amount: payment.amount, currency },
       "A payment on a replaced Razorpay order has no readable amount, refund it in Razorpay"
@@ -142,14 +153,16 @@ async function tellOnce(row: ExtraPaymentRefund): Promise<void> {
     );
   });
   if (!onItsWay) {
-    notifyTeamExtraPaymentStuck(row.orderId, row.razorpayPaymentId, amount).catch(
-      (err) => {
-        logger.error(
-          { err, orderId: row.orderId },
-          "notifyTeamExtraPaymentStuck failed (swallowed)"
-        );
-      }
-    );
+    notifyTeamExtraPaymentStuck(
+      row.orderId,
+      row.razorpayPaymentId,
+      amount
+    ).catch((err) => {
+      logger.error(
+        { err, orderId: row.orderId },
+        "notifyTeamExtraPaymentStuck failed (swallowed)"
+      );
+    });
   }
 }
 
@@ -195,9 +208,7 @@ function unrefunded(
 }
 
 /** Sends the refund unless Razorpay already holds it, then tells the customer. */
-async function sendExtraPaymentRefund(
-  row: ExtraPaymentRefund
-): Promise<void> {
+async function sendExtraPaymentRefund(row: ExtraPaymentRefund): Promise<void> {
   if (row.status !== "REQUESTED") return tellOnce(row);
 
   let listed: RazorpayRefund[];
@@ -258,7 +269,8 @@ export async function recordExtraPaymentRefundEvent(
   });
   if (!row) return false;
   // Another refund of the same payment (made in the dashboard) does not move our request.
-  if (refund.receipt !== row.id && refund.id !== row.razorpayRefundId) return true;
+  if (refund.receipt !== row.id && refund.id !== row.razorpayRefundId)
+    return true;
   const updated = await applyRazorpayRefund(row, refund.id, status);
   if (updated.status === "FAILED") {
     logger.error(
@@ -325,7 +337,11 @@ export async function sweepExtraPaymentRefunds(
           await prisma.extraPaymentRefund.updateMany({
             // Not over the note of an admin who closed it meanwhile.
             where: { id: row.id, status: "FAILED", closedById: null },
-            data: { failureReason: "Razorpay reported that the refund failed" },
+            // A reason already recorded says more, so it is kept.
+            data: {
+              failureReason:
+                row.failureReason ?? "Razorpay reported that the refund failed",
+            },
           });
         }
         continue;

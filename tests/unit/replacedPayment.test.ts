@@ -517,6 +517,19 @@ describe("a payment in a replaced payment window", () => {
     expect(fetchFake.mock.calls.length).toBe(calls);
   });
 
+  it("keeps the reason already recorded on a failed one", async () => {
+    await failedRow();
+    db.extras[0]!.failureReason = "card account closed";
+    await sweepExtraPaymentRefunds(hourLater());
+    expect(db.extras[0]!.failureReason).toBe("card account closed");
+
+    db.extras[0]!.failureReason = null;
+    await sweepExtraPaymentRefunds(hourLater());
+    expect(db.extras[0]!.failureReason).toBe(
+      "Razorpay reported that the refund failed"
+    );
+  });
+
   it("keeps the closing note written while the sweep was looking at the row", async () => {
     await failedRow();
     // The admin closes it after the sweep has read it and before the sweep writes to it.
