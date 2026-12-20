@@ -30,6 +30,7 @@ import {
   ValidationError,
 } from "../utils/errors.js";
 import {
+  belowMinimumRefund,
   cancelPlan,
   isOpenRefund,
   refundView,
@@ -208,12 +209,18 @@ export type RefundableOrder = {
 
 /**
  * Records a refund to be sent. Call with the order locked. Returns null when `amount` is
- * left out (refund everything) and nothing is left to give back.
+ * left out (refund everything) and nothing is left to give back, or, with `skipBelowMinimum`
+ * (cancelling), when what is left is too little for Razorpay to refund.
  */
 export async function openRefundInTx(
   tx: Tx,
   order: RefundableOrder,
-  request: { amount?: Prisma.Decimal; reason: string; adminId: string }
+  request: {
+    amount?: Prisma.Decimal;
+    reason: string;
+    adminId: string;
+    skipBelowMinimum?: boolean;
+  }
 ): Promise<OrderRefund | null> {
   const rows = await tx.orderRefund.findMany({
     where: { orderId: order.id },
@@ -226,7 +233,12 @@ export async function openRefundInTx(
     );
   }
   const left = unrefundedAmount(order.amount, rows);
-  if (!request.amount && left.lte(0)) return null;
+  if (!request.amount) {
+    if (left.lte(0)) return null;
+    if (request.skipBelowMinimum && belowMinimumRefund(left, order.currency)) {
+      return null;
+    }
+  }
   if (
     order.disputeStatus &&
     OPEN_DISPUTE_STATUSES.includes(order.disputeStatus)
@@ -251,7 +263,7 @@ export async function openRefundInTx(
       `The amount must be above zero and at most ${left.toFixed(2)} ${order.currency}`
     );
   }
-  if (order.currency === "INR" && amount.lt(MIN_INR_REFUND)) {
+  if (belowMinimumRefund(amount, order.currency)) {
     throw new ValidationError(
       `Razorpay refunds at least ${MIN_INR_REFUND}.00 INR`
     );
@@ -369,7 +381,12 @@ export async function emailCancellationOnce(orderId: string): Promise<void> {
     refund = { state: "started", amount: money(accepted.amount) };
   } else if (
     order.refundedAmount.lt(order.amount) &&
-    order.refunds.length > 0
+    order.refunds.length > 0 &&
+    // A rest too small to refund is not on its way, so none is announced.
+    !belowMinimumRefund(
+      order.amount.minus(order.refundedAmount),
+      order.currency
+    )
   ) {
     refund = { state: "waiting" };
   } else if (order.refundedAmount.gt(0)) {

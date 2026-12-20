@@ -8,6 +8,7 @@ import { ATTENTION_ROWS_PER_CATEGORY } from "../config/orderAttention.js";
 import {
   CANCEL_RESUME_AFTER_MS,
   COURIER_BOOKING_LISTED_DAYS,
+  MIN_INR_REFUND,
   OPEN_DISPUTE_STATUSES,
   OUTSIDE_REFUND_LISTED_DAYS,
   REFUND_WAITING_MINUTES,
@@ -80,6 +81,29 @@ export function refundAttentionWhere(
   }
 }
 
+/**
+ * The filter above, without cancelled orders whose unrefunded rest is too small for Razorpay:
+ * nobody can act on those. One with an open failed refund stays, so that it can be closed.
+ */
+async function actionableWhere(
+  key: RefundAttentionKey,
+  now: Date
+): Promise<Prisma.OrderWhereInput> {
+  const where = refundAttentionWhere(key, now);
+  if (key !== "refundMissing") return where;
+  const tooSmall = await prisma.$queryRaw<{ id: string }[]>`
+    SELECT o."id" FROM "orders" o
+    WHERE o."status" = 'CANCELLED' AND o."currency" = 'INR'
+      AND o."refundedAmount" < o."amount"
+      AND o."amount" - o."refundedAmount" < ${MIN_INR_REFUND}
+      AND NOT EXISTS (
+        SELECT 1 FROM "order_refunds" r
+        WHERE r."orderId" = o."id" AND r."status" = 'FAILED' AND r."closedAt" IS NULL
+      )`;
+  if (tooSmall.length === 0) return where;
+  return { ...where, id: { notIn: tooSmall.map((order) => order.id) } };
+}
+
 export async function countRefundAttention(
   now: Date = new Date()
 ): Promise<Record<RefundAttentionKey, number>> {
@@ -88,7 +112,7 @@ export async function countRefundAttention(
       async (key) =>
         [
           key,
-          await prisma.order.count({ where: refundAttentionWhere(key, now) }),
+          await prisma.order.count({ where: await actionableWhere(key, now) }),
         ] as const
     )
   );
@@ -98,7 +122,7 @@ export async function countRefundAttention(
 export async function listRefundAttention(now: Date = new Date()) {
   return Promise.all(
     REFUND_ATTENTION_KEYS.map(async (key) => {
-      const where = refundAttentionWhere(key, now);
+      const where = await actionableWhere(key, now);
       const [total, orders] = await Promise.all([
         prisma.order.count({ where }),
         prisma.order.findMany({

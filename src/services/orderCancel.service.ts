@@ -293,7 +293,12 @@ export async function cancelPaidOrder(
     const current = await tx.order.findUniqueOrThrow({
       where: { id: orderId },
     });
-    return openRefundInTx(tx, current, { reason: input.reason, adminId });
+    // A rest too small for Razorpay must not stop the cancellation.
+    return openRefundInTx(tx, current, {
+      reason: input.reason,
+      adminId,
+      skipBelowMinimum: true,
+    });
   });
 
   logger.info(

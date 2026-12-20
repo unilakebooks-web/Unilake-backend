@@ -3,6 +3,7 @@
 import { Prisma } from "../generated/prisma/client.js";
 import type { OrderRefund, OrderStatus } from "../generated/prisma/client.js";
 import { courierOutcome, deliveredAfterFailure } from "./courierOutcome.js";
+import { MIN_INR_REFUND } from "../config/refunds.js";
 
 /** True once a cancellation has started: nothing may move this order on. */
 export function isCancelLocked(
@@ -34,6 +35,10 @@ export function unrefundedAmount(
   const left = orderAmount.minus(taken);
   return left.lt(0) ? new Prisma.Decimal(0) : left;
 }
+
+/** Too little for Razorpay to send back. */
+export const belowMinimumRefund = (amount: Prisma.Decimal, currency: string) =>
+  currency === "INR" && amount.lt(MIN_INR_REFUND);
 
 /** A refund Razorpay has not finished with. Only one may exist per order. */
 export const isOpenRefund = (refund: { status: string }) =>

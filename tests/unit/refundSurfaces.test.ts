@@ -178,7 +178,17 @@ describe("the refund attention list", () => {
     });
   });
 
+  it("leaves out a cancelled order whose rest is too small to refund", async () => {
+    prismaMock.$queryRaw.mockResolvedValueOnce([{ id: "small" }]);
+    prismaMock.order.count.mockResolvedValue(0);
+    await countRefundAttention(now);
+    expect(prismaMock.order.count).toHaveBeenCalledWith({
+      where: expect.objectContaining({ id: { notIn: ["small"] } }),
+    });
+  });
+
   it("counts and lists every category with money as text", async () => {
+    prismaMock.$queryRaw.mockResolvedValue([]);
     prismaMock.order.count.mockResolvedValue(1);
     prismaMock.order.findMany.mockResolvedValue([
       {

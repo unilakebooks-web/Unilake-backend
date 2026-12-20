@@ -654,6 +654,40 @@ describe("refunds made at Razorpay that the ledger does not know", () => {
   });
 });
 
+describe("a rest too small for Razorpay to refund", () => {
+  const almostAll = () => {
+    addOrder();
+    razorpayFake.refunds.push({
+      id: "rfnd_ext",
+      payment_id: "pay_1",
+      amount: 99850,
+      status: "processed",
+    });
+  };
+
+  it("does not stop the cancellation, and nothing more is sent or promised", async () => {
+    almostAll();
+    const result = await cancel();
+    expect(order().status).toBe("CANCELLED");
+    expect(result.refund).toBeNull();
+    expect(razorpayFake.posts).toHaveLength(0);
+    expect(db.refunds).toHaveLength(1);
+    expect(mocks.notifyOrderCancelled).toHaveBeenCalledWith(order().id, {
+      state: "refunded",
+      amount: "INR 998.50",
+    });
+  });
+
+  it("is still refused as an amount an admin asks to refund", async () => {
+    almostAll();
+    await cancel();
+    await expect(
+      refundOrder(order().id, { alreadyRefunded: "998.5", reason }, ADMIN)
+    ).rejects.toThrow("at least");
+    expect(razorpayFake.posts).toHaveLength(0);
+  });
+});
+
 describe("telling the customer about a cancellation", () => {
   it("says the refund is still to come when Razorpay refuses, once", async () => {
     addOrder();
