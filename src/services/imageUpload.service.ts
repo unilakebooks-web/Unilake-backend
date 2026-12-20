@@ -1,12 +1,13 @@
 import { randomUUID } from "node:crypto";
-import { deleteFile, downloadFileToBuffer, uploadFile } from "../lib/r2.js";
+import { deleteFile, downloadFileToBuffer, getPublicUrl, uploadFile } from "../lib/r2.js";
 import { buildThumbnailImage } from "../lib/image.js";
 import { logger } from "../lib/logger.js";
 import { ValidationError } from "../utils/errors.js";
 
 /**
  * Optimises images the admin uploads straight to R2 for the storefront (comic
- * cover thumbnails and hero slides).
+ * cover thumbnails, hero slides, blog covers, team photos, review pictures, the
+ * How It Works poster and country flags).
  *
  * The browser PUTs the raw file to a presigned URL, so the server only learns of
  * it when the admin saves the comic or slide. At that point each new file is
@@ -42,7 +43,8 @@ export interface OptimisedUpload {
 async function optimiseOne(
   originalKey: string,
   folder: string,
-  rawPrefix: string
+  rawPrefix: string,
+  maxEdge?: number
 ): Promise<OptimisedUpload> {
   // Only a file the admin just uploaded may be processed, and then deleted. A
   // key of some other file (another comic's image, a stored slide) is refused.
@@ -65,7 +67,7 @@ async function optimiseOne(
     );
   }
 
-  const optimised = await buildThumbnailImage(original);
+  const optimised = await buildThumbnailImage(original, maxEdge);
   const key = `${folder}/${randomUUID()}.webp`;
   await uploadFile("public", key, optimised, "image/webp");
 
@@ -126,6 +128,42 @@ export async function optimiseUploadedImage(
 ): Promise<OptimisedUpload> {
   // One key in, so exactly one result out.
   return (await optimiseUploadedImages([originalKey], folder, rawPrefix))[0]!;
+}
+
+/**
+ * For a save that receives one image as a key. Only a fresh upload (the shape
+ * the upload-url endpoints hand out, `<folder>/<uuid>-<file name>`) that the row
+ * does not already show is optimised; for any other key the answer is null and
+ * the caller stores it as it came.
+ */
+export async function optimiseNewUpload(
+  key: string | null | undefined,
+  folder: string,
+  currentUrl?: string | null,
+  maxEdge?: number
+): Promise<OptimisedUpload | null> {
+  if (!key || !new RegExp(`^${folder}/[0-9a-f-]{36}-`).test(key)) return null;
+  if (getPublicUrl(key) === currentUrl) return null;
+  return optimiseOne(key, folder, `${folder}/`, maxEdge);
+}
+
+/**
+ * Runs the save that stores an optimised image, then deletes the raw upload. If
+ * the save fails, the optimised file is removed and the raw one stays for a retry.
+ */
+export async function saveOptimised<T>(
+  image: OptimisedUpload | null,
+  save: PromiseLike<T>
+): Promise<T> {
+  let saved: T;
+  try {
+    saved = await save;
+  } catch (error) {
+    if (image) await deleteUploadedFiles([image.key]);
+    throw error;
+  }
+  if (image) await deleteUploadedFiles([image.originalKey]);
+  return saved;
 }
 
 /**
