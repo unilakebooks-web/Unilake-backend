@@ -120,12 +120,14 @@ import {
 import {
   createCustomerReviewSchema,
   getCustomerReviewUploadUrlSchema,
+  reorderCustomerReviewsSchema,
 } from "../validators/customerReview.schema.js";
 import {
   createCustomerReviewHandler,
   deleteCustomerReviewHandler,
   getAllCustomerReviewsHandler,
   getCustomerReviewUploadUrlHandler,
+  reorderCustomerReviewsHandler,
   toggleCustomerReviewStatusHandler,
 } from "../controllers/customerReview.controller.js";
 import {
@@ -556,11 +558,16 @@ router.post(
   validateBody(createCustomerReviewSchema),
   createCustomerReviewHandler
 );
+router.patch(
+  "/customer-reviews/reorder",
+  validateBody(reorderCustomerReviewsSchema),
+  reorderCustomerReviewsHandler
+);
 router.patch("/customer-reviews/:id/status", toggleCustomerReviewStatusHandler);
 router.delete("/customer-reviews/:id", deleteCustomerReviewHandler);
 router.get("/customer-reviews", getAllCustomerReviewsHandler);
 
-// google reviews - homepage "Excellent On Google" section
+// google reviews - homepage "What parents say" section
 // /upload-url stays ABOVE /:id: both are POST-adjacent param routes and
 // Express matches whichever is registered first.
 router.post(
