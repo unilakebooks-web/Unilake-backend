@@ -10,6 +10,7 @@ import { canRetryPdf } from "../utils/canRetryPdf.js";
 import {
   cancelPlan,
   refundState,
+  cancellationRefund,
   refundView,
   unrefundedAmount,
 } from "../utils/refundState.js";
@@ -128,6 +129,8 @@ export async function listUserOrders(userId: string) {
       pdfDeletedAt: true,
       paidAfterDeletionAt: true,
       refundedAmount: true,
+      razorpayPaymentId: true,
+      refunds: { select: CUSTOMER_REFUND_SELECT },
       orderSession: {
         select: {
           id: true,
@@ -159,6 +162,7 @@ export async function listUserOrders(userId: string) {
     currency: order.currency,
     publicStatus: publicStatusOfOrder(order),
     refund: customerRefund(order),
+    cancellation: customerCancellation(order),
     // Set only when the courier cancelled, returned or lost the parcel.
     shipmentIssue: toShipmentIssue(order),
     trackingStatus: order.trackingStatus,
@@ -168,6 +172,28 @@ export async function listUserOrders(userId: string) {
     pdfDeleted: !!order.pdfDeletedAt,
     paidAfterDeletion: !!order.paidAfterDeletionAt,
   }));
+}
+
+const CUSTOMER_REFUND_SELECT = {
+  status: true,
+  failureReason: true,
+  closedAt: true,
+  closedById: true,
+} as const;
+
+/**
+ * Where the money of a cancelled, paid order stands, or null. The same words as the preview page
+ * uses (session.service.ts). ⚠️ Shown by the frontend's order list and order page.
+ */
+function customerCancellation(
+  order: Parameters<typeof cancellationRefund>[0] & {
+    status: string;
+    razorpayPaymentId: string | null;
+  }
+) {
+  return order.status === "CANCELLED" && order.razorpayPaymentId
+    ? { refund: cancellationRefund(order) }
+    : null;
 }
 
 /** What the customer sees of a refund: the label and the total, or null. */
@@ -189,6 +215,7 @@ export async function getUserOrder(orderId: string, userId: string) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: {
+      refunds: { select: CUSTOMER_REFUND_SELECT },
       orderSession: {
         select: {
           id: true,
@@ -233,6 +260,7 @@ export async function getUserOrder(orderId: string, userId: string) {
     listAmount: order.listAmount?.toString() ?? null,
     publicStatus: publicStatusOfOrder(order),
     refund: customerRefund(order),
+    cancellation: customerCancellation(order),
     shipmentIssue: toShipmentIssue(order),
     shipping: {
       name: order.shippingName,
