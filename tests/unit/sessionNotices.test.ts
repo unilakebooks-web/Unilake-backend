@@ -14,6 +14,7 @@ vi.mock("../../src/lib/logger.js", () => ({
 }));
 vi.mock("../../src/lib/r2.js", () => ({}));
 vi.mock("../../src/lib/email.js", () => ({}));
+vi.mock("../../src/lib/auth.js", () => ({}));
 vi.mock("../../src/jobs/queues.js", () => ({}));
 vi.mock("../../src/lib/redis.js", () => ({ redisClient: {} }));
 vi.mock("../../src/lib/systemConfig.js", () => ({}));
@@ -22,6 +23,7 @@ vi.mock("../../src/config/env.js", () => ({
 }));
 
 import { getOrderSessionId } from "../../src/services/session.service.js";
+import { redactSessionDetails } from "../../src/utils/sessionViewer.js";
 
 const order = (over: Record<string, unknown> = {}) => ({
   id: "o1",
@@ -61,22 +63,61 @@ describe("the session's cancellation and refund notices", () => {
     expect(db.extraPaymentRefund.findMany).not.toHaveBeenCalled();
   });
 
+  const row = (over: Record<string, unknown>) => ({
+    status: "REQUESTED",
+    failureReason: null,
+    closedAt: null,
+    closedById: null,
+    ...over,
+  });
+
   it.each([
-    ["999", true],
-    ["0", false],
-    ["500", false],
-  ])(
-    "says whether a cancelled order's money is all on its way (%s refunded)",
-    async (refunded, expected) => {
-      const out = await read(
-        order({
-          status: "CANCELLED",
-          refundedAmount: new Prisma.Decimal(refunded),
-        })
-      );
-      expect(out.cancellation).toEqual({ refunded: expected });
+    ["all of it accepted", "999", [row({ status: "PROCESSED" })], "sent"],
+    ["a refund recorded and not yet answered", "0", [row({})], "sending"],
+    ["no clear answer", "0", [row({ failureReason: "timeout" })], "delayed"],
+    ["a refused refund", "0", [row({ status: "FAILED" })], "delayed"],
+    ["no refund row for money owed", "0", [], "delayed"],
+    [
+      "a failed refund the team closed",
+      "0",
+      [row({ status: "FAILED", closedAt: new Date(), closedById: "a1" })],
+      "settled",
+    ],
+    [
+      "less than a rupee left",
+      "998.50",
+      [row({ status: "PROCESSED" })],
+      "sent",
+    ],
+  ])("cancelled with %s", async (_name, refunded, refunds, expected) => {
+    const out = await read(
+      order({
+        status: "CANCELLED",
+        refundedAmount: new Prisma.Decimal(refunded),
+        refunds,
+      })
+    );
+    expect(out.cancellation).toEqual({ refund: expected });
+  });
+
+  it("shows neither the cancellation nor the refunded payments to someone else", () => {
+    const session = {
+      userId: "u1",
+      cancellation: { refund: "sent" },
+      refundedPaymentIds: ["pay_old"],
+    };
+    const owner = { userId: "u1", isStaff: false };
+    expect(redactSessionDetails(session, owner)).toBe(session);
+    for (const viewer of [
+      { userId: "u2", isStaff: false },
+      { userId: null, isStaff: false },
+    ]) {
+      expect(redactSessionDetails(session, viewer)).toMatchObject({
+        cancellation: null,
+        refundedPaymentIds: [],
+      });
     }
-  );
+  });
 
   it("lists the payments of replaced windows that are being sent back", async () => {
     db.extraPaymentRefund.findMany.mockResolvedValue([

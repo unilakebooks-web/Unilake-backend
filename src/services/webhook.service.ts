@@ -367,9 +367,12 @@ export async function applyCapturedPayment(
     if (orderFlipped === 0) {
       const current = await tx.order.findUnique({
         where: { id: order.id },
-        select: { status: true, cancelRequestedAt: true },
+        select: { status: true, cancelRequestedAt: true, razorpayOrderId: true },
       });
-      if (current?.status === "CREATED") {
+      // Still unpaid, or since paid or cancelled on a newer Razorpay order: either way this
+      // payment's window was replaced.
+      const replaced = !!current?.razorpayOrderId && current.razorpayOrderId !== razorpayOrderId;
+      if (current?.status === "CREATED" || replaced) {
         repricedMeanwhile = true;
         return;
       }

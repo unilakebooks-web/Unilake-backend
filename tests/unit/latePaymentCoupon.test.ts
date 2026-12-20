@@ -79,7 +79,11 @@ import {
 import { Prisma } from "../../src/generated/prisma/client.js";
 import { handleRazorpayWebhook } from "../../src/services/webhook.service.js";
 import { confirmPaymentWithRazorpay } from "../../src/services/paymentConfirmation.service.js";
-import { sweepRefunds } from "../../src/services/refund.service.js";
+import {
+  cancelAndOpenRefundInTx,
+  sweepRefunds,
+} from "../../src/services/refund.service.js";
+import { cancellationRefund } from "../../src/utils/refundState.js";
 import { RESERVATION_WINDOW_MINUTES } from "../../src/config/coupon.js";
 
 const fake = prismaFake as any;
@@ -397,6 +401,67 @@ describe("a payment after the hold ran out", () => {
     expectCancelled();
     expect(db.refunds[0]!.status).toBe("FAILED");
     expect(mails()).toHaveLength(1);
+    expect(mails()[0]!.html).toContain("Our team is looking after it");
+  });
+
+  it("tells a screen that asks before the refund is sent that it is being sent", async () => {
+    arrange(LAPSED);
+    otherUse("REDEEMED", 200);
+    const seen: string[] = [];
+    const look = () =>
+      seen.push(
+        cancellationRefund({ ...order(), refunds: db.refunds } as never)
+      );
+    vi.stubGlobal("fetch", async (url: string, init: any) => {
+      look();
+      return fetchFake(url, init);
+    });
+    await capture();
+    look();
+    expect(seen[0]).toBe("sending");
+    expect(seen.at(-1)).toBe("sent");
+  });
+
+  it("records the payment when less than a rupee is left to give back", async () => {
+    const paid = arrange(LAPSED);
+    otherUse("REDEEMED", 200);
+    db.refunds.push({
+      id: "r-dash",
+      orderId: paid.id,
+      amount: new Prisma.Decimal("898.50"),
+      status: "PROCESSED",
+      source: "RAZORPAY",
+      createdAt: new Date(),
+    });
+    paid.refundedAmount = new Prisma.Decimal("898.50");
+    await capture();
+    await settle();
+    expect(order().status).toBe("CANCELLED");
+    expect(db.refunds).toHaveLength(1);
+    expect(razorpayFake.posts).toHaveLength(0);
+    expect(mails()[0]!.html).toContain("INR 898.50");
+  });
+
+  it("refunds everything paid in a currency without decimals", async () => {
+    const paid = addOrder({
+      status: "CANCELLED",
+      currency: "JPY",
+      amount: new Prisma.Decimal("999.50"),
+    });
+    const row = await prismaFake.$transaction(() =>
+      cancelAndOpenRefundInTx(prismaFake as never, paid.id, "why")
+    );
+    expect((row as { amount: Prisma.Decimal }).amount.toString()).toBe("999.5");
+  });
+
+  it("keeps the payment when no refund may be opened, and says the refund is on the team", async () => {
+    arrange(LAPSED, { disputeStatus: "open" });
+    otherUse("REDEEMED", 200);
+    await capture();
+    await settle();
+    expect(order().status).toBe("CANCELLED");
+    expect(order().razorpayPaymentId).toBe("pay_1");
+    expect(db.refunds).toHaveLength(0);
     expect(mails()[0]!.html).toContain("Our team is looking after it");
   });
 

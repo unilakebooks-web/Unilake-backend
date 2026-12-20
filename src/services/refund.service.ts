@@ -255,7 +255,8 @@ export async function openRefundInTx(
     );
   }
   const amount = request.amount ?? left;
-  if (amount.decimalPlaces() > Math.min(2, currencyExponent(order.currency))) {
+  // Only a typed amount: "everything" is what was paid, however the order's amount is written.
+  if (request.amount && amount.decimalPlaces() > Math.min(2, currencyExponent(order.currency))) {
     throw new ValidationError(
       `The amount has too many decimal places for ${order.currency}`
     );
@@ -304,7 +305,18 @@ export async function cancelAndOpenRefundInTx(
       cancelReason: reason,
     },
   });
-  return openRefundInTx(tx, order, { reason });
+  try {
+    return await openRefundInTx(tx, order, { reason, skipBelowMinimum: true });
+  } catch (err) {
+    // A refund that may not be opened must not undo the record of the payment. The order stays
+    // cancelled and unrefunded, which puts it on the attention list. Database errors still roll back.
+    if (!(err instanceof AppError)) throw err;
+    logger.error(
+      { err, orderId },
+      "[Refunds] No refund could be opened for this cancelled order, admin follow-up needed"
+    );
+    return null;
+  }
 }
 
 /** The statuses a row may move to from each status: never backwards. */
@@ -406,7 +418,8 @@ export async function emailCancellationOnce(orderId: string): Promise<void> {
     refund = { state: "started", amount: money(accepted.amount) };
   } else if (
     order.refundedAmount.lt(order.amount) &&
-    order.refunds.length > 0 &&
+    // A system cancellation always owes the money back, with or without a row for it yet.
+    (order.refunds.length > 0 || order.cancelReason === COUPON_LIMIT_CANCEL_REASON) &&
     // A rest too small to refund is not on its way, so none is announced.
     !belowMinimumRefund(
       order.amount.minus(order.refundedAmount),

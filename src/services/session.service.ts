@@ -1,4 +1,4 @@
-import { isCancelLocked } from "../utils/refundState.js";
+import { isCancelLocked, cancellationRefund } from "../utils/refundState.js";
 import { prisma } from "../lib/prisma.js";
 import {
   ConflictError,
@@ -609,6 +609,9 @@ export const getOrderSessionId = async (sessionId: string) => {
           id: true,
           refundedAmount: true,
           supersededRazorpayOrderIds: true,
+          refunds: {
+            select: { status: true, failureReason: true, closedAt: true, closedById: true },
+          },
         },
       },
     },
@@ -749,7 +752,7 @@ export const getOrderSessionId = async (sessionId: string) => {
     // ⚠️ Both are shown by the frontend (app/types/session.ts).
     cancellation:
       session.order?.status === "CANCELLED"
-        ? { refunded: session.order.refundedAmount.gte(session.order.amount) }
+        ? { refund: cancellationRefund(session.order) }
         : null,
     refundedPaymentIds: extraRefunds.map((r) => r.razorpayPaymentId),
   };

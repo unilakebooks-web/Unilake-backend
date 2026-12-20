@@ -86,6 +86,9 @@ export function redactSessionDetails<T extends { userId?: string | null }>(
   for (const field of HIDDEN_SESSION_FIELDS) {
     if (field in copy) copy[field] = null;
   }
+  // What happened to the money is for the owner too.
+  if ("cancellation" in copy) copy.cancellation = null;
+  if ("refundedPaymentIds" in copy) copy.refundedPaymentIds = [];
   copy.detailsHidden = true;
   return copy as T & { detailsHidden?: true };
 }

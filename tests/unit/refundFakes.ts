@@ -284,6 +284,7 @@ export const prismaFake = {
 export const razorpayFake = {
   refunds: [] as Row[],
   posts: [] as { url: string; headers: Row; body: Row }[],
+  keys: new Map<string, string>(),
   next: [] as (
     | "ok"
     | "pending"
@@ -315,6 +316,14 @@ export const fetchFake = vi.fn(async (url: string, init: Row = {}) => {
   }
   const body = JSON.parse(init.body);
   razorpayFake.posts.push({ url, headers: init.headers, body });
+  // A key seen before with another body is refused (the worst case: also after a failure).
+  const key = init.headers["X-Refund-Idempotency"];
+  const seen = razorpayFake.keys.get(key);
+  if (seen !== undefined && seen !== init.body)
+    return reply(400, {
+      error: { description: "Different request with the same idempotency key has already been processed" },
+    });
+  razorpayFake.keys.set(key, init.body);
   // As Razorpay does with the idempotency key: a repeat answers with the refund already made.
   const repeat = razorpayFake.refunds.find((r) => r.receipt === body.receipt);
   if (repeat) return reply(200, repeat);
@@ -350,6 +359,7 @@ export function resetFakes() {
   db.extras = [];
   razorpayFake.refunds = [];
   razorpayFake.posts = [];
+  razorpayFake.keys.clear();
   razorpayFake.next = [];
   razorpayFake.listDown = false;
 }

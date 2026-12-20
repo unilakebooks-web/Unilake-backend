@@ -379,10 +379,11 @@ describe("a payment in a replaced payment window", () => {
       await settle();
       expect(db.extras[0]!.status).toBe("REQUESTED");
       // The customer and the team.
-      expect(mails().map((m) => m.to).sort()).toEqual([
-        "parent@example.com",
-        "support@unilakekids.com",
-      ]);
+      expect(
+        mails()
+          .map((m) => m.to)
+          .sort()
+      ).toEqual(["parent@example.com", "support@unilakekids.com"]);
       const told = mails().find((m) => m.to === "parent@example.com")!;
       expect(told.html).toContain("has not gone through yet");
 
@@ -408,6 +409,105 @@ describe("a payment in a replaced payment window", () => {
     expect(razorpayFake.posts).toHaveLength(1);
     expect(db.extras[0]!.status).toBe("PROCESSED");
   });
+
+  it("sends a changed amount under a new key, with the same receipt", async () => {
+    arrange();
+    razorpayFake.next = ["timeout"];
+    await capture("evt-old");
+    razorpayFake.refunds.push({
+      id: "rfnd_dash",
+      payment_id: "pay_old",
+      amount: 30000,
+      status: "processed",
+    });
+    await sweepExtraPaymentRefunds(later());
+    await settle();
+    const [first, second] = razorpayFake.posts;
+    expect(second!.body.amount).toBe(49900);
+    expect(second!.body.receipt).toBe(first!.body.receipt);
+    expect(second!.headers["X-Refund-Idempotency"]).not.toBe(
+      first!.headers["X-Refund-Idempotency"]
+    );
+    expect(db.extras[0]!.status).toBe("PROCESSED");
+  });
+
+  it("keeps a failed one until the money is seen to be back", async () => {
+    arrange();
+    razorpayFake.next = ["pending"];
+    await capture("evt-old");
+    await refundEvent("refund.failed", { status: "failed" });
+    razorpayFake.refunds[0]!.status = "failed";
+    expect(db.extras[0]!.status).toBe("FAILED");
+    const hourLater = () => new Date(Date.now() + 61 * 60_000);
+
+    await sweepExtraPaymentRefunds(hourLater());
+    expect(db.extras[0]!.status).toBe("FAILED");
+    expect(razorpayFake.posts).toHaveLength(1);
+
+    razorpayFake.refunds.push({
+      id: "rfnd_hand",
+      payment_id: "pay_old",
+      amount: 79900,
+      status: "processed",
+    });
+    await sweepExtraPaymentRefunds(hourLater());
+    expect(db.extras[0]!.status).toBe("PROCESSED");
+    expect(razorpayFake.posts).toHaveLength(1);
+  });
+
+  it("starts nothing new once the sweep has used its time", async () => {
+    arrange({ supersededRazorpayOrderIds: ["order_old"] });
+    for (const id of ["pay_a", "pay_b"])
+      await fake.extraPaymentRefund.create({
+        data: {
+          orderId: order().id,
+          razorpayPaymentId: id,
+          razorpayOrderId: "order_old",
+          amount: 100,
+          currency: "INR",
+          updatedAt: new Date(0),
+        },
+      });
+    let clock = Date.now();
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => clock);
+    fake.extraPaymentRefund.findUniqueOrThrow.mockImplementationOnce(
+      async ({ where }: any) => {
+        clock += 61_000;
+        return { ...db.extras.find((r) => r.id === where.id)! };
+      }
+    );
+    const count = await sweepExtraPaymentRefunds(new Date(clock + 3 * 60_000));
+    spy.mockRestore();
+    expect(count).toBe(1);
+    expect(razorpayFake.posts).toHaveLength(1);
+  });
+
+  it.each([
+    ["paid", "PAID"],
+    ["cancelled", "CANCELLED"],
+  ])(
+    "is sent back when the order was repriced and then %s on the new window meanwhile",
+    async (_name, status) => {
+      arrange({
+        status,
+        razorpayPaymentId: "pay_new",
+        cancelRequestedAt: status === "CANCELLED" ? new Date() : null,
+      });
+      const stale = {
+        ...order(),
+        status: "CREATED",
+        cancelRequestedAt: null,
+        razorpayPaymentId: null,
+        razorpayOrderId: "order_old",
+        amount: new Prisma.Decimal("799"),
+        orderSession: { ...session },
+      };
+      await applyCapturedPayment(stale as never, "order_old", "pay_old", null);
+      await settle();
+      expectOldSentBackOnce();
+      expect(mocks.enqueue).not.toHaveBeenCalled();
+    }
+  );
 
   it("follows Razorpay's refund messages without counting them against the order, never backwards", async () => {
     arrange();
