@@ -845,6 +845,62 @@ export async function notifyPaidAfterDeletion(
 }
 
 
+// ---------------------------------------------------------------------------------------------
+// Cancellations and refunds.
+// ---------------------------------------------------------------------------------------------
+
+function renderRefundBody(
+  args: BodyArgs & { amount: string; cancelled: boolean; reference: string }
+): string {
+  const what = args.cancelled
+    ? `Your order for ${escapeHtml(kids(args.childName))} personalized book has been cancelled, and we have started your refund of <strong>${escapeHtml(args.amount)}</strong>.`
+    : `We have started a refund of <strong>${escapeHtml(args.amount)}</strong> for your order of ${escapeHtml(kids(args.childName))} personalized book.`;
+  return `
+    <p>Hi,</p>
+    <p>${what}</p>
+    <p>The money goes back to the way you paid. It usually reaches your account in 5 to 7 working days.</p>
+    <p>Order reference: ${escapeHtml(args.reference)}</p>
+    ${renderSignOff("Regards,")}
+  `.trim();
+}
+
+/**
+ * Razorpay accepted a refund we asked for. Caller: refund.service, once per refund (after the
+ * guarded notifiedAt write), fire-and-forget.
+ */
+export async function notifyRefundAccepted(
+  orderId: string,
+  amount: string,
+  currency: string
+): Promise<NotifyResult> {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: {
+      status: true,
+      notificationEmail: true,
+      orderSession: { select: { notificationEmail: true, childName: true } },
+    },
+  });
+  if (!order) return { sent: false, reason: "order_not_found" };
+
+  const to = resolveRecipient(order.orderSession.notificationEmail, order.notificationEmail);
+  if (!to) return { sent: false, reason: "no_recipient_email" };
+
+  const cancelled = order.status === "CANCELLED";
+  return safeSend(
+    to,
+    cancelled ? "Your order is cancelled and your refund is on its way" : "Your refund is on its way",
+    renderEmailShell(
+      renderRefundBody({
+        childName: order.orderSession.childName,
+        amount: `${currency} ${amount}`,
+        cancelled,
+        reference: orderId.slice(0, 8),
+      })
+    )
+  );
+}
+
 /**
  * Tells the team that the day's free preview page count has reached a share of
  * the daily cap ("warning") or the cap itself ("reached"). Goes to the support

@@ -174,6 +174,9 @@ export const MASTER_ROUTES: string[] = [
   "DELETE /coupons/:id",
   // mark-synced switches off the "Generate AWB" address check, so it stays Master-only.
   "POST /orders/:orderId/shipping-address/mark-synced",
+  // Cancel and refund move money: Master-only.
+  "POST /orders/:orderId/cancel",
+  "POST /orders/:orderId/refund",
   // Sample books spend generation credits: Master-only.
   "GET /samples",
   "POST /samples",

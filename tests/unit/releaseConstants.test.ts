@@ -55,6 +55,9 @@ vi.mock("../../src/services/broadcast.service.js", () => ({
   sweepBroadcasts: sweeps.broadcasts,
 }));
 // session.service.js is shared by the sweeps and the share service: one mock gives both what they import.
+vi.mock("../../src/services/refund.service.js", () => ({
+  sweepRefunds: vi.fn().mockResolvedValue(0),
+}));
 vi.mock("../../src/services/session.service.js", () => ({
   sweepExpiredSessions: sweeps.sessions,
   EXPIRY_EXEMPT_STATUSES: [],
@@ -116,13 +119,14 @@ describe("the scheduled sweeps", () => {
     for (const fn of Object.values(sweeps)) fn.mockReset().mockResolvedValue(0);
   });
 
-  it("run in the order the privacy promise and the email budget need: ten sweeps, deletion before the emails, broadcasts after reminders, erasure last", async () => {
+  it("run in the order the privacy promise and the email budget need: eleven sweeps, deletion before the emails, broadcasts after reminders, erasure last", async () => {
     const { results } = await runScheduledSweeps();
     expect(results.map((r) => r.name)).toEqual([
       "expired sessions",
       "stuck pages",
       "expired coupons",
       "sample books",
+      "refunds",
       "data deletion",
       "staff activity log",
       "payment messages",
@@ -130,7 +134,7 @@ describe("the scheduled sweeps", () => {
       "broadcast emails",
       "data erasure",
     ]);
-    expect(results).toHaveLength(10);
+    expect(results).toHaveLength(11);
   });
 });
 

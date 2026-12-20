@@ -13,7 +13,9 @@ const prismaMock = vi.hoisted(() => ({
     updateMany: vi.fn(),
     count: vi.fn(),
     groupBy: vi.fn(),
+    fields: { amount: "amount" },
   },
+  orderRefund: { groupBy: vi.fn(async () => []) },
   orderSession: { update: vi.fn() },
   feedback: { count: vi.fn() },
   contactEnquiry: { count: vi.fn() },
@@ -121,10 +123,12 @@ describe("Retry Shiprocket guard", () => {
 
   it("still reconciles a booking that failed after Shiprocket accepted it (recovery path unchanged)", async () => {
     prismaMock.order.findUnique.mockResolvedValue(failedOrder());
+    prismaMock.order.updateMany.mockResolvedValue({ count: 1 });
     const result = await retryPhaseAForFailedOrder(ORDER_ID);
     expect(result).toMatchObject({ status: "READY_TO_SHIP", recovered: true });
-    expect(prismaMock.order.update).toHaveBeenCalledWith({
-      where: { id: ORDER_ID },
+    // Guarded, so a cancellation started meanwhile is not undone.
+    expect(prismaMock.order.updateMany).toHaveBeenCalledWith({
+      where: { id: ORDER_ID, status: "SHIPROCKET_FAILED", cancelRequestedAt: null },
       data: { status: "READY_TO_SHIP" },
     });
     expect(prismaMock.orderSession.update).toHaveBeenCalledWith({

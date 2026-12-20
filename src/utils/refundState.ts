@@ -1,0 +1,119 @@
+// The rules of who may be cancelled or refunded, with no database access.
+
+import { Prisma } from "../generated/prisma/client.js";
+import type { OrderRefund, OrderStatus } from "../generated/prisma/client.js";
+import { courierOutcome, deliveredAfterFailure } from "./courierOutcome.js";
+
+/** True once a cancellation has started: nothing may move this order on. */
+export function isCancelLocked(
+  order: { status?: string; cancelRequestedAt?: Date | null } | null | undefined
+): boolean {
+  return !!order && (order.status === "CANCELLED" || !!order.cancelRequestedAt);
+}
+
+export type RefundState = "NONE" | "PARTIAL" | "FULL";
+
+// ⚠️ The frontend shows these as "Partly refunded" and "Refunded".
+export function refundState(order: {
+  amount: Prisma.Decimal;
+  refundedAmount?: Prisma.Decimal | null;
+}): RefundState {
+  const refunded = order.refundedAmount;
+  if (!refunded || refunded.lte(0)) return "NONE";
+  return refunded.gte(order.amount) ? "FULL" : "PARTIAL";
+}
+
+/** What can still be refunded: every row that has not failed counts, including unconfirmed ones. */
+export function unrefundedAmount(
+  orderAmount: Prisma.Decimal,
+  refunds: { amount: Prisma.Decimal; status: string }[]
+): Prisma.Decimal {
+  const taken = refunds
+    .filter((r) => r.status !== "FAILED")
+    .reduce((sum, r) => sum.plus(r.amount), new Prisma.Decimal(0));
+  const left = orderAmount.minus(taken);
+  return left.lt(0) ? new Prisma.Decimal(0) : left;
+}
+
+/** A refund Razorpay has not finished with. Only one may exist per order. */
+export const isOpenRefund = (refund: { status: string }) =>
+  refund.status === "REQUESTED" || refund.status === "PENDING";
+
+/** A refund row as the admin screens get it. */
+export function refundView(row: OrderRefund) {
+  return {
+    id: row.id,
+    amount: row.amount.toFixed(2),
+    currency: row.currency,
+    status: row.status,
+    source: row.source,
+    reason: row.reason,
+    failureReason: row.failureReason,
+    razorpayRefundId: row.razorpayRefundId,
+    requestedById: row.requestedById,
+    createdAt: row.createdAt,
+    processedAt: row.processedAt,
+  };
+}
+
+export type CancelPlan =
+  | {
+      action: "cancel";
+      /** "api": we cancel the courier order. "panel": an admin must do it in the courier's panel. */
+      courier: "none" | "api" | "panel";
+      /** False when the courier already ended the shipment: the coupon use stays used. */
+      releaseCoupon: boolean;
+    }
+  | { action: "refund"; reason: string }
+  | { action: "none"; reason: string };
+
+export function cancelPlan(order: {
+  status: OrderStatus;
+  trackingStatus?: string | null;
+  awbNumber?: string | null;
+  shiprocketOrderId?: string | null;
+}): CancelPlan {
+  const booked = (): CancelPlan => ({
+    action: "cancel",
+    courier: order.awbNumber
+      ? "panel"
+      : order.shiprocketOrderId
+        ? "api"
+        : "none",
+    releaseCoupon: true,
+  });
+  const afterShipping: CancelPlan = {
+    action: "refund",
+    reason:
+      "The parcel is with the courier or delivered, so the order cannot be cancelled. Use Refund instead.",
+  };
+  switch (order.status) {
+    case "CREATED":
+      return {
+        action: "none",
+        reason: "This order has not been paid, there is nothing to cancel.",
+      };
+    case "CANCELLED":
+      return { action: "refund", reason: "This order is already cancelled." };
+    case "PAID":
+    case "GENERATED":
+    case "CONFIRMED":
+    case "READY_TO_SHIP":
+      return booked();
+    case "SHIPROCKET_FAILED": {
+      const statusOfOrder = {
+        status: order.status,
+        trackingStatus: order.trackingStatus,
+      };
+      if (deliveredAfterFailure(statusOfOrder)) return afterShipping;
+      if (courierOutcome(order.trackingStatus)) {
+        return { action: "cancel", courier: "none", releaseCoupon: false };
+      }
+      // An AWB with a scan we do not know: the courier has the parcel.
+      return order.awbNumber ? afterShipping : booked();
+    }
+    case "SHIPPED":
+    case "DELIVERED":
+      return afterShipping;
+  }
+}

@@ -149,3 +149,27 @@ export const changeNotificationEmailBodySchema = z.object({
 export type ChangeNotificationEmailInput = z.infer<
   typeof changeNotificationEmailBodySchema
 >;
+
+// Cancellation and refunds (Master admin only).
+const reasonField = z
+  .string()
+  .trim()
+  .min(3, "Give a reason of at least 3 characters")
+  .max(300, "The reason can be at most 300 characters");
+
+// Money as text, so nothing is rounded on the way.
+const moneyText = z
+  .string()
+  .regex(/^\d{1,8}(\.\d{1,2})?$/, "Enter an amount such as 499 or 499.50");
+
+export const cancelOrderBodySchema = z.object({
+  reason: reasonField,
+  printerInformed: z.boolean().optional(),
+  courierCancelled: z.boolean().optional(),
+});
+
+export const refundOrderBodySchema = z.object({
+  amount: moneyText.optional(), // left out = everything not yet refunded
+  alreadyRefunded: moneyText, // the total the screen showed, so a stale screen is refused
+  reason: reasonField,
+});

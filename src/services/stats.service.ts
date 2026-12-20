@@ -31,6 +31,7 @@ import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { countOrdersNeedingAttention } from "./orderAttention.service.js";
+import { countRefundAttention } from "./refundAttention.service.js";
 import { courierEndedShipment } from "../utils/courierOutcome.js";
 import {
   ABANDONED_CHECKOUT_HOURS,
@@ -259,11 +260,12 @@ async function getTopComics(since: Date | null) {
       c."coverThumbnailUrls" AS "coverThumbnailUrls",
       o.currency             AS "currency",
       COUNT(*)::int          AS "orderCount",
-      SUM(o.amount)          AS "revenue"
+      SUM(o.amount - o."refundedAmount") AS "revenue"
     FROM orders o
     JOIN order_sessions os ON os.id = o."orderSessionId"
     JOIN comics c          ON c.id  = os."comicId"
     WHERE ${revenueStatusFilter}
+    AND o."refundedAmount" < o.amount
     ${sinceFilter}
     GROUP BY c.id, c.title, c."coverThumbnailUrls", o.currency
     ORDER BY "orderCount" DESC
@@ -293,12 +295,18 @@ export async function getStatsSummary(range: StatsRange) {
     now.getTime() - STALE_TRACKING_DAYS * 24 * 60 * 60 * 1000
   );
 
+  // A fully refunded order is not a sale: it leaves the counts and the averages.
+  const notFullyRefunded: Prisma.OrderWhereInput = {
+    refundedAmount: { lt: prisma.order.fields.amount },
+  };
   const paidInRange: Prisma.OrderWhereInput = {
+    ...notFullyRefunded,
     status: { in: REVENUE_STATUSES },
     ...(since ? { createdAt: { gte: since } } : {}),
   };
 
   const paidEver: Prisma.OrderWhereInput = {
+    ...notFullyRefunded,
     status: { in: REVENUE_STATUSES },
   };
 
@@ -316,12 +324,15 @@ export async function getStatsSummary(range: StatsRange) {
     topComics,
     failedShipmentRows,
     attention,
+    refundedGroups,
+    unfinishedRefundGroups,
+    refundAttention,
   ] = await Promise.all([
     // --- Money, range-filtered, split per currency -------------------------
     prisma.order.groupBy({
       by: ["currency"],
       where: paidInRange,
-      _sum: { amount: true },
+      _sum: { amount: true, refundedAmount: true },
       _count: true,
     }),
 
@@ -330,7 +341,7 @@ export async function getStatsSummary(range: StatsRange) {
     prisma.order.groupBy({
       by: ["currency"],
       where: paidEver,
-      _sum: { amount: true },
+      _sum: { amount: true, refundedAmount: true },
       _count: true,
     }),
 
@@ -416,6 +427,27 @@ export async function getStatsSummary(range: StatsRange) {
     ),
 
     orNull(countOrdersNeedingAttention(now)),
+
+    // --- Money given back on orders of the range, cancelled ones included.
+    prisma.order.groupBy({
+      by: ["currency"],
+      where: {
+        refundedAmount: { gt: 0 },
+        ...(since ? { createdAt: { gte: since } } : {}),
+      },
+      _sum: { refundedAmount: true },
+      _count: true,
+    }),
+
+    // --- Refunds asked for and not yet paid out. A live figure, not ranged.
+    prisma.orderRefund.groupBy({
+      by: ["currency"],
+      where: { status: { in: ["REQUESTED", "PENDING"] } },
+      _sum: { amount: true },
+      _count: true,
+    }),
+
+    orNull(countRefundAttention(now)),
   ]);
 
   // --- Revenue, per currency -----------------------------------------------
@@ -424,7 +456,9 @@ export async function getStatsSummary(range: StatsRange) {
   // the totals do. A currency group only exists here if it has at least one
   // row, so the divisor can never be zero - the guard is defence in depth.
   const revenue: RevenueBucket[] = revenueGroups.map((group) => {
-    const total = group._sum.amount ?? new Prisma.Decimal(0);
+    const total = (group._sum.amount ?? new Prisma.Decimal(0)).minus(
+      group._sum.refundedAmount ?? 0
+    );
     const orderCount = group._count;
 
     return {
@@ -442,7 +476,9 @@ export async function getStatsSummary(range: StatsRange) {
   // period. This is the "all time" line under each range-filtered tile.
   const lifetime = lifetimeGroups.map((group) => ({
     currency: group.currency,
-    total: toMoneyString(group._sum.amount),
+    total: toMoneyString(
+      (group._sum.amount ?? new Prisma.Decimal(0)).minus(group._sum.refundedAmount ?? 0)
+    ),
     orderCount: group._count,
   }));
 
@@ -478,6 +514,17 @@ export async function getStatsSummary(range: StatsRange) {
     revenue,
     lifetime,
 
+    refunded: refundedGroups.map((group) => ({
+      currency: group.currency,
+      total: toMoneyString(group._sum.refundedAmount),
+      orderCount: group._count,
+    })),
+    refundsNotCompleted: unfinishedRefundGroups.map((group) => ({
+      currency: group.currency,
+      total: toMoneyString(group._sum.amount),
+      count: group._count,
+    })),
+
     ordersByStatus,
     coverTypeSplit,
 
@@ -495,6 +542,9 @@ export async function getStatsSummary(range: StatsRange) {
       staleTracking,
       openFeedback,
       openEnquiries,
+
+      // Cancellations and refunds (services/refundAttention.service.ts).
+      refunds: refundAttention,
 
       // Stuck orders (services/orderAttention.service.ts).
       ...attention,
@@ -558,9 +608,10 @@ export async function getStatsTimeseries(range: StatsRange) {
       )               AS "bucket",
       o.currency      AS "currency",
       COUNT(*)::int   AS "orders",
-      SUM(o.amount)   AS "revenue"
+      SUM(o.amount - o."refundedAmount") AS "revenue"
     FROM orders o
     WHERE ${revenueStatusFilter}
+    AND o."refundedAmount" < o.amount
     ${sinceFilter}
     GROUP BY "bucket", o.currency
     ORDER BY "bucket" ASC

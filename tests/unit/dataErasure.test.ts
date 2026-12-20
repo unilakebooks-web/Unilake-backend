@@ -84,6 +84,9 @@ vi.mock("../../src/lib/prisma.js", () => {
       })),
       updateMany: write("orderSession.updateMany"),
     },
+    orderRefund: {
+      findMany: vi.fn(async () => []),
+    },
     order: {
       findMany: vi.fn(async () =>
         world.inTransaction && world.ordersUnderLock

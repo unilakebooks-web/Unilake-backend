@@ -192,8 +192,9 @@ import {
   toggleBlogStatusHandler,
   updateBlogHandler,
 } from "../controllers/blog.controller.js";
-import { listAdminOrdersHandler, getAdminOrderDetailHandler, confirmDimensionsHandler, retryShiprocketHandler, getOrderLabelHandler, refreshTrackingHandler, getBillOfSupplyHandler, setSentToPrinterHandler, listOrdersNeedingAttentionHandler, retryPdfHandler, rerunPaidStepsHandler } from "../controllers/order.controller.js";
+import { listAdminOrdersHandler, getAdminOrderDetailHandler, confirmDimensionsHandler, retryShiprocketHandler, getOrderLabelHandler, refreshTrackingHandler, getBillOfSupplyHandler, setSentToPrinterHandler, listOrdersNeedingAttentionHandler, retryPdfHandler, rerunPaidStepsHandler, cancelOrderHandler, refundOrderHandler } from "../controllers/order.controller.js";
 import { confirmDimensionsBodySchema, setSentToPrinterBodySchema } from "../validators/order.schema.js";
+import { cancelOrderBodySchema, refundOrderBodySchema } from "../validators/order.schema.js";
 import { changeNotificationEmailHandler, editOrderAddressHandler, retryAddressSyncHandler, markAddressSyncedHandler } from "../controllers/order.controller.js";
 import { changeNotificationEmailBodySchema, editOrderAddressBodySchema, markAddressSyncedBodySchema } from "../validators/order.schema.js";
 import {
@@ -671,6 +672,17 @@ router.post("/orders/:orderId/retry-shiprocket", retryShiprocketHandler);
 router.post("/orders/:orderId/refresh-tracking", refreshTrackingHandler);
 router.post("/orders/:orderId/retry-pdf", retryPdfHandler);
 router.post("/orders/:orderId/rerun-paid-steps", rerunPaidStepsHandler);
+// ⚠️ Cancel and refund move money: Master admin only, they stay out of the sub-admin route list.
+router.post(
+  "/orders/:orderId/cancel",
+  validateBody(cancelOrderBodySchema),
+  cancelOrderHandler
+);
+router.post(
+  "/orders/:orderId/refund",
+  validateBody(refundOrderBodySchema),
+  refundOrderHandler
+);
 router.patch(
   "/orders/:orderId/sent-to-printer",
   validateBody(setSentToPrinterBodySchema),

@@ -312,16 +312,13 @@ describe("payment.captured amount check, more cases", () => {
     expect(wasApplied()).toBe(false);
   });
 
-  it("does not stop a cancelled order at the status check when its session still awaits payment (today's behaviour)", async () => {
+  it("stops a cancelled order at the status check even when its session still awaits payment", async () => {
     prismaMock.order.findUnique.mockResolvedValue(
       makeOrder({ status: "CANCELLED" })
     );
     await capture({ amount: 99900, currency: "INR" });
     expect(loggerMock.error).not.toHaveBeenCalled();
-    // The flip is still guarded by status CREATED in its where clause.
-    expect(txMock.order.updateMany.mock.calls[0]?.[0]).toMatchObject({
-      where: { id: "ord-1", status: "CREATED" },
-    });
+    expect(wasApplied()).toBe(false);
   });
 
   it("applies nothing when the payload has no payment at all", async () => {

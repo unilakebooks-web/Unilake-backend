@@ -69,6 +69,7 @@ export interface Blocker {
     | "STAFF_ACCOUNT"
     | "ORDER_NOT_DELIVERED"
     | "PAYMENT_OPEN"
+    | "REFUND_UNFINISHED"
     | "BOOK_BEING_MADE";
   message: string;
   orderId?: string;
@@ -238,6 +239,31 @@ async function databaseBlockers(
         orderId: order.id,
       });
     }
+  }
+  // Money still on its way back: the order and its email stay until it arrived.
+  const refunds = await db.orderRefund.findMany({
+    where: {
+      orderId: { in: orders.map((order) => order.id) },
+      status: { in: ["REQUESTED", "PENDING", "FAILED"] },
+    },
+    select: {
+      orderId: true,
+      status: true,
+      order: { select: { amount: true, refundedAmount: true } },
+    },
+  });
+  const unfinished = new Set(
+    refunds
+      // A failed attempt no longer matters once the order is paid back in full.
+      .filter((r) => r.status !== "FAILED" || r.order.refundedAmount.lt(r.order.amount))
+      .map((r) => r.orderId)
+  );
+  for (const orderId of unfinished) {
+    blockers.push({
+      code: "REFUND_UNFINISHED",
+      message: "A refund of an order has not finished yet.",
+      orderId,
+    });
   }
   // A page still being made could be written after the files are deleted.
   const live = await db.pageVersion.count({

@@ -45,6 +45,7 @@ export async function retryPdfForOrder(
     select: {
       id: true,
       status: true,
+      cancelRequestedAt: true,
       orderSessionId: true,
       orderSession: {
         select: { status: true, filesDeletedAt: true, updatedAt: true },
@@ -130,6 +131,7 @@ export async function rerunPaidStepsForOrder(
 
   if (
     found.status !== "PAID" ||
+    found.cancelRequestedAt ||
     found.paidAfterDeletionAt ||
     (found.orderSession.status !== "PAID" &&
       found.orderSession.status !== "AWAITING_PAYMENT")

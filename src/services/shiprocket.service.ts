@@ -4,6 +4,7 @@ import { AppError, NotFoundError, ConflictError } from "../utils/errors.js";
 import {
   createOrder as shiprocketCreateOrder,
   updateOrder as shiprocketUpdateOrder,
+  cancelOrder as shiprocketCancelOrder,
   assignAwb as shiprocketAssignAwb,
   generatePickup as shiprocketGeneratePickup,
   generateLabel as shiprocketGenerateLabel,
@@ -22,7 +23,8 @@ import {
   MAX_WEIGHT_KG,
   SHIPROCKET_STATUS_MAP,
 } from "../config/shipping.js";
-import type { CoverType, OrderStatus } from "../generated/prisma/client.js";
+import type { CoverType, OrderStatus, Prisma } from "../generated/prisma/client.js";
+import { isCancelLocked } from "../utils/refundState.js";
 import { notifyAwbGenerated, notifyOrderDelivered } from "./notification.service.js";
 import {
   courierEndedShipment,
@@ -150,6 +152,15 @@ export async function createShipmentForSession(
 
   const order = session.order;
 
+  // A late job of a cancelled order must not book a courier.
+  if (isCancelLocked(order)) {
+    logger.info(
+      { orderSessionId, orderId: order.id },
+      "[Shiprocket Service] Order cancelled or being cancelled, no shipment created"
+    );
+    return { skipped: true };
+  }
+
   // Idempotency check #1: already created and moved on
   if (
     order.shiprocketOrderId &&
@@ -266,6 +277,7 @@ export async function createShipmentForSession(
       where: {
         id: order.id,
         status: { in: ["GENERATED", "CONFIRMED"] },
+        cancelRequestedAt: null,
       },
       data: { status: "READY_TO_SHIP" },
     });
@@ -276,6 +288,8 @@ export async function createShipmentForSession(
       data: { status: "COMPLETED" },
     });
   });
+
+  await cancelBookingOfCancelledOrder(order.id, result.shiprocketOrderId);
 
   logger.info(
     {
@@ -291,6 +305,29 @@ export async function createShipmentForSession(
     shiprocketOrderId: result.shiprocketOrderId,
     shipmentId: result.shipmentId,
   };
+}
+
+/**
+ * The order was cancelled while the courier was booking it: take the booking back. Never
+ * fails the job; a failure is logged for the team.
+ */
+async function cancelBookingOfCancelledOrder(
+  orderId: string,
+  shiprocketOrderId: string
+): Promise<void> {
+  try {
+    const current = await prisma.order.findUnique({
+      where: { id: orderId },
+      select: { status: true },
+    });
+    if (current?.status !== "CANCELLED") return;
+    await shiprocketCancelOrder({ shiprocketOrderIds: [shiprocketOrderId] });
+  } catch (err) {
+    logger.error(
+      { err, orderId, shiprocketOrderId },
+      "[Shiprocket Service] A booking of a cancelled order may still be live, cancel it in the Shiprocket panel"
+    );
+  }
 }
 
 /**
@@ -334,11 +371,16 @@ export async function retryPhaseAForFailedOrder(orderId: string): Promise<{
       orderSessionId: true,
       trackingStatus: true,
       awbNumber: true,
+      cancelRequestedAt: true,
     },
   });
 
   if (!order) {
     throw new NotFoundError(`Order ${orderId} not found`);
+  }
+
+  if (order.cancelRequestedAt) {
+    throw new ConflictError(`Order ${orderId} is cancelled or being cancelled`);
   }
 
   if (order.status !== "SHIPROCKET_FAILED") {
@@ -370,10 +412,7 @@ export async function retryPhaseAForFailedOrder(orderId: string): Promise<{
     );
 
     await prisma.$transaction(async (tx) => {
-      await tx.order.update({
-        where: { id: orderId },
-        data: { status: "READY_TO_SHIP" },
-      });
+      await markReadyToShip(tx, orderId);
       await tx.orderSession.update({
         where: { id: order.orderSessionId },
         data: { status: "COMPLETED" },
@@ -412,10 +451,7 @@ export async function retryPhaseAForFailedOrder(orderId: string): Promise<{
   // status-flip guard is ["GENERATED", "CONFIRMED"] - SHIPROCKET_FAILED
   // falls through. Flip both statuses here.
   await prisma.$transaction(async (tx) => {
-    await tx.order.update({
-      where: { id: orderId },
-      data: { status: "READY_TO_SHIP" },
-    });
+    await markReadyToShip(tx, orderId);
     await tx.orderSession.update({
       where: { id: order.orderSessionId },
       data: { status: "COMPLETED" },
@@ -437,6 +473,20 @@ export async function retryPhaseAForFailedOrder(orderId: string): Promise<{
     status: "READY_TO_SHIP",
     recovered: false,
   };
+}
+
+/** The retry's flip back to ready. Refused when a cancellation started meanwhile. */
+async function markReadyToShip(
+  tx: Prisma.TransactionClient,
+  orderId: string
+): Promise<void> {
+  const { count } = await tx.order.updateMany({
+    where: { id: orderId, status: "SHIPROCKET_FAILED", cancelRequestedAt: null },
+    data: { status: "READY_TO_SHIP" },
+  });
+  if (count !== 1) {
+    throw new ConflictError(`Order ${orderId} changed, reload the page`);
+  }
 }
 
 // ============================================================
@@ -530,6 +580,9 @@ export async function pushDimensionsAssignAwbAndSchedulePickup(
       `Order ${orderId} is ${order.status}, must be READY_TO_SHIP for Phase B`
     );
   }
+  if (order.cancelRequestedAt) {
+    throw new ConflictError(`Order ${orderId} is cancelled or being cancelled`);
+  }
   if (!order.shiprocketOrderId || !order.shiprocketShipmentId) {
     throw new ConflictError(
       `Order ${orderId} missing shiprocketOrderId / shipmentId, Phase A did not run`
@@ -601,6 +654,15 @@ export async function pushDimensionsAssignAwbAndSchedulePickup(
 
   // The address must not have been changed since this function began (see above).
   await assertNoAddressChangeSince(orderId, addressSeqAtStart);
+
+  // A cancellation may have started during the call above.
+  const current = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: { cancelRequestedAt: true },
+  });
+  if (current?.cancelRequestedAt) {
+    throw new ConflictError(`Order ${orderId} is cancelled or being cancelled`);
+  }
 
   // 3. Assign AWB
   const awbResult = await shiprocketAssignAwb({
