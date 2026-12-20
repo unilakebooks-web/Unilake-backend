@@ -1,5 +1,5 @@
 import { customerImages } from "./paidPreviewView.service.js";
-import { bookIsPaid } from "../utils/paidPreview.js";
+import { hidesPage } from "../utils/paidPreview.js";
 import { prisma } from "../lib/prisma.js";
 import { NotFoundError, ForbiddenError, ConflictError } from "../utils/errors.js";
 import { logger } from "../lib/logger.js";
@@ -70,17 +70,32 @@ async function getUserGeneratedCovers(
       isSelected: true,
       displayImageUrl: true,
       finalImageUrl: true,
-      previewImageUrl: true,
-      orderSession: { select: { order: { select: { status: true } } } },
+      pageId: true,
+      orderSession: {
+        select: {
+          order: { select: { status: true } },
+          paidPreview: { select: { status: true, pageIds: true } },
+          sessionPages: {
+            where: { page: { pageNumber: COVER_PAGE_NUMBER } },
+            select: { pageId: true, isPreviewPage: true },
+          },
+        },
+      },
       page: { select: { artworkWidth: true, artworkHeight: true } },
     },
   });
 
   const rowsBySession = new Map<string, typeof rows>();
   for (const found of rows) {
-    const row = found.previewImageUrl
-      ? { ...found, ...customerImages(found, bookIsPaid(found.orderSession.order), true) }
-      : found;
+    const { order, paidPreview, sessionPages } = found.orderSession;
+    const free = !!sessionPages?.some((p) => p.pageId === found.pageId && p.isPreviewPage);
+    const row = {
+      ...found,
+      ...customerImages(
+        found,
+        hidesPage({ pageId: found.pageId, isPreviewPage: free }, order, paidPreview)
+      ),
+    };
     const existing = rowsBySession.get(row.orderSessionId);
     if (existing) {
       existing.push(row);

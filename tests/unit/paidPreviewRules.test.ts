@@ -9,6 +9,7 @@ import {
   bookIsPaid,
   declaredValue,
   fillPlaceholders,
+  hidesPage,
   pickPreviewPages,
   splitInclusiveTax,
 } from "../../src/utils/paidPreview.js";
@@ -93,30 +94,29 @@ describe("pickPreviewPages", () => {
   });
 });
 
-describe("pictures of a page bought as preview", () => {
-  const version = {
-    finalImageUrl: "final",
-    displayImageUrl: "display",
-    previewImageUrl: "copy",
-  };
-  it("sends only the watermarked copy until the book is paid", () => {
-    expect(customerImages(version, false, true)).toEqual({
-      finalImageUrl: "copy",
-      displayImageUrl: "copy",
-    });
+describe("pictures of a page that is not free", () => {
+  const page = { pageId: "p4", isPreviewPage: false };
+  const bought = { status: "PAID", pageIds: ["p4"] };
+  it("shows them once the preview fee is paid, and never to someone who has not paid", () => {
+    expect(hidesPage(page, null, bought)).toBe(false);
+    expect(hidesPage(page, { status: "CREATED" }, { ...bought, status: "LAPSED" })).toBe(false);
+    for (const purchase of [null, { ...bought, status: "PENDING" }, { ...bought, status: "REFUNDED" }])
+      expect(hidesPage(page, null, purchase)).toBe(true);
+    expect(hidesPage({ ...page, pageId: "p7" }, null, bought)).toBe(true);
   });
-  it("sends nothing after the fee was refunded", () => {
-    expect(customerImages(version, false, false)).toEqual({
+  it("leaves free pages, paid books and cancelled books as they were", () => {
+    expect(hidesPage({ ...page, isPreviewPage: true }, null, null)).toBe(false);
+    expect(hidesPage(page, { status: "PAID" }, null)).toBe(false);
+    expect(hidesPage(page, { status: "CANCELLED" }, null)).toBe(false);
+    expect(hidesPage(page, { status: "CANCELLED" }, { ...bought, status: "REFUNDED" })).toBe(true);
+  });
+  it("sends the originals or nothing", () => {
+    const version = { finalImageUrl: "final", displayImageUrl: "display" };
+    expect(customerImages(version, false)).toEqual(version);
+    expect(customerImages(version, true)).toEqual({
       finalImageUrl: null,
       displayImageUrl: null,
     });
-  });
-  it("sends the originals once the book is paid, and leaves other pages alone", () => {
-    expect(customerImages(version, true, true).finalImageUrl).toBe("final");
-    expect(
-      customerImages({ ...version, previewImageUrl: null }, false, false)
-        .finalImageUrl
-    ).toBe("final");
   });
   it("does not count an unpaid or cancelled order as a paid book", () => {
     expect(

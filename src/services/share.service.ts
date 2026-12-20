@@ -6,7 +6,7 @@ import { NotFoundError } from "../utils/errors.js";
 import { publicUrlToKey } from "../utils/deletionKeys.js";
 import { SHARE_NAME_MAX_CHARS, SHARE_TOKEN_SHAPE } from "../config/share.js";
 import { EXPIRY_EXEMPT_STATUSES } from "./session.service.js";
-import { bookIsPaid } from "../utils/paidPreview.js";
+import { hidesPage } from "../utils/paidPreview.js";
 
 // The view-only share link of a customer's book (feature 14). Plan: docs/phase2/features/09-sharing/PLAN.md.
 //
@@ -233,6 +233,7 @@ const shareViewSelect = (pageNumber?: number) =>
         ...sessionFactsSelect,
         childName: true,
         comic: { select: { id: true, title: true } },
+        paidPreview: { select: { status: true, pageIds: true } },
         sessionPages: {
           where: pageNumber === undefined ? {} : { page: { pageNumber } },
           select: {
@@ -250,7 +251,7 @@ const shareViewSelect = (pageNumber?: number) =>
             isSelected: true,
             variantIndex: true,
             displayImageUrl: true,
-            previewImageUrl: true,
+            pageId: true,
             page: { select: { pageNumber: true } },
           },
         },
@@ -290,11 +291,26 @@ type LiveShareSession = NonNullable<
 /** The pages of a live share's book that can be shown, as [pageNumber, variant] pairs in page order. */
 function listablePages(session: LiveShareSession) {
   const unpaid = isUnpaid(session);
+  const freePages = new Set(
+    session.sessionPages
+      .filter((p) => p.isPreviewPage)
+      .map((p) => p.page.pageNumber)
+  );
   const byPage = new Map<number, typeof session.pageVersions>();
   for (const version of session.pageVersions) {
     // Only a variant whose image the image route can serve counts: the list and the route must agree.
-    // A page bought as preview is shared only once the book is paid.
-    if (version.previewImageUrl && !bookIsPaid(session.order)) continue;
+    // A page that is not free is shared only once the book is paid: bought as preview does not count.
+    if (
+      hidesPage(
+        {
+          pageId: version.pageId,
+          isPreviewPage: freePages.has(version.page.pageNumber),
+        },
+        session.order,
+        session.paidPreview && { ...session.paidPreview, status: "REFUNDED" }
+      )
+    )
+      continue;
     if (
       !version.displayImageUrl ||
       !sharedImageKey(session.id, version.displayImageUrl)

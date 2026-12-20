@@ -5,8 +5,11 @@
 import type { PaidPreview } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
 import { MAX_PREVIEW_PAGE_RETRIES } from "../config/paidPreview.js";
-import { bookIsPaid } from "../utils/paidPreview.js";
-import { findUsableCredit } from "./paidPreviewCredit.service.js";
+import { bookIsPaid, canReceivePreview } from "../utils/paidPreview.js";
+import {
+  findMovableCredit,
+  findUsableCredit,
+} from "./paidPreviewCredit.service.js";
 
 type Version = { pageId: string; status: string; retryCount?: number };
 
@@ -57,15 +60,38 @@ export async function claimPreviewPageRetry(
 
 // -- What the customer sees ---------------------------------------------------
 
+/** The book a credit was paid for, when it is not the one being looked at. */
+async function paidForOf(
+  sessionId: string,
+  credit: PaidPreview | null
+) {
+  if (!credit || credit.orderSessionId === sessionId) return null;
+  const other = await prisma.orderSession.findUnique({
+    where: { id: credit.orderSessionId },
+    select: { childName: true },
+  });
+  return {
+    childName: other?.childName ?? null,
+    paidAt: credit.paidAt,
+    // The extra pages were on this book and were moved to that one.
+    movedAway: credit.movedFromSessionId === sessionId,
+  };
+}
+
 /**
- * The preview fields of a session: its own purchase, the credit usable on its book, the pages the
- * purchase unlocks, and how each page version may be shown while the book is not paid.
+ * The preview fields of a session: its own purchase, the credit usable on its book and the pages
+ * the purchase unlocks.
  */
 export async function getSessionPreviewView(
   session: {
     id: string;
     userId: string | null;
     comicId: string;
+    status: string;
+    isSample: boolean;
+    shippingCountry: string | null;
+    filesDeletedAt: Date | null;
+    photoDeletedAt: Date | null;
     expiresAt: Date;
     order: { status: string } | null;
     paidPreview?: PaidPreview | null;
@@ -77,6 +103,10 @@ export async function getSessionPreviewView(
   const credit =
     !session.order || session.order.status === "CREATED"
       ? await findUsableCredit(session)
+      : null;
+  const movable =
+    (!preview || preview.status === "PENDING") && canReceivePreview(session)
+      ? await findMovableCredit(session)
       : null;
   const active =
     preview && preview.status !== "PENDING" && preview.status !== "REFUNDED";
@@ -100,32 +130,29 @@ export async function getSessionPreviewView(
           softcoverAdjustment: credit.softcoverAdjustment.toString(),
           hardcoverAdjustment: credit.hardcoverAdjustment.toString(),
           expiresAt: credit.expiresAt,
+          paidFor: await paidForOf(session.id, credit),
+        }
+      : null,
+    previewMove: movable
+      ? {
+          childName: movable.orderSession.childName,
+          paidAt: movable.paidAt,
         }
       : null,
     unlockedPageIds: new Set(active ? preview.pageIds : []),
-    paid,
   };
 }
 
-/**
- * The image addresses a customer may get for one page version. A page bought as preview keeps only
- * its watermarked copy until the book is paid, and none at all after a refund.
- */
+/** The image addresses a customer may get for one page version: the originals, or none. */
 export function customerImages(
   version: {
     finalImageUrl: string | null;
     displayImageUrl: string | null;
-    previewImageUrl?: string | null;
   },
-  paid: boolean,
-  unlocked: boolean
+  hidden: boolean
 ) {
-  if (paid || !version.previewImageUrl) {
-    return {
-      finalImageUrl: version.finalImageUrl,
-      displayImageUrl: version.displayImageUrl,
-    };
-  }
-  const copy = unlocked ? version.previewImageUrl : null;
-  return { finalImageUrl: copy, displayImageUrl: copy };
+  return {
+    finalImageUrl: hidden ? null : version.finalImageUrl,
+    displayImageUrl: hidden ? null : version.displayImageUrl,
+  };
 }

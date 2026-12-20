@@ -32,6 +32,7 @@ export const MASTER_ROUTES: string[] = [
   "GET /stats/timeseries",
   "GET /stats/content-health",
   "GET /stats/funnel",
+  "GET /paid-preview",
   "GET /paid-preview/settings",
   "PUT /paid-preview/settings",
   "POST /paid-preview/:paidPreviewId/refund",

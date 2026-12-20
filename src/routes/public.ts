@@ -50,6 +50,7 @@ import {
   checkoutPaidPreviewHandler,
   confirmPaidPreviewHandler,
   getPublicPaidPreviewSettingsHandler,
+  movePaidPreviewHandler,
 } from "../controllers/paidPreview.controller.js";
 const router = Router();
 
@@ -74,6 +75,7 @@ router.get("/sessions/:sessionId/coupon-offers", requireLoggedIn, listCouponOffe
 router.get("/paid-preview/settings", getPublicPaidPreviewSettingsHandler); // the offer, texts filled in
 router.post("/sessions/:sessionId/paid-preview/checkout", requireLoggedIn, checkoutPaidPreviewHandler); // Razorpay order for the preview fee
 router.post("/sessions/:sessionId/paid-preview/confirm", requireLoggedIn, confirmPaidPreviewHandler); // was the fee received
+router.post("/sessions/:sessionId/paid-preview/move", requireLoggedIn, movePaidPreviewHandler); // show an unused paid preview on a new photo of the same comic
 router.get("/sessions/:sessionId/share", getShareStateHandler); // the Share button: is sharing possible, and is a link live
 router.post("/sessions/:sessionId/share", validateBody(createShareSchema), createShareHandler); // create or return the view-only link
 router.patch("/sessions/:sessionId/share", validateBody(updateShareSchema), updateShareHandler); // change only the name flag of a live link
