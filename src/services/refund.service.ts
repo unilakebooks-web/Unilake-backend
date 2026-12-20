@@ -76,14 +76,23 @@ async function closeSupersededFailures(tx: Tx, orderId: string): Promise<void> {
     .filter((r) => r.status === "FAILED" && !r.closedById)
     .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
 
-  let used = new Prisma.Decimal(0);
+  // What each accepted refund has not yet been used for, oldest first.
+  const unused = accepted
+    .map((a) => ({ createdAt: a.createdAt, amount: a.amount }))
+    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
   const ids: string[] = [];
   for (const failed of failures) {
-    const later = sum(
-      accepted.filter((a) => a.createdAt > failed.createdAt)
-    ).minus(used);
-    const covered = later.gte(failed.amount);
-    if (covered) used = used.plus(failed.amount);
+    const later = unused.filter((a) => a.createdAt > failed.createdAt);
+    const covered = sum(later).gte(failed.amount);
+    if (covered) {
+      // Drawn from the earliest first, which leaves the most for the failures that follow.
+      let owed = failed.amount;
+      for (const refund of later) {
+        const take = Prisma.Decimal.min(refund.amount, owed);
+        refund.amount = refund.amount.minus(take);
+        owed = owed.minus(take);
+      }
+    }
     if ((covered || nothingLeft) && !failed.closedAt) ids.push(failed.id);
   }
   if (ids.length > 0) {
