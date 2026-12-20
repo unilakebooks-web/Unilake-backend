@@ -9,6 +9,7 @@ import {
   confirmPaidPreview,
   getAdminPaidPreviewSettings,
   getPublicPaidPreviewSettings,
+  listUserPaidPreviews,
   refundUnusedPreview,
   updatePaidPreviewSettings,
 } from "../services/paidPreview.service.js";
@@ -78,6 +79,13 @@ export const refundPaidPreviewHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const result = await refundUnusedPreview(paidPreviewIdOf(req));
     sendSuccess(res, 200, result, "The preview fee is being refunded");
+  }
+);
+
+export const listUserPaidPreviewsHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    sendSuccess(res, 200, await listUserPaidPreviews(req.user!.id));
   }
 );
 

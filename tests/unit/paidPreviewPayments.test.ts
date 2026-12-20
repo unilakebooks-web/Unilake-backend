@@ -44,8 +44,10 @@ vi.mock("../../src/services/notification.service.js", () => ({
   notifyTeamPreviewPagesFailed: mocks.alert,
 }));
 
+import { couponSummary } from "../../src/utils/couponSummary.js";
 import {
   applyPreviewPayment,
+  listUserPaidPreviews,
   settlePreviewPageFailures,
 } from "../../src/services/paidPreview.service.js";
 import {
@@ -266,5 +268,43 @@ describe("the credit on a book order", () => {
     expect(db.paidPreview.updateMany.mock.calls[1]![0].data.heldOrderId).toBe(
       "o2"
     );
+  });
+});
+
+describe("what a returning customer sees", () => {
+  it("lists only their own paid purchases, newest first, with money as text", async () => {
+    db.paidPreview.findMany.mockResolvedValue([
+      {
+        id: "pp1",
+        status: "PAID",
+        fee: new Prisma.Decimal(49),
+        orderSession: { comic: { title: "Alphabet Train" } },
+      },
+    ]);
+    expect(await listUserPaidPreviews("u1")).toEqual([
+      { id: "pp1", status: "PAID", fee: "49", comicTitle: "Alphabet Train" },
+    ]);
+    expect(db.paidPreview.findMany.mock.calls[0]![0]).toMatchObject({
+      where: { userId: "u1", status: { not: "PENDING" } },
+      orderBy: [{ paidAt: "desc" }, { id: "desc" }],
+    });
+  });
+
+  it("carries the preview amounts on the stored coupon summary", () => {
+    const summary = couponSummary({
+      couponCode: "SAVE",
+      discountAmount: new Prisma.Decimal(150),
+      listAmount: new Prisma.Decimal(1499),
+      amount: new Prisma.Decimal(1199),
+      currency: "INR",
+      previewAdvance: new Prisma.Decimal(49),
+      previewDiscount: new Prisma.Decimal(101),
+      couponRedemption: null,
+    });
+    expect(summary).toMatchObject({
+      finalAmount: "1199",
+      previewAdvance: "49",
+      previewDiscount: "101",
+    });
   });
 });

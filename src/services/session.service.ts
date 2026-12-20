@@ -618,6 +618,8 @@ export const getOrderSessionId = async (sessionId: string) => {
           listAmount: true,
           amount: true,
           currency: true,
+          previewAdvance: true,
+          previewDiscount: true,
           couponRedemption: { select: { coupon: { select: { name: true } } } },
           // Automatic data deletion (feature 6): what the snapshot's flags and isExpired are worked out from.
           status: true,

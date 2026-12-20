@@ -31,7 +31,10 @@ import {
 } from "../controllers/dataRequest.controller.js";
 import { requestErasureSchema } from "../validators/dataRequest.schema.js";
 
-import { getPaidPreviewInvoiceHandler } from "../controllers/paidPreview.controller.js";
+import {
+  getPaidPreviewInvoiceHandler,
+  listUserPaidPreviewsHandler,
+} from "../controllers/paidPreview.controller.js";
 
 const router = Router();
 
@@ -54,6 +57,7 @@ router.get("/orders/:id", getUserOrderHandler);
 // with /orders/:id. Response shape lives in order.service.ts::UserOrderTracking.
 router.get("/orders/:orderId/tracking", getUserOrderTrackingHandler);
 
+router.get("/paid-previews", listUserPaidPreviewsHandler);
 // The invoice of a preview fee whose book was not bought (owner or admin).
 router.get("/paid-previews/:paidPreviewId/invoice", getPaidPreviewInvoiceHandler);
 

@@ -576,6 +576,31 @@ export async function settlePreviewPageFailures(
   if (count === 1) await notifyTeamPreviewPagesFailed(preview.id);
 }
 
+// -- The customer's list ------------------------------------------------------
+
+/** The signed-in customer's own purchases, newest first. An unpaid attempt is not one. */
+export async function listUserPaidPreviews(userId: string) {
+  const rows = await prisma.paidPreview.findMany({
+    where: { userId, status: { not: "PENDING" } },
+    orderBy: [{ paidAt: "desc" }, { id: "desc" }],
+    select: {
+      id: true,
+      orderSessionId: true,
+      status: true,
+      fee: true,
+      paidAt: true,
+      expiresAt: true,
+      invoiceNumber: true,
+      orderSession: { select: { comic: { select: { title: true } } } },
+    },
+  });
+  return rows.map(({ orderSession, fee, ...row }) => ({
+    ...row,
+    comicTitle: orderSession.comic.title,
+    fee: fee.toString(),
+  }));
+}
+
 // -- Admin --------------------------------------------------------------------
 
 export async function refundUnusedPreview(paidPreviewId: string) {
