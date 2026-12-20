@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   feeRefund: vi.fn(),
   enqueue: vi.fn(),
   alert: vi.fn(),
+  feeMail: vi.fn(async () => ({ sent: true })),
 }));
 
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: db }));
@@ -42,6 +43,7 @@ vi.mock("../../src/services/paidPreviewRefund.service.js", () => ({
 }));
 vi.mock("../../src/services/notification.service.js", () => ({
   notifyTeamPreviewPagesFailed: mocks.alert,
+  notifyPreviewFeeReceived: mocks.feeMail,
 }));
 
 import { couponSummary } from "../../src/utils/couponSummary.js";
@@ -90,7 +92,10 @@ function arrange(changes: Record<string, unknown> = {}) {
   db.$transaction.mockImplementation((work) => work(db));
 }
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  mocks.feeMail.mockResolvedValue({ sent: true });
+});
 
 describe("a captured preview fee", () => {
   it("is recorded once, keeps the book 30 days and queues the extra pages", async () => {
@@ -112,6 +117,7 @@ describe("a captured preview fee", () => {
     expect(db.orderSession.updateMany).toHaveBeenCalledTimes(2);
     expect(mocks.enqueue).toHaveBeenCalledWith("s1", ["p4", "p5"]);
     expect(mocks.extra).not.toHaveBeenCalled();
+    expect(mocks.feeMail).toHaveBeenCalledTimes(1);
   });
 
   it("delivered again changes nothing and refunds nothing", async () => {
@@ -119,6 +125,7 @@ describe("a captured preview fee", () => {
     await applyPreviewPayment("pp1", "rzp_1", "pay_1", paidNow);
     expect(db.paidPreview.updateMany).not.toHaveBeenCalled();
     expect(mocks.extra).not.toHaveBeenCalled();
+    expect(mocks.feeMail).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -229,10 +236,9 @@ describe("the credit on a book order", () => {
       .mockResolvedValueOnce({ count: 0 });
     expect(await useCreditInTx(db as never, "pp1", "o2")).toBe(true);
     expect(await useCreditInTx(db as never, "pp1", "o3")).toBe(false);
-    expect(db.paidPreview.updateMany.mock.calls[0]![0].where).toEqual({
-      id: "pp1",
-      status: "PAID",
-    });
+    const { where } = db.paidPreview.updateMany.mock.calls[0]![0];
+    expect(where).toMatchObject({ id: "pp1", status: "PAID" });
+    expect(JSON.stringify(where)).toContain("disputeStatus");
   });
 
   it("cannot be held once it is gone, which rolls the order back", async () => {

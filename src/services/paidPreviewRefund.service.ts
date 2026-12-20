@@ -21,6 +21,7 @@ import {
   REFUND_SWEEP_BATCH,
 } from "../config/refunds.js";
 import { toSmallestUnit } from "../lib/razorpay.js";
+import { notDisputed } from "./paidPreviewCredit.service.js";
 import {
   fromSmallestUnit,
   refundMove,
@@ -40,10 +41,15 @@ type Db = Prisma.TransactionClient;
 export async function openFeeRefundInTx(
   tx: Db,
   paidPreviewId: string,
-  from: ("PAID" | "APPLIED")[]
+  from: ("PAID" | "APPLIED")[],
+  guard?: Prisma.PaidPreviewWhereInput
 ): Promise<PaidPreviewRefund | null> {
   const { count } = await tx.paidPreview.updateMany({
-    where: { id: paidPreviewId, status: { in: from } },
+    where: {
+      id: paidPreviewId,
+      status: { in: from },
+      AND: [notDisputed, ...(guard ? [guard] : [])],
+    },
     data: {
       status: "REFUNDED",
       refundedAt: new Date(),
@@ -69,10 +75,11 @@ export async function openFeeRefundInTx(
 /** openFeeRefundInTx in its own transaction, then sent. False when there was nothing to refund. */
 export async function refundPreviewFee(
   paidPreviewId: string,
-  from: ("PAID" | "APPLIED")[] = ["PAID"]
+  from: ("PAID" | "APPLIED")[] = ["PAID"],
+  guard?: Prisma.PaidPreviewWhereInput
 ): Promise<boolean> {
   const row = await prisma.$transaction((tx) =>
-    openFeeRefundInTx(tx, paidPreviewId, from)
+    openFeeRefundInTx(tx, paidPreviewId, from, guard)
   );
   if (!row) return false;
   await sendPreviewRefundSafely(row);
@@ -297,6 +304,63 @@ export async function recordPreviewRefundEvent(
       data: { razorpayRefundId: refund.id, status, notifiedAt: new Date() },
     });
   });
+  return true;
+}
+
+const DISPUTE_FINISHED = ["won", "lost", "closed"];
+
+/**
+ * Razorpay's message about a dispute of a preview fee payment. False when the payment is not one
+ * of ours. While the dispute is open the credit is held; a lost one voids it and takes the fee out
+ * of the revenue, with nothing to send back.
+ */
+export async function recordPreviewDispute(
+  paymentId: string,
+  razorpayOrderId: string | undefined,
+  disputeId: string,
+  status: string
+): Promise<boolean> {
+  const preview = await prisma.paidPreview.findFirst({
+    where: {
+      OR: [
+        { razorpayPaymentId: paymentId },
+        // Disputed before the payment was recorded here.
+        ...(razorpayOrderId
+          ? [{ razorpayOrderId, razorpayPaymentId: null }]
+          : []),
+      ],
+    },
+    select: { id: true, disputeId: true, disputeStatus: true },
+  });
+  if (!preview) return false;
+  logger.error(
+    { paidPreviewId: preview.id, disputeId, status },
+    "Dispute of a preview fee reported by Razorpay, answer it in the Razorpay dashboard"
+  );
+  // An older message of the same dispute arriving late must not reopen it.
+  if (
+    preview.disputeId === disputeId &&
+    DISPUTE_FINISHED.includes(preview.disputeStatus ?? "") &&
+    !DISPUTE_FINISHED.includes(status)
+  ) {
+    return true;
+  }
+  await prisma.paidPreview.updateMany({
+    where: { id: preview.id },
+    data: { disputeId, disputeStatus: status },
+  });
+  if (status === "lost") {
+    await prisma.paidPreview.updateMany({
+      where: { id: preview.id, status: { not: "REFUNDED" } },
+      data: {
+        status: "REFUNDED",
+        razorpayPaymentId: paymentId,
+        refundedAt: new Date(),
+        heldOrderId: null,
+        heldAt: null,
+      },
+    });
+  }
   return true;
 }
 

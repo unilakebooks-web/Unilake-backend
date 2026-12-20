@@ -16,7 +16,7 @@ import {
   refundStatusOf,
 } from "./refund.service.js";
 import { recordExtraPaymentRefundEvent } from "./extraPayment.service.js";
-import { recordPreviewRefundEvent } from "./paidPreviewRefund.service.js";
+import { recordPreviewDispute, recordPreviewRefundEvent } from "./paidPreviewRefund.service.js";
 
 type PaymentEntity = { id?: string; order_id?: string; captured?: boolean };
 
@@ -207,6 +207,7 @@ export async function handleDisputeEvent(
   }
   const order = await orderOfPayment(paymentId, payment?.order_id);
   if (!order) {
+    if (await recordPreviewDispute(paymentId, payment?.order_id, dispute.id, status)) return;
     logger.error(
       { eventId, paymentId, disputeId: dispute.id },
       "Dispute on a payment with no order here, admin follow-up needed"

@@ -7,6 +7,7 @@ vi.mock("../../src/lib/prisma.js", () => ({ prisma: {} }));
 import {
   applyPreviewCredit,
   bookIsPaid,
+  declaredValue,
   fillPlaceholders,
   pickPreviewPages,
   splitInclusiveTax,
@@ -142,10 +143,10 @@ describe("preview fee invoice", () => {
       gstRatePercent: "18",
     });
   });
-  it("splits 49 into 41.53 and two halves that add up to 7.47", () => {
+  it("charges equal CGST and SGST and makes the taxable value the rest", () => {
     const tax = splitInclusiveTax(d(49), d(18), "Uttar Pradesh");
-    expect(tax.taxable.toString()).toBe("41.53");
-    expect(tax.lines.map((l) => l.amount.toString())).toEqual(["3.74", "3.73"]);
+    expect(tax.taxable.toString()).toBe("41.52");
+    expect(tax.lines.map((l) => l.amount.toString())).toEqual(["3.74", "3.74"]);
     expect(splitInclusiveTax(d(49), d(18), null).lines).toHaveLength(2);
   });
   it("charges IGST to another state", () => {
@@ -201,5 +202,12 @@ describe("texts and settings", () => {
         softcoverAdjustment: 49,
       }).success
     ).toBe(true);
+  });
+});
+
+describe("the value declared to the courier", () => {
+  it("includes the advance already paid", () => {
+    expect(declaredValue({ amount: d(950), previewAdvance: d(49) })).toBe(999);
+    expect(declaredValue({ amount: d(999) })).toBe(999);
   });
 });

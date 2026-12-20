@@ -1839,6 +1839,10 @@ model PaidPreview {
   heldOrderId String?   @unique
   heldAt      DateTime?
 
+  // A dispute of the fee payment: while open the credit is held, when lost it is gone.
+  disputeId     String?
+  disputeStatus String?
+
   reminderDay    Int       @default(0) // the last reminder sent, in days after payment
   staffAlertedAt DateTime?
   refundedAt     DateTime?

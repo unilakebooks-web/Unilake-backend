@@ -76,38 +76,48 @@ export function fillPlaceholders(
 }
 
 /**
- * The tax inside a tax-inclusive fee. CGST and SGST for a buyer in the seller's state (or unknown),
- * otherwise IGST.
+ * The tax inside a tax-inclusive fee. CGST and SGST, always equal, for a buyer in the seller's
+ * state (or unknown), otherwise IGST. The taxable value is the fee less the tax.
  */
 export function splitInclusiveTax(
   total: Prisma.Decimal,
   ratePercent: Prisma.Decimal,
   buyerState: string | null
 ) {
-  const taxable = total
-    .times(100)
-    .div(ratePercent.plus(100))
-    .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
-  const tax = total.minus(taxable);
+  const taxAt = (rate: Prisma.Decimal) =>
+    total
+      .times(rate)
+      .div(ratePercent.plus(100))
+      .toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
   const state = (buyerState ?? "")
     .trim()
     .toLowerCase()
     .replace(/[.\s]+/g, "");
   if (state === "" || state === "uttarpradesh" || state === "up") {
-    const cgst = tax.div(2).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+    const half = ratePercent.div(2);
+    const amount = taxAt(half);
     return {
-      taxable,
+      taxable: total.minus(amount.times(2)),
       lines: [
-        { label: `CGST ${ratePercent.div(2).toString()}%`, amount: cgst },
-        {
-          label: `SGST ${ratePercent.div(2).toString()}%`,
-          amount: tax.minus(cgst),
-        },
+        { label: `CGST ${half.toString()}%`, amount },
+        { label: `SGST ${half.toString()}%`, amount },
       ],
     };
   }
+  const amount = taxAt(ratePercent);
   return {
-    taxable,
-    lines: [{ label: `IGST ${ratePercent.toString()}%`, amount: tax }],
+    taxable: total.minus(amount),
+    lines: [{ label: `IGST ${ratePercent.toString()}%`, amount }],
   };
+}
+
+/**
+ * What a book is declared to be worth to the courier: the amount of the book payment plus the paid
+ * preview fee already received for it.
+ */
+export function declaredValue(order: {
+  amount: { toString(): string };
+  previewAdvance?: { toString(): string } | null;
+}): number {
+  return Number(order.amount) + Number(order.previewAdvance ?? 0);
 }

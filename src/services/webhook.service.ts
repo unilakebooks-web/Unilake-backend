@@ -25,7 +25,7 @@ import {
   redeemCouponInTx,
   releaseCouponInTx,
 } from "./couponCheckout.service.js";
-import { scrubIfOrderErased } from "./erasedMessage.service.js";
+import { scrubIfOrderErased, scrubIfPreviewErased } from "./erasedMessage.service.js";
 import { handleDisputeEvent, handleRefundEvent } from "./refundEvents.service.js";
 import {
   cancelAndOpenRefundInTx,
@@ -195,6 +195,7 @@ export async function handleRazorpayWebhook(
         { supersededRazorpayOrderIds: { has: paidOrderId } },
       ],
     });
+    await scrubIfPreviewErased(eventId, payload, paidOrderId);
   }
 }
 

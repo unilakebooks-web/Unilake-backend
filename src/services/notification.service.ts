@@ -4,6 +4,7 @@ import { sendEmail, emailDomain } from "../lib/email.js";
 import { config } from "../config/env.js";
 import { RESERVATION_WINDOW_MINUTES } from "../config/coupon.js";
 import { PAID_PREVIEW_VALID_DAYS } from "../config/paidPreview.js";
+import { plainAmount } from "../utils/paidPreview.js";
 
 // ============================================================
 // NOTIFICATION SERVICE - Layer 3
@@ -1232,3 +1233,31 @@ export const notifyTeamPreviewRefundStuck = (paidPreviewId: string, paymentId: s
     ["Preview purchase", paidPreviewId],
     ["Payment", paymentId],
   ]);
+
+/** The fee is received: what it gives and until when. Once per purchase. */
+export async function notifyPreviewFeeReceived(paidPreviewId: string): Promise<NotifyResult> {
+  const row = await prisma.paidPreview.findUnique({
+    where: { id: paidPreviewId },
+    select: {
+      fee: true,
+      softcoverAdjustment: true,
+      hardcoverAdjustment: true,
+      pageIds: true,
+      expiresAt: true,
+      notificationEmail: true,
+      orderSession: { select: { id: true, notificationEmail: true, childName: true } },
+    },
+  });
+  if (!row?.expiresAt) return { sent: false, reason: "not_found" };
+  const to = resolveRecipient(row.orderSession.notificationEmail, row.notificationEmail);
+  if (!to) return { sent: false, reason: "no_recipient_email" };
+  const until = row.expiresAt.toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata" });
+  const body = [
+    "<p>Hi,</p>",
+    `<p>We received your preview fee of <strong>Rs ${escapeHtml(plainAmount(row.fee))}</strong>. You can now see ${row.pageIds.length} more pages of ${escapeHtml(kids(row.orderSession.childName))} personalized book. They appear as they are made.</p>`,
+    `<p>When you buy the book, Rs ${escapeHtml(plainAmount(row.softcoverAdjustment))} is taken off the softcover or Rs ${escapeHtml(plainAmount(row.hardcoverAdjustment))} off the hardcover, including the fee you paid. This is valid until <strong>${escapeHtml(until)}</strong>.</p>`,
+    renderButton(previewUrl(row.orderSession.id), "See the Pages"),
+    renderSignOff("Cheers,"),
+  ].join("\n    ");
+  return safeSend(to, "We received your preview fee", renderEmailShell(body));
+}

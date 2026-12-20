@@ -26,7 +26,10 @@ import {
 import {
   getPaidPreviewSettings,
   queuePreviewPages,
+  settlePreviewPageFailures,
 } from "./paidPreview.service.js";
+import { notDisputed } from "./paidPreviewCredit.service.js";
+import { OPEN_DISPUTE_STATUSES } from "../config/refunds.js";
 import { refundPreviewFee } from "./paidPreviewRefund.service.js";
 
 const recipient = (...emails: (string | null | undefined)[]): string | null => {
@@ -58,17 +61,20 @@ export async function sweepPaidPreviews(now = new Date()): Promise<number> {
         if (await refundPreviewFee(preview.id)) handled += 1;
         continue;
       }
-      if (preview.expiresAt! > now) {
-        if (
-          preview.orderSession.filesDeletedAt ||
-          preview.orderSession.photoDeletedAt
-        )
-          continue;
-        // Once a book is ordered and paid, or cancelled, there is nothing left to make here.
-        if (order && order.status !== "CREATED") continue;
+      const unordered = !order || order.status === "CREATED";
+      const gone =
+        preview.orderSession.filesDeletedAt ||
+        preview.orderSession.photoDeletedAt;
+      if (preview.expiresAt! > now && unordered && !gone)
         await queuePreviewPages(preview);
+      // Checked again here: the refund of all-failed pages must not depend on one worker run.
+      await settlePreviewPageFailures(preview.orderSessionId);
+      if (preview.expiresAt! > now) continue;
+      if (
+        preview.disputeStatus &&
+        OPEN_DISPUTE_STATUSES.includes(preview.disputeStatus)
+      )
         continue;
-      }
       if (lapsed >= PREVIEW_SWEEP_BATCH) continue;
       // A book payment holding the credit may still be in progress.
       if (
@@ -77,7 +83,19 @@ export async function sweepPaidPreviews(now = new Date()): Promise<number> {
         preview.heldAt > reservationCutoff(now)
       )
         continue;
-      if (await lapse(preview.id, preview.heldOrderId, now)) {
+      // Nothing is invoiced to a customer who never got one of the pages: the fee goes back.
+      const made = await prisma.pageVersion.count({
+        where: {
+          orderSessionId: preview.orderSessionId,
+          pageId: { in: preview.pageIds },
+          status: "SD_READY",
+        },
+      });
+      if (made === 0) {
+        if (await refundPreviewFee(preview.id)) handled += 1;
+        continue;
+      }
+      if (await lapse(preview.id, preview.heldOrderId, preview.heldAt, now)) {
         lapsed += 1;
         handled += 1;
       }
@@ -94,12 +112,21 @@ export async function sweepPaidPreviews(now = new Date()): Promise<number> {
 async function lapse(
   id: string,
   heldOrderId: string | null,
+  heldAt: Date | null,
   now: Date
 ): Promise<boolean> {
   const settings = await getPaidPreviewSettings();
   return prisma.$transaction(async (tx) => {
     const { count } = await tx.paidPreview.updateMany({
-      where: { id, status: "PAID", expiresAt: { lte: now }, heldOrderId },
+      // The hold as it was read: a checkout resumed since then keeps the credit.
+      where: {
+        id,
+        status: "PAID",
+        expiresAt: { lte: now },
+        heldOrderId,
+        heldAt,
+        AND: [notDisputed],
+      },
       data: {
         status: "LAPSED",
         lapsedAt: now,

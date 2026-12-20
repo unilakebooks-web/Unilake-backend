@@ -66,6 +66,7 @@ vi.mock("../../src/services/coupon.service.js", () => ({
 }));
 vi.mock("../../src/services/erasedMessage.service.js", () => ({
   scrubIfOrderErased: vi.fn(),
+  scrubIfPreviewErased: vi.fn(),
 }));
 
 import {

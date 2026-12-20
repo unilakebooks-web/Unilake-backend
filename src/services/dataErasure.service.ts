@@ -556,11 +556,13 @@ async function scrubMessages(
     supersededRazorpayOrderIds: string[];
     awbNumber: string | null;
     replacedAwbNumbers?: string[];
-  }[]
+  }[],
+  /** Payment orders of preview fees: they belong to no book order. */
+  previewRazorpayIds: string[] = []
 ): Promise<number> {
   const orderIds = orders.map((o) => o.id);
-  if (orderIds.length === 0) return 0;
-  const razorpayIds = orders.flatMap(razorpayIdsOf);
+  if (orderIds.length === 0 && previewRazorpayIds.length === 0) return 0;
+  const razorpayIds = [...orders.flatMap(razorpayIdsOf), ...previewRazorpayIds];
   const awbs = orders.flatMap((o) => [
     ...(o.awbNumber ? [o.awbNumber] : []),
     ...(o.replacedAwbNumbers ?? []),
@@ -691,7 +693,11 @@ async function eraseRecords(
         shippingCountry: null,
       },
     });
-    const messages = await scrubMessages(tx, orders);
+    const previews = await tx.paidPreview.findMany({
+      where: { orderSessionId: { in: sessionIds } },
+      select: { razorpayOrderId: true, supersededRazorpayOrderIds: true },
+    });
+    const messages = await scrubMessages(tx, orders, previews.flatMap(razorpayIdsOf));
     await tx.order.updateMany({
       where: { id: { in: orderIds } },
       data: { ...person, pdfDownloadUrl: null, pdfDownloadExpiry: null },

@@ -89,7 +89,12 @@ vi.mock("../../src/lib/prisma.js", () => {
       updateMany: write("orderRefund.updateMany"),
     },
     extraPaymentRefund: { updateMany: write("extraPaymentRefund.updateMany") },
-    paidPreview: { updateMany: write("paidPreview.updateMany") },
+    paidPreview: {
+      updateMany: write("paidPreview.updateMany"),
+      findMany: vi.fn(async () => [
+        { razorpayOrderId: "order_preview", supersededRazorpayOrderIds: ["order_preview_old"] },
+      ]),
+    },
     paidPreviewRefund: { updateMany: write("paidPreviewRefund.updateMany") },
     order: {
       findMany: vi.fn(async () =>
@@ -999,5 +1004,17 @@ describe("an unfinished refund", () => {
     expect(
       writesOf("order.updateMany").some((w) => w.data.cancelReason === null)
     ).toBe(true);
+  });
+});
+
+describe("payment messages of preview fees", () => {
+  it("are looked up and cut down with the order's own, replaced payment orders included", async () => {
+    await runErasure("req-1", deps);
+    const { prisma } = await import("../../src/lib/prisma.js");
+    const search = vi
+      .mocked(prisma.$queryRaw)
+      .mock.calls.find(([sql]) => (sql as unknown as string[]).join("?").includes('FROM "webhook_events"')
+        && !(sql as unknown as string[]).join("?").includes("SELECT DISTINCT"));
+    expect(JSON.stringify(search?.slice(1))).toContain("order_preview_old");
   });
 });

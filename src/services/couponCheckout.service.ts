@@ -41,9 +41,12 @@ import { REVENUE_STATUSES } from "../config/stats.js";
 import {
   creditColumns,
   creditForPrice,
+  findUsableCredit,
   holdCreditInTx,
   releaseHeldCredit,
 } from "./paidPreviewCredit.service.js";
+import { applyPreviewCredit } from "../utils/paidPreview.js";
+import { PAID_PREVIEW_COUNTRY, PAID_PREVIEW_CURRENCY } from "../config/paidPreview.js";
 
 // ============================================================
 // COUPONS AT CHECKOUT
@@ -490,6 +493,7 @@ export async function previewCoupon(
     currency: priced.currency,
     countryCode: session.shippingCountry,
     coverType: session.coverType,
+    orderId: session.order?.id,
   });
 
   return {
@@ -645,6 +649,12 @@ export async function listCouponOffers(
     ? await customerHasPaidOrder(prisma, callerUserId, phoneOrderIds)
     : false;
 
+  // A paid preview credit comes off each offer, as it does when the code is applied.
+  const credit =
+    currency === PAID_PREVIEW_CURRENCY && country.code === PAID_PREVIEW_COUNTRY
+      ? await findUsableCredit(session)
+      : null;
+
   const offers = [];
   for (const row of candidates) {
     const result = evaluateCoupon(toRules(row), {
@@ -655,6 +665,9 @@ export async function listCouponOffers(
       hasPaidOrder,
     });
     if (!result.ok) continue;
+    const off = credit
+      ? applyPreviewCredit(result.finalAmount, credit, session.coverType)
+      : null;
     offers.push({
       code: row.code,
       name: row.name,
@@ -664,7 +677,9 @@ export async function listCouponOffers(
       endsAt: row.endsAt?.toISOString() ?? null,
       listAmount: pricingRule.price.toString(),
       discountAmount: result.discountAmount.toString(),
-      finalAmount: result.finalAmount.toString(),
+      finalAmount: (off ? off.payable : result.finalAmount).toString(),
+      previewAdvance: off?.advance.toString() ?? "0",
+      previewDiscount: off?.discount.toString() ?? "0",
       currency,
       discount: result.discountAmount,
     });
@@ -1016,6 +1031,7 @@ export async function repriceUnpaidOrder(args: {
     currency,
     countryCode: live.countryCode,
     coverType: session.coverType!,
+    orderId: order.id,
   });
   const finalAmount = credit ? credit.payable : priced ? priced.finalAmount : listPrice;
 
@@ -1248,6 +1264,7 @@ async function swapCover(sessionId: string, coverType: CoverType) {
     currency,
     countryCode,
     coverType,
+    orderId: order.id,
   });
   const finalAmount = credit ? credit.payable : priced ? priced.finalAmount : listPrice;
 

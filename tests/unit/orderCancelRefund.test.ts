@@ -170,6 +170,14 @@ describe("cancelling a paid order", () => {
     await cancel({ refundPreviewFee: false });
     expect(mocks.openFeeRefund).not.toHaveBeenCalled();
     expect(mocks.returnCredit).toHaveBeenCalledWith(expect.anything(), order().id);
+
+    // The courier lost the parcel, so the coupon use stays used: the credit still comes back.
+    resetFakes();
+    mocks.returnCredit.mockClear();
+    addOrder({ paidPreviewId: "pp1", status: "SHIPROCKET_FAILED", trackingStatus: "LOST" });
+    expect(cancelPlan(order() as never)).toMatchObject({ action: "cancel", releaseCoupon: false });
+    await cancel({ refundPreviewFee: false });
+    expect(mocks.returnCredit).toHaveBeenCalledWith(expect.anything(), order().id);
   });
 
   it("flips it, releases the coupon, refunds everything once and emails once", async () => {

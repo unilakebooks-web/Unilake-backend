@@ -295,11 +295,11 @@ export async function cancelPaidOrder(
     if (flip.count !== 1)
       throw new ConflictError("This order changed, reload and cancel again.");
     if (releaseCoupon) await releasePaidCouponInTx(tx, orderId);
-    // The preview fee: sent back, or else its credit is returned when the coupon would be.
+    // The preview fee: sent back, or else its credit can be used again (and so also refunded).
     if (order.paidPreviewId) {
       if (input.refundPreviewFee !== false) {
         feeRefund = await openFeeRefundInTx(tx, order.paidPreviewId, ["APPLIED"]);
-      } else if (releaseCoupon) {
+      } else {
         await returnUsedCreditInTx(tx, orderId);
       }
     }

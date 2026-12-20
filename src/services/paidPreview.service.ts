@@ -44,7 +44,10 @@ import {
   refundExtraPreviewPayment,
   refundPreviewFee,
 } from "./paidPreviewRefund.service.js";
-import { notifyTeamPreviewPagesFailed } from "./notification.service.js";
+import {
+  notifyPreviewFeeReceived,
+  notifyTeamPreviewPagesFailed,
+} from "./notification.service.js";
 import type { PaidPreviewSettingsInput } from "../validators/paidPreview.schema.js";
 
 /** Longest wait for Razorpay; the customer's page simply asks again. */
@@ -507,6 +510,13 @@ export async function applyPreviewPayment(
     { paidPreviewId, razorpayPaymentId },
     "Paid preview fee received"
   );
+  // Once: only the call that recorded the payment gets here.
+  notifyPreviewFeeReceived(paidPreviewId).catch((err) => {
+    logger.error(
+      { err, paidPreviewId },
+      "notifyPreviewFeeReceived failed (swallowed)"
+    );
+  });
   await queuePreviewPages(preview);
 }
 
@@ -620,7 +630,11 @@ export async function refundUnusedPreview(paidPreviewId: string) {
       `A book payment using this credit may be in progress. Try again in ${RESERVATION_WINDOW_MINUTES} minutes.`
     );
   }
-  if (!(await refundPreviewFee(paidPreviewId))) {
+  // Guarded again in the write: a checkout may have taken the hold since it was read.
+  const free = {
+    OR: [{ heldAt: null }, { heldAt: { lte: reservationCutoff(new Date()) } }],
+  };
+  if (!(await refundPreviewFee(paidPreviewId, ["PAID"], free))) {
     throw new ConflictError("This preview fee changed, reload the page.");
   }
   return { id: paidPreviewId, status: "REFUNDED" as const };
