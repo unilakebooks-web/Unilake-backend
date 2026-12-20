@@ -503,6 +503,7 @@ async function deleteBookFiles(sessionIds: string[]): Promise<number> {
         pageVersions: {
           select: {
             textStampedUrl: true,
+            previewImageUrl: true,
             displayImageUrl: true,
             finalImageUrl: true,
           },
@@ -712,6 +713,20 @@ async function eraseRecords(
     await tx.orderAddressChange.updateMany({
       where: { orderId: { in: orderIds } },
       data: { before: {}, after: {}, syncNote: null },
+    });
+
+    // Preview purchases are kept like orders, without the person. An unused credit ends now.
+    await tx.paidPreview.updateMany({
+      where: { orderSessionId: { in: sessionIds } },
+      data: { notificationEmail: null, buyerName: null },
+    });
+    await tx.paidPreview.updateMany({
+      where: { orderSessionId: { in: sessionIds }, status: "PAID" },
+      data: { expiresAt: now },
+    });
+    await tx.paidPreviewRefund.updateMany({
+      where: { paidPreview: { orderSessionId: { in: sessionIds } } },
+      data: { failureReason: null },
     });
 
     const savedAddresses = userId

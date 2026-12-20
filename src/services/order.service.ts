@@ -1,3 +1,5 @@
+import { customerImages } from "./paidPreviewView.service.js";
+import { bookIsPaid } from "../utils/paidPreview.js";
 import { prisma } from "../lib/prisma.js";
 import { NotFoundError, ForbiddenError, ConflictError } from "../utils/errors.js";
 import { logger } from "../lib/logger.js";
@@ -68,12 +70,17 @@ async function getUserGeneratedCovers(
       isSelected: true,
       displayImageUrl: true,
       finalImageUrl: true,
+      previewImageUrl: true,
+      orderSession: { select: { order: { select: { status: true } } } },
       page: { select: { artworkWidth: true, artworkHeight: true } },
     },
   });
 
   const rowsBySession = new Map<string, typeof rows>();
-  for (const row of rows) {
+  for (const found of rows) {
+    const row = found.previewImageUrl
+      ? { ...found, ...customerImages(found, bookIsPaid(found.orderSession.order), true) }
+      : found;
     const existing = rowsBySession.get(row.orderSessionId);
     if (existing) {
       existing.push(row);
@@ -288,6 +295,8 @@ export async function getUserOrder(orderId: string, userId: string) {
     couponCode: order.couponCode,
     discountAmount: order.discountAmount.toString(),
     listAmount: order.listAmount?.toString() ?? null,
+    previewAdvance: order.previewAdvance?.toString() ?? "0",
+    previewDiscount: order.previewDiscount?.toString() ?? "0",
     publicStatus: startedAgain
       ? notPaid(publicStatusOfOrder(order))
       : publicStatusOfOrder(order),
@@ -674,6 +683,29 @@ export async function listAdminOrders(filters: ListAdminOrdersQueryInput) {
 // Returns raw trackingStatus alongside mapped publicStatus per the
 // Aug 29 status-visibility split (admin sees both, user sees mapped).
 
+/** The paid preview of an order: the credit it used or holds, else its own book's purchase. */
+async function adminPaidPreview(order: {
+  orderSessionId: string;
+  paidPreviewId?: string | null;
+  previewAdvance?: Prisma.Decimal;
+  previewDiscount?: Prisma.Decimal;
+}) {
+  const preview = await prisma.paidPreview.findUnique({
+    where: order.paidPreviewId
+      ? { id: order.paidPreviewId }
+      : { orderSessionId: order.orderSessionId },
+    select: { id: true, fee: true, status: true },
+  });
+  if (!preview || preview.status === "PENDING") return null;
+  return {
+    id: preview.id,
+    fee: preview.fee.toString(),
+    advance: order.previewAdvance?.toString() ?? "0",
+    discount: order.previewDiscount?.toString() ?? "0",
+    refunded: preview.status === "REFUNDED",
+  };
+}
+
 export async function getAdminOrderDetail(orderId: string) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
@@ -752,6 +784,7 @@ export async function getAdminOrderDetail(orderId: string) {
     couponCode: order.couponCode,
     discountAmount: order.discountAmount.toString(),
     listAmount: order.listAmount?.toString() ?? null,
+    paidPreview: await adminPaidPreview(order),
     currency: order.currency,
     countryCode: order.countryCode,
     coverType: order.coverType,

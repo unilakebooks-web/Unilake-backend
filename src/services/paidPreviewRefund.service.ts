@@ -1,0 +1,351 @@
+// Money of the preview flow that goes back: the fee itself (the credit is then gone), or an extra,
+// late or wrong payment on one of its Razorpay orders. One row per payment, so a payment is never
+// refunded twice. Sending follows extraPayment.service.ts.
+
+import { Prisma } from "../generated/prisma/client.js";
+import type {
+  PaidPreviewRefund,
+  RefundStatus,
+} from "../generated/prisma/client.js";
+import { prisma } from "../lib/prisma.js";
+import { logger } from "../lib/logger.js";
+import {
+  createRazorpayRefund,
+  listPaymentRefunds,
+  type RazorpayRefund,
+} from "../lib/razorpayRefunds.js";
+import {
+  REFUND_CHECK_AFTER_MS,
+  REFUND_GIVE_UP_AFTER_MS,
+  REFUND_RETRY_AFTER_MS,
+  REFUND_SWEEP_BATCH,
+} from "../config/refunds.js";
+import { toSmallestUnit } from "../lib/razorpay.js";
+import {
+  fromSmallestUnit,
+  refundMove,
+  refundStatusOf,
+} from "./refund.service.js";
+import {
+  notifyPreviewRefund,
+  notifyTeamPreviewRefundStuck,
+} from "./notification.service.js";
+
+type Db = Prisma.TransactionClient;
+
+/**
+ * Takes the credit away and records the refund of the fee, in the caller's transaction. Null when
+ * the purchase is not in one of the `from` states. Send it after the commit.
+ */
+export async function openFeeRefundInTx(
+  tx: Db,
+  paidPreviewId: string,
+  from: ("PAID" | "APPLIED")[]
+): Promise<PaidPreviewRefund | null> {
+  const { count } = await tx.paidPreview.updateMany({
+    where: { id: paidPreviewId, status: { in: from } },
+    data: {
+      status: "REFUNDED",
+      refundedAt: new Date(),
+      heldOrderId: null,
+      heldAt: null,
+    },
+  });
+  if (count !== 1) return null;
+  const preview = await tx.paidPreview.findUniqueOrThrow({
+    where: { id: paidPreviewId },
+  });
+  return tx.paidPreviewRefund.create({
+    data: {
+      paidPreviewId,
+      razorpayPaymentId: preview.razorpayPaymentId!,
+      razorpayOrderId: preview.razorpayOrderId,
+      amount: toSmallestUnit(preview.fee.toNumber(), "INR"),
+      currency: "INR",
+    },
+  });
+}
+
+/** openFeeRefundInTx in its own transaction, then sent. False when there was nothing to refund. */
+export async function refundPreviewFee(
+  paidPreviewId: string,
+  from: ("PAID" | "APPLIED")[] = ["PAID"]
+): Promise<boolean> {
+  const row = await prisma.$transaction((tx) =>
+    openFeeRefundInTx(tx, paidPreviewId, from)
+  );
+  if (!row) return false;
+  await sendPreviewRefundSafely(row);
+  return true;
+}
+
+/** Records a captured payment that pays for nothing and sends it back. Safe to run again. */
+export async function refundExtraPreviewPayment(payment: {
+  paidPreviewId: string;
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  amount: unknown;
+  currency: unknown;
+}): Promise<void> {
+  const amount = Number(payment.amount);
+  if (
+    !Number.isInteger(amount) ||
+    amount <= 0 ||
+    typeof payment.currency !== "string"
+  ) {
+    logger.error(
+      { razorpayPaymentId: payment.razorpayPaymentId },
+      "An extra preview payment has no readable amount, refund it in Razorpay"
+    );
+    return;
+  }
+  let row: PaidPreviewRefund;
+  try {
+    row = await prisma.paidPreviewRefund.create({
+      data: {
+        paidPreviewId: payment.paidPreviewId,
+        razorpayOrderId: payment.razorpayOrderId,
+        razorpayPaymentId: payment.razorpayPaymentId,
+        amount,
+        currency: payment.currency,
+      },
+    });
+  } catch (error) {
+    // Already recorded: the caller that did is sending it, and the sweep finishes it otherwise.
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    )
+      return;
+    throw error;
+  }
+  logger.warn(
+    {
+      paidPreviewId: payment.paidPreviewId,
+      razorpayPaymentId: payment.razorpayPaymentId,
+    },
+    "Preview payment that buys nothing, refunding it in full"
+  );
+  await sendPreviewRefundSafely(row);
+}
+
+/** The row is stored: whatever fails here, the sweep finishes it. */
+export async function sendPreviewRefundSafely(
+  row: PaidPreviewRefund
+): Promise<void> {
+  await sendPreviewRefund(row).catch((err) => {
+    logger.error(
+      {
+        err,
+        paidPreviewId: row.paidPreviewId,
+        razorpayPaymentId: row.razorpayPaymentId,
+      },
+      "Sending a preview refund failed"
+    );
+  });
+}
+
+async function applyRazorpayRefund(
+  row: PaidPreviewRefund,
+  refundId: string,
+  status: RefundStatus
+): Promise<void> {
+  const data = refundMove(row, status, refundId);
+  if (!data) return;
+  await prisma.paidPreviewRefund.updateMany({
+    where: { id: row.id, status: row.status },
+    data: {
+      status: data.status as RefundStatus | undefined,
+      razorpayRefundId: refundId,
+      ...(status !== "FAILED" && { failureReason: null }),
+    },
+  });
+  if (status === "FAILED") {
+    logger.error(
+      {
+        paidPreviewId: row.paidPreviewId,
+        razorpayPaymentId: row.razorpayPaymentId,
+      },
+      "A preview refund failed at Razorpay, admin follow-up needed"
+    );
+    await tellTeam(row);
+    return;
+  }
+  const { count } = await prisma.paidPreviewRefund.updateMany({
+    where: { id: row.id, notifiedAt: null },
+    data: { notifiedAt: new Date() },
+  });
+  if (count !== 1) return;
+  const amount = `INR ${fromSmallestUnit(row.amount, row.currency).toFixed(2)}`;
+  notifyPreviewRefund(row.paidPreviewId, amount).catch((err) => {
+    logger.error(
+      { err, paidPreviewId: row.paidPreviewId },
+      "notifyPreviewRefund failed (swallowed)"
+    );
+  });
+}
+
+async function tellTeam(row: PaidPreviewRefund): Promise<void> {
+  await notifyTeamPreviewRefundStuck(
+    row.paidPreviewId,
+    row.razorpayPaymentId
+  ).catch((err) => {
+    logger.error(
+      { err, paidPreviewId: row.paidPreviewId },
+      "Could not alert the team (swallowed)"
+    );
+  });
+}
+
+async function keepWaiting(
+  row: PaidPreviewRefund,
+  reason: string
+): Promise<void> {
+  logger.error(
+    { razorpayPaymentId: row.razorpayPaymentId, reason },
+    "A preview refund has not gone through, it will be tried again"
+  );
+  const giveUp = Date.now() - row.createdAt.getTime() > REFUND_GIVE_UP_AFTER_MS;
+  const { count } = await prisma.paidPreviewRefund.updateMany({
+    where: { id: row.id, status: "REQUESTED" },
+    data: {
+      failureReason: reason.slice(0, 500),
+      ...(giveUp && { status: "FAILED" }),
+    },
+  });
+  if (giveUp && count === 1) await tellTeam(row);
+}
+
+/** Sends the refund unless Razorpay already holds it; only the unrefunded rest is sent. */
+async function sendPreviewRefund(row: PaidPreviewRefund): Promise<void> {
+  let listed: RazorpayRefund[];
+  try {
+    listed = await listPaymentRefunds(row.razorpayPaymentId);
+  } catch (err) {
+    return keepWaiting(row, err instanceof Error ? err.message : String(err));
+  }
+  const own = listed.find((r) => r.receipt === row.id);
+  if (own) return applyRazorpayRefund(row, own.id, refundStatusOf(own.status));
+
+  const counted = listed.filter((r) => r.status !== "failed");
+  const left = row.amount - counted.reduce((sum, r) => sum + r.amount, 0);
+  if (left <= 0) {
+    const open = counted.find((r) => r.status !== "processed");
+    return applyRazorpayRefund(
+      row,
+      (open ?? counted[0])!.id,
+      open ? "PENDING" : "PROCESSED"
+    );
+  }
+  const result = await createRazorpayRefund(
+    row.razorpayPaymentId,
+    {
+      amount: left,
+      speed: "normal",
+      receipt: row.id,
+      notes: { paidPreviewId: row.paidPreviewId },
+    },
+    `${row.id}-${left}`
+  );
+  if (result.kind === "accepted") {
+    return applyRazorpayRefund(
+      row,
+      result.refund.id,
+      refundStatusOf(result.refund.status)
+    );
+  }
+  return keepWaiting(row, result.reason);
+}
+
+/**
+ * Razorpay's message about a refund of a preview payment. False when the payment is not one of
+ * ours. A refund made in the Razorpay dashboard of an unused fee takes the credit away.
+ */
+export async function recordPreviewRefundEvent(
+  paymentId: string,
+  refund: RazorpayRefund,
+  status: RefundStatus
+): Promise<boolean> {
+  const row = await prisma.paidPreviewRefund.findUnique({
+    where: { razorpayPaymentId: paymentId },
+  });
+  if (row) {
+    if (refund.receipt === row.id || refund.id === row.razorpayRefundId) {
+      await applyRazorpayRefund(row, refund.id, status);
+    }
+    return true;
+  }
+  const preview = await prisma.paidPreview.findUnique({
+    where: { razorpayPaymentId: paymentId },
+  });
+  if (!preview) return false;
+  if (
+    status === "FAILED" ||
+    refund.amount < toSmallestUnit(preview.fee.toNumber(), "INR")
+  ) {
+    logger.error(
+      { paidPreviewId: preview.id, refundId: refund.id },
+      "Part refund or failed refund of a preview fee made outside the admin panel, not recorded"
+    );
+    return true;
+  }
+  await prisma.$transaction(async (tx) => {
+    const opened = await openFeeRefundInTx(tx, preview.id, ["PAID", "APPLIED"]);
+    if (!opened) return;
+    await tx.paidPreviewRefund.update({
+      where: { id: opened.id },
+      data: { razorpayRefundId: refund.id, status, notifiedAt: new Date() },
+    });
+  });
+  return true;
+}
+
+/** The scheduled sweep: sends what got no clear answer and checks what is not paid out. */
+export async function sweepPreviewRefunds(now = new Date()): Promise<number> {
+  const rows = await prisma.paidPreviewRefund.findMany({
+    where: {
+      OR: [
+        {
+          status: "REQUESTED",
+          updatedAt: { lt: new Date(now.getTime() - REFUND_RETRY_AFTER_MS) },
+        },
+        {
+          status: "PENDING",
+          updatedAt: { lt: new Date(now.getTime() - REFUND_CHECK_AFTER_MS) },
+        },
+      ],
+    },
+    orderBy: { updatedAt: "asc" },
+    take: REFUND_SWEEP_BATCH,
+  });
+  let count = 0;
+  for (const row of rows) {
+    try {
+      if (row.status === "REQUESTED") {
+        await sendPreviewRefund(row);
+      } else {
+        const found = (await listPaymentRefunds(row.razorpayPaymentId)).find(
+          (r) => r.id === row.razorpayRefundId
+        );
+        if (found)
+          await applyRazorpayRefund(
+            row,
+            found.id,
+            refundStatusOf(found.status)
+          );
+        // Moves updatedAt, so the next run takes others first.
+        await prisma.paidPreviewRefund.updateMany({
+          where: { id: row.id, status: "PENDING" },
+          data: { failureReason: null },
+        });
+      }
+      count += 1;
+    } catch (err) {
+      logger.error(
+        { err, paidPreviewId: row.paidPreviewId },
+        "Sweep could not handle a preview refund"
+      );
+    }
+  }
+  return count;
+}

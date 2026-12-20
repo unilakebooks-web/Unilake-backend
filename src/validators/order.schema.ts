@@ -166,6 +166,7 @@ export const cancelOrderBodySchema = z.object({
   reason: reasonField,
   printerInformed: z.boolean().optional(),
   courierCancelled: z.boolean().optional(),
+  refundPreviewFee: z.boolean().optional(),
 });
 
 export const refundOrderBodySchema = z.object({

@@ -4,6 +4,7 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const prismaMock = vi.hoisted(() => ({
+  paidPreview: { findFirst: vi.fn(async () => null), findUnique: vi.fn(async () => null) },
   webhookEvent: { create: vi.fn(), update: vi.fn(), delete: vi.fn() },
   order: { findUnique: vi.fn() },
   orderSession: { updateMany: vi.fn() },

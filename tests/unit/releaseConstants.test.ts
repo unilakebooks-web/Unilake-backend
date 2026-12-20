@@ -7,6 +7,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // files are kept (feature 6), the share link's token shape is repeated in the frontend (feature 14), and the order
 // of the scheduled sweeps carries a promise. Each test pins one coupling, so a later change to one side cannot
 // silently break the other. The database, the logger and every sweep are replaced.
+vi.mock("../../src/services/paidPreviewSweep.service.js", () => ({
+  sweepPaidPreviews: vi.fn(async () => 0),
+}));
+vi.mock("../../src/services/paidPreviewRefund.service.js", () => ({
+  sweepPreviewRefunds: vi.fn(async () => 0),
+}));
 vi.mock("../../src/lib/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
@@ -125,7 +131,7 @@ describe("the scheduled sweeps", () => {
     for (const fn of Object.values(sweeps)) fn.mockReset().mockResolvedValue(0);
   });
 
-  it("run in the order the privacy promise and the email budget need: thirteen sweeps, deletion before the emails, broadcasts after reminders, erasure last", async () => {
+  it("run in the order the privacy promise and the email budget need: fifteen sweeps, deletion before the emails, broadcasts after reminders, erasure last", async () => {
     const { results } = await runScheduledSweeps();
     expect(results.map((r) => r.name)).toEqual([
       "expired sessions",
@@ -134,6 +140,8 @@ describe("the scheduled sweeps", () => {
       "sample books",
       "refunds",
       "replaced payment refunds",
+      "paid preview refunds",
+      "paid previews",
       "data deletion",
       "staff activity log",
       "payment messages",
@@ -142,7 +150,7 @@ describe("the scheduled sweeps", () => {
       "broadcast emails",
       "data erasure",
     ]);
-    expect(results).toHaveLength(13);
+    expect(results).toHaveLength(15);
   });
 });
 

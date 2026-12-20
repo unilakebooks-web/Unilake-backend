@@ -3,6 +3,7 @@ import { logger } from "../lib/logger.js";
 import { sendEmail, emailDomain } from "../lib/email.js";
 import { config } from "../config/env.js";
 import { RESERVATION_WINDOW_MINUTES } from "../config/coupon.js";
+import { PAID_PREVIEW_VALID_DAYS } from "../config/paidPreview.js";
 
 // ============================================================
 // NOTIFICATION SERVICE - Layer 3
@@ -874,6 +875,8 @@ export type CancelledRefund = (
 ) & {
   /** Cancelled by the system: paid after the coupon hold ran out, with no use left. */
   couponLimit?: boolean;
+  /** Cancelled by the system: paid with a preview credit that was already used or had ended. */
+  previewCreditGone?: boolean;
   /** Some of the money was paid back outside Razorpay, so not to the way the customer paid. */
   paidOutside?: boolean;
 };
@@ -887,6 +890,11 @@ function renderCancelledBody(
   if (args.refund.couponLimit) {
     lines.push(
       `Your coupon was held for ${RESERVATION_WINDOW_MINUTES} minutes. Your payment arrived after that, when the coupon had no uses left, so we could not make the book at the discounted price and are returning your payment in full. You are welcome to create a new preview and order again.`
+    );
+  }
+  if (args.refund.previewCreditGone) {
+    lines.push(
+      "The amount you paid included your paid preview credit, which had already been used or had ended when the payment arrived, so we are returning your payment in full. You are welcome to order again."
     );
   }
   if (args.refund.state === "started") {
@@ -1140,3 +1148,87 @@ export async function sendTeamEmail(
     ${renderButton(link.href, link.label)}`;
   return safeSend(to, subject, renderEmailShell(body));
 }
+
+// -- Paid preview --------------------------------------------------------------
+
+export function renderPreviewReminderEmail(args: {
+  sessionId: string;
+  childName: string | null;
+  keptUntil: Date;
+  stopUrl: string;
+}): { subject: string; html: string } {
+  const until = args.keptUntil.toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata" });
+  const body = [
+    "<p>Hi,</p>",
+    `<p>The preview you bought of ${escapeHtml(kids(args.childName))} personalized book is waiting. The fee you paid comes off the price when you buy the book, until ${escapeHtml(until)}.</p>`,
+    renderButton(previewUrl(args.sessionId), "Buy the Book"),
+    renderSignOff("Cheers,"),
+    renderReminderFooterLine(
+      "You are receiving this because you bought a story preview on Unilake.",
+      "Stop these emails",
+      args.stopUrl
+    ),
+  ].join("\n    ");
+  return {
+    subject: cleanSubject(`${Kids(args.childName)} book is waiting for you`),
+    html: renderEmailShell(body),
+  };
+}
+
+export function renderPreviewInvoiceEmail(args: {
+  childName: string | null;
+  invoiceNumber: string;
+}): { subject: string; html: string } {
+  const body = [
+    "<p>Hi,</p>",
+    `<p>The ${PAID_PREVIEW_VALID_DAYS} days to buy ${escapeHtml(kids(args.childName))} personalized book with your preview fee have ended. The document for the fee you paid is attached.</p>`,
+    `<p>Reference: ${escapeHtml(args.invoiceNumber)}</p>`,
+    renderSignOff("Regards,"),
+  ].join("\n    ");
+  return {
+    subject: cleanSubject("Your Unilake preview fee"),
+    html: renderEmailShell(body),
+  };
+}
+
+export async function notifyPreviewRefund(
+  paidPreviewId: string,
+  amount: string
+): Promise<NotifyResult> {
+  const row = await prisma.paidPreview.findUnique({
+    where: { id: paidPreviewId },
+    select: {
+      notificationEmail: true,
+      orderSession: { select: { notificationEmail: true, childName: true } },
+    },
+  });
+  if (!row) return { sent: false, reason: "not_found" };
+  const to = resolveRecipient(row.orderSession.notificationEmail, row.notificationEmail);
+  if (!to) return { sent: false, reason: "no_recipient_email" };
+  const body = [
+    "<p>Hi,</p>",
+    `<p>We have started a refund of <strong>${escapeHtml(amount)}</strong> for the preview of ${escapeHtml(kids(row.orderSession.childName))} personalized book.</p>`,
+    "<p>The money goes back to the way you paid. It usually reaches your account in 5 to 7 working days.</p>",
+    renderSignOff("Regards,"),
+  ].join("\n    ");
+  return safeSend(to, "Your refund is on its way", renderEmailShell(body));
+}
+
+/** To the team's own addresses, like the other team alerts: nothing about the customer. */
+async function alertTeam(subject: string, rows: [string, string][]): Promise<void> {
+  for (const to of config.teamAlertEmails ?? []) {
+    await sendTeamEmail(to, subject, rows, {
+      href: `${config.frontendUrl}/admin/orders`,
+      label: "Open the admin panel",
+    });
+  }
+}
+
+export const notifyTeamPreviewPagesFailed = (paidPreviewId: string) =>
+  alertTeam("Some pages of a paid preview failed", [["Preview purchase", paidPreviewId]]);
+
+export const notifyTeamPreviewRefundStuck = (paidPreviewId: string, paymentId: string) =>
+  alertTeam("A paid preview refund has not gone through", [
+    ["Preview purchase", paidPreviewId],
+    ["Payment", paymentId],
+  ]);

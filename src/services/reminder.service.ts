@@ -230,6 +230,7 @@ async function previewBases(
         childName: true,
         order: { select: { notificationEmail: true } },
         comic: COMIC_SELECT,
+        paidPreview: { select: { status: true } },
       },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       take: CANDIDATE_LIMIT,
@@ -243,6 +244,8 @@ async function previewBases(
     sessions.length > 0 ? sessions[0]!.createdAt : now
   );
   return sessions
+    // A paid preview has its own reminders; these are not sent on top.
+    .filter((s) => !["PAID", "APPLIED", "LAPSED"].includes(s.paidPreview?.status ?? ""))
     .map((s) => ({
       s,
       email: recipientOf(s.notificationEmail, s.order?.notificationEmail),

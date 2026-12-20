@@ -44,6 +44,11 @@ import {
 } from "../config/usageLimits.js";
 import { couponSummary } from "../utils/couponSummary.js";
 import { changeCoverOfUnpaidOrder } from "./couponCheckout.service.js";
+import {
+  claimPreviewPageRetry,
+  customerImages,
+  getSessionPreviewView,
+} from "./paidPreviewView.service.js";
 import { SAMPLE_REFUSAL_MESSAGE } from "../config/sample.js";
 import {
   buildAttachmentContentDisposition,
@@ -603,6 +608,7 @@ export const getOrderSessionId = async (sessionId: string) => {
           coverThumbnailUrls: true,
         },
       },
+      paidPreview: true,
       // Only what the coupon summary needs, so a returning customer sees the
       // coupon applied to their unpaid order.
       order: {
@@ -662,10 +668,14 @@ export const getOrderSessionId = async (sessionId: string) => {
       status: true,
       finalImageUrl: true,
       displayImageUrl: true,
+      previewImageUrl: true,
+      retryCount: true,
       isSelected: true,
       errorMessage: true,
     },
   });
+
+  const preview = await getSessionPreviewView(session, pageVersions);
 
   // Group PageVersions by pageId so we can nest them under each page below.
   // Map<pageId, PageVersion[]>. Constructing this once is O(n); doing
@@ -690,8 +700,8 @@ export const getOrderSessionId = async (sessionId: string) => {
       // web derivative and is what clients should render. Null on rows generated
       // before the derivative existed, or where building it failed - fall back
       // to finalImageUrl in that case.
-      finalImageUrl: pv.finalImageUrl,
-      displayImageUrl: pv.displayImageUrl,
+      // A page bought as preview: only its watermarked copy until the book is paid.
+      ...customerImages(pv, preview.paid, preview.unlockedPageIds.has(page.id)),
       isSelected: pv.isSelected,
       errorMessage: pv.errorMessage,
     }));
@@ -700,6 +710,7 @@ export const getOrderSessionId = async (sessionId: string) => {
       pageId: page.id,
       pageNumber: page.pageNumber,
       isPreviewPage: page.isPreviewPage,
+      isPaidPreview: preview.unlockedPageIds.has(page.id),
       hasFace: page.hasFace,
       // Null until the admin attaches artwork - clients must fall back rather
       // than assume a URL is present.
@@ -762,6 +773,9 @@ export const getOrderSessionId = async (sessionId: string) => {
     comic: session.comic,
     pages,
     coupon: couponSummary(session.order),
+    // ⚠️ Both are shown by the frontend (app/types/paidPreview.ts).
+    paidPreview: preview.paidPreview,
+    previewCredit: preview.previewCredit,
     // ⚠️ Both are shown by the frontend (app/types/session.ts).
     cancellation:
       session.order?.status === "CANCELLED"
@@ -1180,7 +1194,10 @@ async function isFailedAfterPayment(session: {
 export async function regeneratePage(sessionId: string, pageNumber: number) {
   const session = await prisma.orderSession.findUnique({
     where: { id: sessionId },
-    include: { order: { select: { status: true, cancelRequestedAt: true } } },
+    include: {
+      order: { select: { status: true, cancelRequestedAt: true } },
+      paidPreview: { select: { status: true } },
+    },
   });
 
   if (!session) {
@@ -1215,6 +1232,19 @@ export async function regeneratePage(sessionId: string, pageNumber: number) {
   }
 
   const { page } = sessionPage;
+
+  // A failed page of a paid preview may be tried again before the book is bought. Its finished
+  // pages cannot be remade until then.
+  if (
+    session.paidPreview?.status === "PAID" &&
+    !sessionPage.isPreviewPage &&
+    !failedAfterPayment &&
+    !POST_PAYMENT_STATUSES.includes(session.status) &&
+    (await claimPreviewPageRetry(sessionId, page.id))
+  ) {
+    await enqueuePaidGenerationJobs(sessionId, [page.id]);
+    return { queued: true, pageNumber, variantIndex: 0, hasPaid: false };
+  }
 
   if (!REGENERATABLE_STATUSES.includes(session.status)) {
     throw new ConflictError(
@@ -1378,14 +1408,18 @@ export async function attachUserToSession(sessionId: string, userId: string) {
 }
 
 async function enqueuePaidGenerationJobs(
-  orderSessionId: string
+  orderSessionId: string,
+  /** Only these pages: the extra pages of a paid preview, before the book is bought. */
+  onlyPageIds?: string[]
 ): Promise<number> {
   // Paid pages = every page of this session's book NOT flagged as preview -
   // its frozen SessionPage list, so a page added after the session started is
   // never generated for it.
-  const paidPages = await getSessionPages(orderSessionId, {
-    isPreviewPage: false,
-  });
+  const paidPages = (
+    await getSessionPages(orderSessionId, {
+      isPreviewPage: false,
+    })
+  ).filter((page) => !onlyPageIds || onlyPageIds.includes(page.id));
 
   if (paidPages.length === 0) {
     logger.warn(

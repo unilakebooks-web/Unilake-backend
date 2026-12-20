@@ -19,6 +19,7 @@ vi.mock("../../src/lib/r2.js", () => ({ getSignedDownloadUrl: db.sign }));
 vi.mock("../../src/lib/email.js", () => ({}));
 vi.mock("../../src/lib/prisma.js", () => ({
   prisma: {
+    paidPreview: { findMany: vi.fn(async () => []) },
     orderSession: { findMany: db.sessions },
     extraPaymentRefund: { findMany: db.extras },
     marketingConsent: { findUnique: vi.fn(async () => null) },

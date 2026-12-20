@@ -20,6 +20,7 @@ import {
 import { cancelPaidOrder } from "../services/orderCancel.service.js";
 import { closeFailedRefund, recordManualRefund, refundOrder } from "../services/refund.service.js";
 import { listRefundAttention } from "../services/refundAttention.service.js";
+import { listPaidPreviewAttention } from "../services/paidPreview.service.js";
 import { buildBillOfSupplyPdf } from "../services/billOfSupply.service.js";
 import { z } from "zod";
 import { maskEmail } from "../middlewares/staffActivityLog.js";
@@ -216,11 +217,13 @@ export const retryShiprocketHandler = asyncHandler(
 
 export const listOrdersNeedingAttentionHandler = asyncHandler(
   async (_req: Request, res: Response) => {
-    const [categories, refundCategories] = await Promise.all([
+    const [categories, refundCategories, paidPreviews] = await Promise.all([
       listOrdersNeedingAttention(),
       listRefundAttention(),
+      // Kept apart from the categories: these rows have no order to link to.
+      listPaidPreviewAttention(),
     ]);
-    sendSuccess(res, 200, { categories, refundCategories });
+    sendSuccess(res, 200, { categories, refundCategories, paidPreviews });
   }
 );
 

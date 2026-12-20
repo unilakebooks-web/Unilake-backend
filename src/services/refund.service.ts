@@ -24,6 +24,7 @@ import {
   REFUND_SWEEP_BUDGET_MS,
   UNKNOWN_REFUND_REASON,
 } from "../config/refunds.js";
+import { PREVIEW_CREDIT_CANCEL_REASON } from "../config/paidPreview.js";
 import {
   AppError,
   ConflictError,
@@ -428,7 +429,9 @@ export async function emailCancellationOnce(orderId: string): Promise<void> {
   } else if (
     order.refundedAmount.lt(order.amount) &&
     // A system cancellation always owes the money back, with or without a row for it yet.
-    (order.refunds.length > 0 || order.cancelReason === COUPON_LIMIT_CANCEL_REASON) &&
+    (order.refunds.length > 0 ||
+      order.cancelReason === COUPON_LIMIT_CANCEL_REASON ||
+      order.cancelReason === PREVIEW_CREDIT_CANCEL_REASON) &&
     // A rest too small to refund is not on its way, so none is announced.
     !belowMinimumRefund(
       order.amount.minus(order.refundedAmount),
@@ -440,6 +443,7 @@ export async function emailCancellationOnce(orderId: string): Promise<void> {
     refund = { state: "refunded", amount: money(order.refundedAmount) };
   }
   if (order.cancelReason === COUPON_LIMIT_CANCEL_REASON) refund.couponLimit = true;
+  if (order.cancelReason === PREVIEW_CREDIT_CANCEL_REASON) refund.previewCreditGone = true;
   if (order.refunds.some((r) => r.source === "MANUAL")) refund.paidOutside = true;
   notifyOrderCancelled(orderId, refund).catch((err) => {
     logger.error(

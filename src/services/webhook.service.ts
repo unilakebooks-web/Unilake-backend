@@ -23,6 +23,7 @@ import { switchOffUsedUpCouponOfOrder } from "./coupon.service.js";
 import {
   findOrderBySupersededRazorpayOrderId,
   redeemCouponInTx,
+  releaseCouponInTx,
 } from "./couponCheckout.service.js";
 import { scrubIfOrderErased } from "./erasedMessage.service.js";
 import { handleDisputeEvent, handleRefundEvent } from "./refundEvents.service.js";
@@ -32,6 +33,10 @@ import {
   sendRefund,
 } from "./refund.service.js";
 import { refundReplacedPayment } from "./extraPayment.service.js";
+import { handlePreviewPayment } from "./paidPreview.service.js";
+import { returnUsedCreditInTx, useCreditInTx } from "./paidPreviewCredit.service.js";
+import { refundPreviewFee } from "./paidPreviewRefund.service.js";
+import { PREVIEW_CREDIT_CANCEL_REASON } from "../config/paidPreview.js";
 import { toSmallestUnit } from "../lib/razorpay.js";
 import { COUPON_TRANSACTION_OPTIONS } from "../config/coupon.js";
 import { COUPON_LIMIT_CANCEL_REASON } from "../config/refunds.js";
@@ -226,6 +231,17 @@ async function handlePaymentCaptured(
   });
 
   if (!order) {
+    // The fee of a paid preview, on time or late: never a book payment and never an orphan.
+    // A failure removes the event row, so Razorpay's retry is processed.
+    let isPreviewFee = false;
+    await orDropEventRow(
+      eventId,
+      (async () => {
+        isPreviewFee = await handlePreviewPayment(razorpayOrderId, razorpayPaymentId, payment ?? {});
+      })()
+    );
+    if (isPreviewFee) return;
+
     // A customer who changed or removed a coupon after starting checkout got a
     // new Razorpay order; a payment on the replaced one is not an unknown order.
     const superseded = await findOrderBySupersededRazorpayOrderId(razorpayOrderId);
@@ -357,6 +373,8 @@ export async function applyCapturedPayment(
   let flippedHere = false;
   // Paid too late for its coupon: cancelled in this transaction, refunded after it.
   let couponRefused = false;
+  // Paid with a preview credit that was no longer there: the same treatment.
+  let creditRefused = false;
   let couponRefundId: string | undefined;
   // Another caller cancelled the order since it was looked up.
   let cancelledMeanwhile = false;
@@ -394,11 +412,22 @@ export async function applyCapturedPayment(
 
     // A coupon reserved for this order becomes redeemed with the payment, in the
     // same transaction. Orders without a coupon do nothing here.
-    if (orderFlipped === 1) {
-      couponRefused = (await redeemCouponInTx(tx, order.id, paidAt)) === "over_limit";
+    if (orderFlipped === 1 && order.paidPreviewId) {
+      creditRefused = !(await useCreditInTx(tx, order.paidPreviewId, order.id));
     }
-    if (couponRefused) {
-      const refund = await cancelAndOpenRefundInTx(tx, order.id, COUPON_LIMIT_CANCEL_REASON);
+    if (orderFlipped === 1) {
+      if (creditRefused) await releaseCouponInTx(tx, order.id, "paid with a preview credit that had gone");
+      else couponRefused = (await redeemCouponInTx(tx, order.id, paidAt)) === "over_limit";
+    }
+    const refused = couponRefused || creditRefused;
+    if (refused) {
+      // The order gets no sale, so a credit it just used goes back.
+      if (couponRefused && order.paidPreviewId) await returnUsedCreditInTx(tx, order.id);
+      const refund = await cancelAndOpenRefundInTx(
+        tx,
+        order.id,
+        creditRefused ? PREVIEW_CREDIT_CANCEL_REASON : COUPON_LIMIT_CANCEL_REASON
+      );
       couponRefundId = refund?.id;
     }
 
@@ -406,7 +435,7 @@ export async function applyCapturedPayment(
     // actually flipped the order, so a redelivered webhook never takes a
     // second number. In this transaction so a rollback takes none. A refused
     // payment is no sale and gets none.
-    if (orderFlipped === 1 && order.currency === "INR" && !couponRefused) {
+    if (orderFlipped === 1 && order.currency === "INR" && !refused) {
       await assignBillNumber(tx, order.id, new Date());
     }
 
@@ -425,12 +454,12 @@ export async function applyCapturedPayment(
     if (marker && (marker.photoDeletedAt || marker.filesDeletedAt)) {
       paidAfterDeletion = true;
       // Flag and mail only for the delivery that actually flipped the order: a redelivery only skips the book.
-      if (orderFlipped === 1 && !couponRefused) {
+      if (orderFlipped === 1 && !refused) {
         const flagged = await tx.$executeRaw`UPDATE "orders" SET "paidAfterDeletionAt" = ${new Date()} WHERE "id" = ${order.id} AND "paidAfterDeletionAt" IS NULL`;
         paidAfterDeletionFirst = flagged === 1;
       }
     }
-  }, order.couponCode ? COUPON_TRANSACTION_OPTIONS : undefined).catch(async (error) => {
+  }, order.couponCode || order.paidPreviewId ? COUPON_TRANSACTION_OPTIONS : undefined).catch(async (error) => {
     // The idempotency row was stored before processing. If the status change
     // failed, remove it so Razorpay's retry is processed instead of skipped as a
     // duplicate (the order would otherwise stay unpaid after the customer paid).
@@ -474,10 +503,12 @@ export async function applyCapturedPayment(
     "Payment captured, Order + Session flipped to PAID"
   );
 
-  if (couponRefused) {
+  if (couponRefused || creditRefused) {
     logger.warn(
       { orderId: order.id, razorpayPaymentId },
-      "Coupon limit was reached before this late payment, order cancelled and refunded in full"
+      creditRefused
+        ? "The preview credit of this order was gone before it was paid, order cancelled and refunded in full"
+        : "Coupon limit was reached before this late payment, order cancelled and refunded in full"
     );
     // The refund is stored with the cancellation: whatever fails here, the sweep sends it and
     // tells the customer, so the payment is never answered with an error for it.
@@ -496,6 +527,14 @@ export async function applyCapturedPayment(
       );
     });
     return;
+  }
+
+  // A book paid without any credit while this session's preview fee is unused: the fee bought
+  // nothing, so it goes back. The sweep repeats this if it fails here.
+  if (flippedHere && !order.paidPreviewId) {
+    await refundUnusedFeeOfSession(order.orderSessionId).catch((err) => {
+      logger.error({ orderId: order.id, err }, "Could not refund an unused preview fee");
+    });
   }
 
   // The team is told after the customer's own mail, so the two do not compete for the mail provider's rate
@@ -644,6 +683,14 @@ export async function applyCapturedPayment(
       "Could not switch off a used-up coupon after payment"
     );
   });
+}
+
+async function refundUnusedFeeOfSession(orderSessionId: string): Promise<void> {
+  const preview = await prisma.paidPreview.findUnique({
+    where: { orderSessionId },
+    select: { id: true, status: true },
+  });
+  if (preview?.status === "PAID") await refundPreviewFee(preview.id);
 }
 
 export class WebhookVerificationError extends Error {

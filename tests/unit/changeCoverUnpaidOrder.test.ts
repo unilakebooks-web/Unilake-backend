@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Prisma } from "../../src/generated/prisma/client.js";
 
 const prismaMock = vi.hoisted(() => ({
+  // No preview purchase: the credit lookups find nothing.
+  paidPreview: { findMany: vi.fn().mockResolvedValue([]) },
   order: { findUnique: vi.fn(), updateMany: vi.fn(), findFirst: vi.fn() },
   orderSession: { findUnique: vi.fn(), updateMany: vi.fn(), findUniqueOrThrow: vi.fn() },
   country: { findUnique: vi.fn() },
@@ -92,7 +94,10 @@ const nothingWritten = () => {
 };
 
 describe("changeCoverOfUnpaidOrder", () => {
-  beforeEach(() => vi.resetAllMocks());
+  beforeEach(() => {
+    vi.resetAllMocks();
+    prismaMock.paidPreview.findMany.mockResolvedValue([]);
+  });
 
   it("swaps to a new payment order at the new price and keeps the old id", async () => {
     arrange();

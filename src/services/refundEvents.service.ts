@@ -16,6 +16,7 @@ import {
   refundStatusOf,
 } from "./refund.service.js";
 import { recordExtraPaymentRefundEvent } from "./extraPayment.service.js";
+import { recordPreviewRefundEvent } from "./paidPreviewRefund.service.js";
 
 type PaymentEntity = { id?: string; order_id?: string; captured?: boolean };
 
@@ -82,6 +83,14 @@ export async function handleRefundEvent(
 
   const order = await orderOfPayment(paymentId, payment?.order_id);
   if (!order) {
+    // A refund of a paid preview fee has its own record.
+    const previewStatus =
+      eventType === "refund.processed"
+        ? "PROCESSED"
+        : eventType === "refund.failed"
+          ? "FAILED"
+          : refundStatusOf(refund.status);
+    if (await recordPreviewRefundEvent(paymentId, refund, previewStatus)) return;
     logger.error(
       { eventId, paymentId, refundId: refund.id },
       "Refund event for a payment with no order here, admin follow-up needed"

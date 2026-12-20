@@ -12,6 +12,7 @@ import {
   type DataSubject,
 } from "./dataSubject.service.js";
 import { fromSmallestUnit } from "./refund.service.js";
+import { bookIsPaid } from "../utils/paidPreview.js";
 
 // The copy of a person's data. Field by field on purpose: internal ids of staff, tokens, password
 // hashes and stored provider messages must never come along because a column was added.
@@ -78,7 +79,7 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
       comic: { select: { title: true } },
       pageVersions: {
         where: { status: "SD_READY" },
-        select: { displayImageUrl: true, finalImageUrl: true },
+        select: { displayImageUrl: true, finalImageUrl: true, previewImageUrl: true },
       },
       order: {
         select: {
@@ -130,6 +131,25 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
     },
   });
 
+  const previewPurchases = await prisma.paidPreview.findMany({
+    where: { orderSessionId: { in: sessionIds } },
+    orderBy: { createdAt: "asc" },
+    select: {
+      orderSessionId: true,
+      status: true,
+      fee: true,
+      paidAt: true,
+      expiresAt: true,
+      refundedAt: true,
+      invoiceNumber: true,
+      invoiceIssuedAt: true,
+      buyerName: true,
+      buyerState: true,
+      notificationEmail: true,
+      refunds: { select: { createdAt: true, status: true, amount: true, currency: true } },
+    },
+  });
+
   const books = [];
   for (const session of sessions) {
     const {
@@ -152,10 +172,25 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
     books.push({
       ...details,
       book: comic.title,
+      paidPreview:
+        previewPurchases
+          .filter((p) => p.orderSessionId === id)
+          .map(({ orderSessionId: _sessionId, fee, refunds, ...purchase }) => ({
+            ...purchase,
+            fee: money(fee),
+            refunds: refunds.map((r) => ({
+              ...r,
+              amount: money(fromSmallestUnit(r.amount, r.currency)),
+            })),
+          }))[0] ?? null,
       photoLinks,
       // Deleted files have no working address any more.
       pageImages: (filesDeletedAt ? [] : pageVersions).flatMap((v) => {
-        const url = v.finalImageUrl ?? v.displayImageUrl;
+        // A page bought as preview: the watermarked copy until the book is paid.
+        const url =
+          v.previewImageUrl && !bookIsPaid(order)
+            ? v.previewImageUrl
+            : (v.finalImageUrl ?? v.displayImageUrl);
         return url ? [url] : [];
       }),
       order: order

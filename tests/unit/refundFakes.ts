@@ -92,6 +92,9 @@ function committed(orderId: string) {
 let queue: Promise<unknown> = Promise.resolve();
 
 export const prismaFake = {
+  // No preview purchase in these tests.
+  paidPreview: { findFirst: vi.fn(async () => null), findUnique: vi.fn(async () => null) },
+  paidPreviewRefund: { findUnique: vi.fn(async () => null) },
   order: {
     findUnique: vi.fn(async ({ where, include }: Row) =>
       withRefunds(copy(db.orders.find((o) => matches(o, where))), include)

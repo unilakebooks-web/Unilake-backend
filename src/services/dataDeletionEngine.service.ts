@@ -222,6 +222,7 @@ const sessionInclude = {
     select: {
       status: true,
       textStampedUrl: true,
+      previewImageUrl: true,
       displayImageUrl: true,
       finalImageUrl: true,
       page: { select: { hasFace: true } },
