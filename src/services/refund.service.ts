@@ -42,6 +42,7 @@ import {
   notifyRefundAccepted,
   type CancelledRefund,
 } from "./notification.service.js";
+import type { ManualRefundInput } from "../validators/order.schema.js";
 
 type Tx = Prisma.TransactionClient;
 
@@ -431,6 +432,7 @@ export async function emailCancellationOnce(orderId: string): Promise<void> {
     refund = { state: "refunded", amount: money(order.refundedAmount) };
   }
   if (order.cancelReason === COUPON_LIMIT_CANCEL_REASON) refund.couponLimit = true;
+  if (order.refunds.some((r) => r.source === "MANUAL")) refund.paidOutside = true;
   notifyOrderCancelled(orderId, refund).catch((err) => {
     logger.error(
       { err, orderId },
@@ -680,6 +682,100 @@ export async function refundOrder(
     );
   }
   return { orderId, refund: refundView(sent) };
+}
+
+const MANUAL_METHOD_LABEL = {
+  BANK_TRANSFER: "Bank transfer",
+  UPI: "UPI",
+  CASH: "Cash",
+};
+
+/**
+ * Notes money the admin already paid back outside Razorpay. Nothing is sent: the row is final at
+ * once. It does not cancel the order. `alreadyRefunded` refuses a stale screen or a second click,
+ * as in refundOrder.
+ */
+export async function recordManualRefund(
+  orderId: string,
+  input: ManualRefundInput,
+  adminId: string
+) {
+  const row = await prisma.$transaction(async (tx) => {
+    await lockOrder(tx, orderId);
+    const order = await tx.order.findUnique({ where: { id: orderId } });
+    if (!order) throw new NotFoundError("Order not found");
+    if (order.status === "CREATED") {
+      throw new ConflictError(
+        "This order has not been paid, there is nothing to refund."
+      );
+    }
+    if (!order.refundedAmount.eq(input.alreadyRefunded)) {
+      throw new ConflictError(
+        "The refunds of this order changed, reload the page."
+      );
+    }
+    const rows = await tx.orderRefund.findMany({
+      where: { orderId },
+      select: { amount: true, status: true, source: true },
+    });
+    // A request still waiting would be paid on top of this one.
+    if (rows.some((r) => isOpenRefund(r) && r.source !== "RAZORPAY")) {
+      throw new ConflictError(
+        "A refund of this order is still in progress. Wait for it to finish."
+      );
+    }
+    // A lost dispute takes the money back too, so it must not also be paid by hand.
+    if (
+      order.disputeStatus &&
+      OPEN_DISPUTE_STATUSES.includes(order.disputeStatus)
+    ) {
+      throw new ConflictError(
+        "This payment is disputed at Razorpay. Answer the dispute there before paying anything back."
+      );
+    }
+    const amount = new Prisma.Decimal(input.amount);
+    if (amount.decimalPlaces() > currencyExponent(order.currency)) {
+      throw new ValidationError(
+        `The amount has too many decimal places for ${order.currency}`
+      );
+    }
+    const left = unrefundedAmount(order.amount, rows);
+    if (amount.lte(0) || amount.gt(left)) {
+      throw new ValidationError(
+        `The amount must be above zero and at most ${left.toFixed(2)} ${order.currency}`
+      );
+    }
+    const paidBy = MANUAL_METHOD_LABEL[input.method];
+    const reference = input.reference ? `, reference ${input.reference}` : "";
+    const created = await tx.orderRefund.create({
+      data: {
+        orderId,
+        razorpayPaymentId: order.razorpayPaymentId ?? "",
+        createdAt: new Date(),
+        amount,
+        currency: order.currency,
+        status: "PROCESSED",
+        source: "MANUAL",
+        reason: `${paidBy}${reference}: ${input.reason}`,
+        requestedById: adminId,
+        processedAt: new Date(),
+      },
+    });
+    await recomputeRefunded(tx, orderId);
+    return created;
+  });
+
+  logger.info(
+    {
+      orderId,
+      refundId: row.id,
+      amount: row.amount.toFixed(2),
+      currency: row.currency,
+      adminId,
+    },
+    "[Refunds] Refund paid outside Razorpay recorded"
+  );
+  return { orderId, refund: refundView(row) };
 }
 
 /**

@@ -174,6 +174,23 @@ export const refundOrderBodySchema = z.object({
   reason: reasonField,
 });
 
+// Money the admin already paid back outside Razorpay.
+export const manualRefundBodySchema = z.object({
+  amount: moneyText,
+  alreadyRefunded: moneyText,
+  method: z.enum(["BANK_TRANSFER", "UPI", "CASH"], {
+    message: "Choose how the money was paid",
+  }),
+  reference: z
+    .string()
+    .trim()
+    .max(100, "The reference can be at most 100 characters")
+    .optional(),
+  reason: reasonField,
+});
+
+export type ManualRefundInput = z.infer<typeof manualRefundBodySchema>;
+
 export const closeRefundBodySchema = z.object({
   reason: reasonField, // why nothing more is needed for this failed refund
 });

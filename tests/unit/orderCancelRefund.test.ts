@@ -59,6 +59,7 @@ import { Prisma } from "../../src/generated/prisma/client.js";
 import { cancelPaidOrder } from "../../src/services/orderCancel.service.js";
 import {
   closeFailedRefund,
+  recordManualRefund,
   refundMove,
   refundOrder,
   sweepRefunds,
@@ -935,5 +936,42 @@ describe("a courier booking that could not be taken back", () => {
     await expect(cancel({ courierCancelled: true })).rejects.toThrow(
       "already cancelled"
     );
+  });
+});
+
+describe("a refund paid outside Razorpay", () => {
+  const record = (amount: string, alreadyRefunded = "0") =>
+    recordManualRefund(
+      order().id,
+      { amount, alreadyRefunded, method: "UPI", reference: "U1", reason },
+      ADMIN
+    );
+  const paid = () => addOrder({ status: "SHIPPED" });
+
+  it("counts at once and is never sent to Razorpay", async () => {
+    paid();
+    fetchFake.mockClear();
+    const { refund } = await record("100");
+    expect(refund).toMatchObject({ source: "MANUAL", status: "PROCESSED" });
+    expect(refund.reason).toBe(`UPI, reference U1: ${reason}`);
+    expect(order().refundedAmount.toFixed(2)).toBe("100.00");
+    await sweepRefunds(later());
+    expect(fetchFake).not.toHaveBeenCalled();
+  });
+
+  it("refuses a repeated submit and more than is left", async () => {
+    paid();
+    await record("100");
+    await expect(record("100")).rejects.toThrow("changed");
+    await expect(record(order().amount.toFixed(2), "100")).rejects.toThrow("at most");
+    expect(db.refunds).toHaveLength(1);
+  });
+
+  it("refuses an unpaid order and an open dispute", async () => {
+    addOrder({ status: "CREATED" });
+    await expect(record("1")).rejects.toThrow("not been paid");
+    resetFakes();
+    addOrder({ status: "SHIPPED", disputeStatus: "open" });
+    await expect(record("1")).rejects.toThrow("disputed");
   });
 });

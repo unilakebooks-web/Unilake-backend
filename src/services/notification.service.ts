@@ -874,6 +874,8 @@ export type CancelledRefund = (
 ) & {
   /** Cancelled by the system: paid after the coupon hold ran out, with no use left. */
   couponLimit?: boolean;
+  /** Some of the money was paid back outside Razorpay, so not to the way the customer paid. */
+  paidOutside?: boolean;
 };
 
 function renderCancelledBody(
@@ -898,7 +900,7 @@ function renderCancelledBody(
     );
   } else if (args.refund.state === "refunded") {
     lines.push(
-      `<strong>${escapeHtml(args.refund.amount)}</strong> of your payment has already been refunded to the way you paid.`
+      `<strong>${escapeHtml(args.refund.amount)}</strong> of your payment has already been refunded${args.refund.paidOutside ? "" : " to the way you paid"}.`
     );
   }
   return `
