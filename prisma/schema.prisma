@@ -375,6 +375,8 @@ model OrderSession {
   notificationEmail String?
   coverType         CoverType?
   age               Int?
+  // Optional, never printed: kept so "Upload another photo" can fill it in again.
+  birthMonth        String?
   status            OrderSessionStatus @default(CREATED)
 
   // Photo validation

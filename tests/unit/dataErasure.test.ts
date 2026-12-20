@@ -308,6 +308,7 @@ describe("runErasure: the whole run", () => {
     expect(withOrder.data).toMatchObject({
       childName: null,
       age: null,
+      birthMonth: null,
       rawPhotoUrls: [],
       bestPhotoUrl: null,
     });

@@ -59,6 +59,7 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
       status: true,
       childName: true,
       age: true,
+      birthMonth: true,
       pronounKey: true,
       coverType: true,
       notificationEmail: true,
