@@ -554,12 +554,16 @@ async function scrubMessages(
     razorpayOrderId: string | null;
     supersededRazorpayOrderIds: string[];
     awbNumber: string | null;
+    replacedAwbNumbers?: string[];
   }[]
 ): Promise<number> {
   const orderIds = orders.map((o) => o.id);
   if (orderIds.length === 0) return 0;
   const razorpayIds = orders.flatMap(razorpayIdsOf);
-  const awbs = orders.flatMap((o) => (o.awbNumber ? [o.awbNumber] : []));
+  const awbs = orders.flatMap((o) => [
+    ...(o.awbNumber ? [o.awbNumber] : []),
+    ...(o.replacedAwbNumbers ?? []),
+  ]);
   const rows = await tx.$queryRaw<{ id: string; payloadJson: unknown }[]>`
     SELECT "id", "payloadJson" FROM "webhook_events"
     WHERE "orderId" = ANY(${orderIds}::text[])
@@ -638,7 +642,7 @@ async function eraseRecords(
     await tx.$queryRaw`SELECT "id" FROM "order_sessions" WHERE "id" = ANY(${sessionIds}::text[]) FOR UPDATE`;
     const orders = await tx.order.findMany({
       where: { orderSessionId: { in: sessionIds } },
-      select: { ...orderSelect, awbNumber: true },
+      select: { ...orderSelect, awbNumber: true, replacedAwbNumbers: true },
     });
     const blockers = await databaseBlockers(
       subject,

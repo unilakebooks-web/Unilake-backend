@@ -574,6 +574,9 @@ model Order {
   isInternational      Boolean   @default(false)
   trackingUrl          String?
 
+  // AWBs this order had before the courier was changed. A late scan of one of them must not move the order.
+  replacedAwbNumbers String[] @default([])
+
   // Real package dimensions (admin-entered at packaging)
   finalLength  Float?
   finalBreadth Float?
@@ -1752,4 +1755,15 @@ model DataRequest {
   @@index([type, status, runAfter])
   @@index([userId, type])
   @@map("data_requests")
+}
+
+// When a staff member last opened an admin list, for the unread counts on the sidebar. No foreign
+// key: a row left behind by a removed account holds only its id and a time.
+model StaffSeen {
+  userId  String
+  section String
+  seenAt  DateTime
+
+  @@id([userId, section])
+  @@map("staff_seen")
 }

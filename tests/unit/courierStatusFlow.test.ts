@@ -85,6 +85,8 @@ beforeEach(() => {
       ? (arg as (tx: unknown) => unknown)(prismaMock)
       : arg
   );
+  // Writes are guarded and report how many rows they matched.
+  prismaMock.order.updateMany.mockResolvedValue({ count: 1 });
 });
 
 describe("Retry Shiprocket guard", () => {
@@ -175,7 +177,11 @@ describe("Refresh tracking", () => {
       const result = await refreshTrackingForOrder(ORDER_ID);
       expect(result.updated.orderStatus).toBe("SHIPROCKET_FAILED");
       expect(prismaMock.order.updateMany).toHaveBeenCalledWith({
-        where: { id: ORDER_ID, status: { in: ["READY_TO_SHIP", "SHIPPED"] } },
+        where: {
+          id: ORDER_ID,
+          awbNumber: "AWB1",
+          status: { in: ["READY_TO_SHIP", "SHIPPED"] },
+        },
         data: { status: "SHIPROCKET_FAILED" },
       });
     }
@@ -217,7 +223,9 @@ describe("Refresh tracking", () => {
       courierMock.trackByAwb.mockResolvedValue(tracked("CANCELED"));
       const result = await refreshTrackingForOrder(ORDER_ID);
       expect(result.updated.orderStatus).toBeNull();
-      expect(prismaMock.order.updateMany).not.toHaveBeenCalled();
+      expect(prismaMock.order.updateMany).not.toHaveBeenCalledWith(
+        expect.objectContaining({ data: { status: expect.anything() } })
+      );
     }
   });
 });
@@ -236,17 +244,23 @@ describe("Shiprocket webhook for a returned parcel", () => {
       current_status: "RTO INITIATED",
     });
     expect(r).toEqual({ orderId: ORDER_ID, statusFlipped: true });
-    expect(prismaMock.order.update).toHaveBeenCalledWith({
-      where: { id: ORDER_ID },
+    expect(prismaMock.order.updateMany).toHaveBeenCalledWith({
+      where: { id: ORDER_ID, awbNumber: "AWB1" },
       data: expect.objectContaining({ trackingStatus: "RTO INITIATED" }),
     });
     expect(prismaMock.order.updateMany).toHaveBeenCalledWith({
-      where: { id: ORDER_ID, status: { in: ["READY_TO_SHIP", "SHIPPED"] } },
+      where: {
+        id: ORDER_ID,
+        awbNumber: "AWB1",
+        status: { in: ["READY_TO_SHIP", "SHIPPED"] },
+      },
       data: { status: "SHIPROCKET_FAILED" },
     });
 
-    // A delivered order does not match the guarded update, so nothing flips.
-    prismaMock.order.updateMany.mockResolvedValue({ count: 0 });
+    // A delivered order does not match the guarded status update, so nothing flips.
+    prismaMock.order.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockResolvedValue({ count: 0 });
     const late = await processShiprocketStatusUpdate({
       awb: "AWB1",
       current_status: "CANCELED",
@@ -263,10 +277,9 @@ describe("late scans on a parcel the courier ended", () => {
     prismaMock.order.findFirst.mockResolvedValue(
       failedOrder({ trackingStatus: "CANCELED", awbNumber: "AWB1" })
     );
-    prismaMock.order.updateMany.mockResolvedValue({ count: 0 });
     await processShiprocketStatusUpdate({ awb: "AWB1", current_status: scan });
-    expect(prismaMock.order.update).toHaveBeenCalledWith({
-      where: { id: ORDER_ID },
+    expect(prismaMock.order.updateMany).toHaveBeenCalledWith({
+      where: { id: ORDER_ID, awbNumber: "AWB1" },
       data: expect.objectContaining({ trackingStatus: stored }),
     });
   });
@@ -281,13 +294,12 @@ describe("late scans on a parcel the courier ended", () => {
       prismaMock.order.findFirst.mockResolvedValue(
         failedOrder({ trackingStatus: "DELIVERED", awbNumber: "AWB1" })
       );
-      prismaMock.order.updateMany.mockResolvedValue({ count: 0 });
       await processShiprocketStatusUpdate({
         awb: "AWB1",
         current_status: scan,
       });
-      expect(prismaMock.order.update).toHaveBeenCalledWith({
-        where: { id: ORDER_ID },
+      expect(prismaMock.order.updateMany).toHaveBeenCalledWith({
+        where: { id: ORDER_ID, awbNumber: "AWB1" },
         data: expect.objectContaining({ trackingStatus: stored }),
       });
     }
@@ -378,7 +390,7 @@ describe("separator spellings", () => {
         current_status: word,
       });
       expect(result).toMatchObject({ statusFlipped: true });
-      expect(prismaMock.order.update).toHaveBeenCalledWith(
+      expect(prismaMock.order.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({ trackingStatus: word }),
         })

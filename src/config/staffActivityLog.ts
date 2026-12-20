@@ -3,6 +3,12 @@
 /** Changing requests are always recorded. */
 export const LOGGED_METHODS = ["POST", "PUT", "PATCH", "DELETE"];
 
+/** Changing requests that are not recorded: marking a list as seen changes no customer or shop data. */
+export const UNLOGGED_ROUTES = [
+  "POST /unread/orders/seen",
+  "POST /unread/contact-enquiries/seen",
+];
+
 /**
  * Reading routes that are recorded too, because they hand out a customer's personal details in bulk or as a
  * document: the order detail, the shipping label, the Bill of Supply, the customer list and its export, the
