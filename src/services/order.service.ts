@@ -806,6 +806,7 @@ function cancellationView(order: Parameters<typeof cancelPlan>[0] & {
   cancelReason: string | null;
   cancelledById: string | null;
   sentToPrinterAt: Date | null;
+  courierCancelFailedAt?: Date | null;
 }) {
   const plan = cancelPlan(order);
   // A reason on an order that is neither held nor cancelled: the courier refused to cancel.
@@ -823,6 +824,8 @@ function cancellationView(order: Parameters<typeof cancelPlan>[0] & {
     // Held by a cancellation that can no longer happen: the screen offers to remove the hold.
     holdToRemove:
       !!order.cancelRequestedAt && order.status !== "CANCELLED" && plan.action !== "cancel",
+    // Cancelled, but the courier booking may still be live: the admin confirms once it is not.
+    courierBookingLive: order.status === "CANCELLED" && !!order.courierCancelFailedAt,
     requestedAt: order.cancelRequestedAt,
     cancelledAt: order.cancelledAt,
     reason: refused ? null : order.cancelReason,

@@ -173,3 +173,8 @@ export function toShipmentIssue(order: {
   const code = courierOutcomeOfOrder(order);
   return code ? { code, label: CUSTOMER_LABEL[code] } : null;
 }
+
+/** A cancel refused because the booking is already cancelled is the result we wanted. */
+export function saysAlreadyCancelled(error: unknown): boolean {
+  return error instanceof Error && /already\s+(been\s+)?cancel/i.test(error.message);
+}

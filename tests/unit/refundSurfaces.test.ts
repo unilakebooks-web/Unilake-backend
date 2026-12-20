@@ -138,6 +138,14 @@ describe("an order cancelled while the courier was booking it", () => {
     expect(prismaMock.$executeRaw).not.toHaveBeenCalled();
   });
 
+  it("a booking the courier says is already cancelled needs nothing", async () => {
+    courierMock.cancelOrder.mockRejectedValue(
+      new Error("HTTP 400: Order already cancelled")
+    );
+    await createShipmentForSession("s1");
+    expect(prismaMock.$executeRaw).not.toHaveBeenCalled();
+  });
+
   it("marks the order for the attention list when that fails, without failing the job", async () => {
     courierMock.cancelOrder.mockRejectedValue(new Error("down"));
     await expect(createShipmentForSession("s1")).resolves.toMatchObject({
@@ -165,6 +173,7 @@ describe("the refund attention list", () => {
       ],
     });
     expect(refundAttentionWhere("courierBookingLive", now)).toEqual({
+      status: "CANCELLED",
       courierCancelFailedAt: { gt: new Date("2026-12-11T10:00:00Z") },
     });
   });

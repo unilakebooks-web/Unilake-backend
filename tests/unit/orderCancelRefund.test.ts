@@ -59,6 +59,7 @@ import { Prisma } from "../../src/generated/prisma/client.js";
 import { cancelPaidOrder } from "../../src/services/orderCancel.service.js";
 import {
   closeFailedRefund,
+  refundMove,
   refundOrder,
   sweepRefunds,
 } from "../../src/services/refund.service.js";
@@ -618,7 +619,8 @@ describe("refunds made at Razorpay that the ledger does not know", () => {
     expect(razorpayFake.posts).toHaveLength(0);
     const own = db.refunds.find((r) => r.source === "ADMIN")!;
     expect(own.status).toBe("FAILED");
-    expect(own.closedAt).toBeInstanceOf(Date);
+    // The 400 found does not cover the 600 asked for, so it stays open.
+    expect(own.closedAt).toBeNull();
   });
 
   it.each([
@@ -722,7 +724,7 @@ describe("failed and unanswered requests", () => {
     expect(db.refunds[0]!.closedAt).toBeNull();
     await refundOrder(
       order().id,
-      { amount: "50", alreadyRefunded: "0", reason },
+      { amount: "100", alreadyRefunded: "0", reason },
       ADMIN
     );
     expect(db.refunds[0]!.closedAt).toBeInstanceOf(Date);
@@ -773,5 +775,120 @@ describe("failed and unanswered requests", () => {
     );
     expect(db.refunds).toHaveLength(1);
     expect(order().refundedAmount.toFixed(2)).toBe("999.00");
+  });
+});
+
+describe("a refund made at Razorpay while our request waits", () => {
+  const external = (amount: number) => ({
+    id: `rfnd_ext_${amount}`,
+    payment_id: "pay_1",
+    amount,
+    status: "processed",
+  });
+  /** Our request gets no answer, then Razorpay reports a dashboard refund, then the sweep runs. */
+  const webhookThenSweep = async (amount: number) => {
+    addOrder({ status: "DELIVERED" });
+    razorpayFake.next = ["timeout"];
+    await refundOrder(
+      order().id,
+      { amount: "400", alreadyRefunded: "0", reason },
+      ADMIN
+    );
+    razorpayFake.refunds.push(external(amount));
+    await handleRefundEvent("refund.created", "e1", external(amount), {
+      id: "pay_1",
+      captured: true,
+    } as never);
+    await sweepRefunds(later());
+  };
+  const own = () => db.refunds.find((r) => r.source === "ADMIN")!;
+
+  it("is not sent again, even though the refund was already recorded", async () => {
+    await webhookThenSweep(30000);
+    expect(razorpayFake.posts).toHaveLength(1);
+    expect(own()).toMatchObject({ status: "FAILED", closedAt: null });
+    expect(own().failureReason).toContain("Not sent");
+    expect(order().refundedAmount.toFixed(2)).toBe("300.00");
+  });
+
+  it("is put away when that refund covers it", async () => {
+    await webhookThenSweep(40000);
+    expect(razorpayFake.posts).toHaveLength(1);
+    expect(own().closedAt).toBeInstanceOf(Date);
+  });
+
+  it("is replaced for a cancelled order by one for what is left", async () => {
+    addOrder();
+    razorpayFake.next = ["timeout"];
+    await cancel();
+    razorpayFake.refunds.push(external(40000));
+    await handleRefundEvent("refund.created", "e1", external(40000), {
+      id: "pay_1",
+      captured: true,
+    } as never);
+    await sweepRefunds(later());
+    expect(razorpayFake.posts.map((p) => p.body.amount)).toEqual([
+      99900, 59900,
+    ]);
+    expect(order().refundedAmount.toFixed(2)).toBe("999.00");
+    expect(db.refunds[0]!.closedAt).toBeInstanceOf(Date);
+  });
+
+  it("money arriving after a failure counts as new from then on", () => {
+    const move = refundMove(
+      { status: "FAILED", razorpayRefundId: null },
+      "PROCESSED",
+      "r"
+    );
+    expect(move).toMatchObject({ createdAt: expect.any(Date) });
+  });
+});
+
+describe("which later refunds settle a failed one", () => {
+  const refund = (amount: string, alreadyRefunded: string) =>
+    refundOrder(order().id, { amount, alreadyRefunded, reason }, ADMIN);
+  const failOne = async (amount: string) => {
+    addOrder({ status: "DELIVERED" });
+    razorpayFake.next = ["400"];
+    await refund(amount, "0");
+  };
+
+  it("not a smaller one, but enough of them together", async () => {
+    await failOne("200");
+    await refund("10", "0");
+    expect(db.refunds[0]!.closedAt).toBeNull();
+    await refund("190", "10");
+    expect(db.refunds[0]!.closedAt).toBeInstanceOf(Date);
+  });
+
+  it("each accepted amount covers one failure only", async () => {
+    await failOne("200");
+    razorpayFake.next = ["400"];
+    await refund("200", "0");
+    await refund("200", "0");
+    expect(db.refunds[0]!.closedAt).toBeInstanceOf(Date);
+    expect(db.refunds[1]!.closedAt).toBeNull();
+  });
+
+  it("any, once nothing is left to refund", async () => {
+    await failOne("999");
+    await refund("500", "0");
+    expect(db.refunds[0]!.closedAt).toBeNull();
+    await refund("499", "500");
+    expect(db.refunds[0]!.closedAt).toBeInstanceOf(Date);
+  });
+});
+
+describe("a courier booking that could not be taken back", () => {
+  it("stops being listed once the admin confirms it is cancelled", async () => {
+    addOrder({ status: "CANCELLED", courierCancelFailedAt: new Date() });
+    await expect(cancel()).rejects.toThrow("already cancelled");
+    await expect(cancel({ courierCancelled: true })).resolves.toMatchObject({
+      refund: null,
+    });
+    expect(order().courierCancelFailedAt).toBeNull();
+    await expect(cancel({ courierCancelled: true })).rejects.toThrow(
+      "already cancelled"
+    );
   });
 });
