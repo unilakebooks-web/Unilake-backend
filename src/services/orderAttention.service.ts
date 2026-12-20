@@ -167,6 +167,7 @@ export async function listOrdersNeedingAttention(now: Date = new Date()) {
           select: {
             id: true,
             status: true,
+            cancelRequestedAt: true,
             amount: true,
             currency: true,
             createdAt: true,

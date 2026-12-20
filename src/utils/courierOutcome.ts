@@ -72,7 +72,7 @@ export function keepsStoredOutcome(
   },
   incoming: string
 ): boolean {
-  const current = courierOutcomeOfOrder(order);
+  const current = courierOutcomeForAdmin(order);
   const next = courierOutcome(incoming);
   if (!current) {
     // Delivered stays delivered: a late scan must not overwrite it.
@@ -80,6 +80,19 @@ export function keepsStoredOutcome(
   }
   if (next) return current === "RETURNED" && next === "RETURNING";
   return current === "RETURNED" || normaliseWord(incoming) !== "DELIVERED";
+}
+
+/**
+ * The same for the admin screens, which also need to see where the parcel of a cancelled order
+ * is (for example on its way back).
+ */
+export function courierOutcomeForAdmin(order: {
+  status: OrderStatus;
+  trackingStatus: string | null | undefined;
+}): CourierOutcome | null {
+  return order.status === "CANCELLED"
+    ? courierOutcome(order.trackingStatus)
+    : courierOutcomeOfOrder(order);
 }
 
 /**
@@ -159,4 +172,9 @@ export function toShipmentIssue(order: {
 }): ShipmentIssue | null {
   const code = courierOutcomeOfOrder(order);
   return code ? { code, label: CUSTOMER_LABEL[code] } : null;
+}
+
+/** A cancel refused because the booking is already cancelled is the result we wanted. */
+export function saysAlreadyCancelled(error: unknown): boolean {
+  return error instanceof Error && /already\s+(been\s+)?cancel/i.test(error.message);
 }

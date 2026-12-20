@@ -137,6 +137,7 @@ async function loadContext(orderId: string): Promise<Context> {
     select: {
       id: true,
       status: true,
+      cancelRequestedAt: true,
       pdfUrl: true,
       updatedAt: true,
       orderSession: {
@@ -163,7 +164,8 @@ async function loadContext(orderId: string): Promise<Context> {
   return {
     order: {
       id: order.id,
-      status: order.status,
+      // A cancellation in progress blocks page restarts like a finished one.
+      status: order.cancelRequestedAt ? "CANCELLED" : order.status,
       pdfUrl: order.pdfUrl,
       updatedAt: order.updatedAt,
     },

@@ -120,12 +120,14 @@ import {
 import {
   createCustomerReviewSchema,
   getCustomerReviewUploadUrlSchema,
+  reorderCustomerReviewsSchema,
 } from "../validators/customerReview.schema.js";
 import {
   createCustomerReviewHandler,
   deleteCustomerReviewHandler,
   getAllCustomerReviewsHandler,
   getCustomerReviewUploadUrlHandler,
+  reorderCustomerReviewsHandler,
   toggleCustomerReviewStatusHandler,
 } from "../controllers/customerReview.controller.js";
 import {
@@ -192,8 +194,9 @@ import {
   toggleBlogStatusHandler,
   updateBlogHandler,
 } from "../controllers/blog.controller.js";
-import { listAdminOrdersHandler, getAdminOrderDetailHandler, confirmDimensionsHandler, retryShiprocketHandler, getOrderLabelHandler, refreshTrackingHandler, getBillOfSupplyHandler, setSentToPrinterHandler, listOrdersNeedingAttentionHandler, retryPdfHandler, rerunPaidStepsHandler } from "../controllers/order.controller.js";
+import { listAdminOrdersHandler, getAdminOrderDetailHandler, confirmDimensionsHandler, retryShiprocketHandler, getOrderLabelHandler, refreshTrackingHandler, getBillOfSupplyHandler, setSentToPrinterHandler, listOrdersNeedingAttentionHandler, retryPdfHandler, rerunPaidStepsHandler, cancelOrderHandler, refundOrderHandler, closeRefundHandler } from "../controllers/order.controller.js";
 import { confirmDimensionsBodySchema, setSentToPrinterBodySchema } from "../validators/order.schema.js";
+import { cancelOrderBodySchema, refundOrderBodySchema, closeRefundBodySchema } from "../validators/order.schema.js";
 import { changeNotificationEmailHandler, editOrderAddressHandler, retryAddressSyncHandler, markAddressSyncedHandler } from "../controllers/order.controller.js";
 import { changeNotificationEmailBodySchema, editOrderAddressBodySchema, markAddressSyncedBodySchema } from "../validators/order.schema.js";
 import {
@@ -283,6 +286,7 @@ import {
   getStatsSummaryHandler,
   getStatsTimeseriesHandler,
 } from "../controllers/stats.controller.js";
+import { getFunnelStatsHandler } from "../controllers/funnel.controller.js";
 import {
   listAdminUsersHandler,
   updateUserRoleHandler,
@@ -347,6 +351,7 @@ router.get("/status", (req, res) => {
 router.get("/stats/summary", getStatsSummaryHandler); // KPIs + pipeline + triage + recent + top comics
 router.get("/stats/timeseries", getStatsTimeseriesHandler); // chart series, IST buckets, zero-filled
 router.get("/stats/content-health", getContentHealthHandler); // storefront config state, no range
+router.get("/stats/funnel", getFunnelStatsHandler); // books started and how far they got
 
 // comic routes
 router.get("/comics", getAdminComicsHandler); // get the comic rotues
@@ -556,11 +561,16 @@ router.post(
   validateBody(createCustomerReviewSchema),
   createCustomerReviewHandler
 );
+router.patch(
+  "/customer-reviews/reorder",
+  validateBody(reorderCustomerReviewsSchema),
+  reorderCustomerReviewsHandler
+);
 router.patch("/customer-reviews/:id/status", toggleCustomerReviewStatusHandler);
 router.delete("/customer-reviews/:id", deleteCustomerReviewHandler);
 router.get("/customer-reviews", getAllCustomerReviewsHandler);
 
-// google reviews - homepage "Excellent On Google" section
+// google reviews - homepage "What parents say" section
 // /upload-url stays ABOVE /:id: both are POST-adjacent param routes and
 // Express matches whichever is registered first.
 router.post(
@@ -671,6 +681,22 @@ router.post("/orders/:orderId/retry-shiprocket", retryShiprocketHandler);
 router.post("/orders/:orderId/refresh-tracking", refreshTrackingHandler);
 router.post("/orders/:orderId/retry-pdf", retryPdfHandler);
 router.post("/orders/:orderId/rerun-paid-steps", rerunPaidStepsHandler);
+// ⚠️ Cancel and refund move money: Master admin only, they stay out of the sub-admin route list.
+router.post(
+  "/orders/:orderId/cancel",
+  validateBody(cancelOrderBodySchema),
+  cancelOrderHandler
+);
+router.post(
+  "/orders/:orderId/refund",
+  validateBody(refundOrderBodySchema),
+  refundOrderHandler
+);
+router.post(
+  "/orders/:orderId/refunds/:refundId/close",
+  validateBody(closeRefundBodySchema),
+  closeRefundHandler
+);
 router.patch(
   "/orders/:orderId/sent-to-printer",
   validateBody(setSentToPrinterBodySchema),

@@ -17,6 +17,7 @@ import {
   notifyPaidAfterDeletion,
   notifyPaymentReceived,
 } from "./notification.service.js";
+import { notifyTeamNewOrder } from "./teamMail.service.js";
 import { assignBillNumber } from "./billOfSupply.service.js";
 import { switchOffUsedUpCouponOfOrder } from "./coupon.service.js";
 import {
@@ -24,6 +25,8 @@ import {
   redeemCouponInTx,
 } from "./couponCheckout.service.js";
 import { scrubIfOrderErased } from "./erasedMessage.service.js";
+import { handleDisputeEvent, handleRefundEvent } from "./refundEvents.service.js";
+import { isCancelLocked } from "../utils/refundState.js";
 
 /**
  * Handle an incoming Razorpay webhook.
@@ -34,7 +37,8 @@ import { scrubIfOrderErased } from "./erasedMessage.service.js";
  *  3. Insert WebhookEvent row (unique on eventId - dedupes retries).
  *  4. On `payment.captured`: flip Order + Session to PAID, enqueue paid pages.
  *  5. On `payment.failed`: log for support, no state change.
- *  6. Everything else: log and ignore.
+ *  6. On `refund.*` and `payment.dispute.*`: record them (refundEvents.service.ts).
+ *  7. Everything else: log and ignore.
  *
  * Returns nothing meaningful; controller returns 200 as long as no throw.
  */
@@ -64,8 +68,14 @@ export async function handleRazorpayWebhook(
 
   const eventType: string = payload.event;
   const paymentEntity = payload.payload?.payment?.entity;
+  const refundEntity = payload.payload?.refund?.entity;
+  const disputeEntity = payload.payload?.dispute?.entity;
+  // A payment can have several refunds, so their own id comes first.
   const entityId: string | undefined =
-    paymentEntity?.id ?? payload.payload?.order?.entity?.id;
+    refundEntity?.id ??
+    disputeEntity?.id ??
+    paymentEntity?.id ??
+    payload.payload?.order?.entity?.id;
 
   // Idempotency key.
   //
@@ -138,6 +148,27 @@ export async function handleRazorpayWebhook(
       );
       break;
 
+    case "refund.created":
+    case "refund.processed":
+    case "refund.failed":
+      await orDropEventRow(
+        eventId,
+        handleRefundEvent(eventType, eventId, refundEntity, paymentEntity)
+      );
+      break;
+
+    case "payment.dispute.created":
+    case "payment.dispute.under_review":
+    case "payment.dispute.action_required":
+    case "payment.dispute.won":
+    case "payment.dispute.lost":
+    case "payment.dispute.closed":
+      await orDropEventRow(
+        eventId,
+        handleDisputeEvent(eventType, eventId, disputeEntity, paymentEntity)
+      );
+      break;
+
     default:
       logger.info({ eventType, eventId }, "Razorpay webhook event ignored");
   }
@@ -150,6 +181,18 @@ export async function handleRazorpayWebhook(
         { supersededRazorpayOrderIds: { has: paidOrderId } },
       ],
     });
+  }
+}
+
+/** A failed handling removes the dedupe row, so Razorpay's retry is processed. */
+async function orDropEventRow(eventId: string, handling: Promise<void>): Promise<void> {
+  try {
+    await handling;
+  } catch (error) {
+    await prisma.webhookEvent.delete({ where: { eventId } }).catch((err) => {
+      logger.error({ err, eventId }, "Failed to clean up WebhookEvent row after a refund event failed");
+    });
+    throw error;
   }
 }
 
@@ -209,7 +252,7 @@ async function handlePaymentCaptured(
     order.orderSession.status !== "PAID" &&
     order.orderSession.status !== "AWAITING_PAYMENT";
 
-  if (order.status !== "CREATED" && enqueueAlreadySucceeded) {
+  if (order.status !== "CREATED" && (enqueueAlreadySucceeded || isCancelLocked(order))) {
     logger.info(
       { orderId: order.id, currentStatus: order.status, sessionStatus: order.orderSession.status },
       "payment.captured on already-processed order, skipping"
@@ -281,6 +324,8 @@ export async function applyCapturedPayment(
   // Automatic data deletion (feature 6): set when this session's files were already deleted.
   let paidAfterDeletion = false;
   let paidAfterDeletionFirst = false;
+  // Set only by the call that flips the order, so the team is told about a new order once.
+  let flippedHere = false;
   await prisma.$transaction(async (tx) => {
     const { count: orderFlipped } = await tx.order.updateMany({
       where: { id: order.id, status: "CREATED", razorpayOrderId },
@@ -303,6 +348,8 @@ export async function applyCapturedPayment(
         return;
       }
     }
+
+    flippedHere = orderFlipped === 1;
 
     // Bill of Supply number - INR orders only, and only by the call that
     // actually flipped the order, so a redelivered webhook never takes a
@@ -368,20 +415,33 @@ export async function applyCapturedPayment(
     "Payment captured, Order + Session flipped to PAID"
   );
 
+  // The team is told after the customer's own mail, so the two do not compete for the mail provider's rate
+  // limit. Called on every way out below: a retry after a failed enqueue no longer flips the order.
+  const tellTeam = (customerMail?: Promise<unknown>) => {
+    if (!flippedHere) return;
+    Promise.resolve(customerMail)
+      .then(() => notifyTeamNewOrder(order.id))
+      .catch((err) => {
+        logger.error({ orderId: order.id, err }, "notifyTeamNewOrder failed (swallowed)");
+      });
+  };
+
   if (paidAfterDeletion) {
     // No generation, no "creating your book" email: the photo is gone. An admin follows up (refund or a new photo).
     logger.error(
       { orderId: order.id, sessionId: order.orderSessionId, razorpayPaymentId },
       "Payment captured after the files of this preview were deleted, no book can be made, admin follow-up needed"
     );
+    let deletionMail: Promise<unknown> | undefined;
     if (paidAfterDeletionFirst) {
-      notifyPaidAfterDeletion(order.orderSessionId).catch((err) => {
+      deletionMail = notifyPaidAfterDeletion(order.orderSessionId).catch((err) => {
         logger.error(
           { orderId: order.id, err },
           "notifyPaidAfterDeletion failed (swallowed)"
         );
       });
     }
+    tellTeam(deletionMail);
     await switchOffUsedUpCouponOfOrder(order.id).catch((err) => {
       logger.warn(
         { orderId: order.id, err },
@@ -391,11 +451,16 @@ export async function applyCapturedPayment(
     return;
   }
 
+  // Run again for an order that was cancelled: nothing is made for it.
+  if (isCancelLocked(order)) return;
+
   // Enqueue paid-page generation OUTSIDE the transaction.
   // Never enqueue inside $transaction (Redis doesn't roll back with Prisma).
   const jobsEnqueued = await enqueuePaidGenerationJobs(
     order.orderSessionId
   ).catch(async (error) => {
+    // No customer mail goes out from this call now.
+    tellTeam();
     // The webhook and the customer's own confirmation can reach this point for the same payment at
     // once: the other caller is creating the same page rows (unique constraint) and queueing them.
     // This one stops here; the other one flips the session and sends the email.
@@ -456,8 +521,9 @@ export async function applyCapturedPayment(
   // failed enqueue never reached this line the first time, and any later
   // duplicate finds the session already past PAID (count 0). Fire-and-forget,
   // so a Resend outage can never make Razorpay retry the webhook.
+  let paymentMail: Promise<unknown> | undefined;
   if (generationStarted > 0) {
-    notifyPaymentReceived(order.orderSessionId).catch((err) => {
+    paymentMail = notifyPaymentReceived(order.orderSessionId).catch((err) => {
       logger.error(
         { orderId: order.id, err },
         "notifyPaymentReceived failed (swallowed)"
@@ -483,6 +549,8 @@ export async function applyCapturedPayment(
       );
     }
   }
+
+  tellTeam(paymentMail);
 
   // The paid use may have been the coupon's last: switch it off. One statement,
   // last and best effort, so it never delays the paid-page jobs or the reply and

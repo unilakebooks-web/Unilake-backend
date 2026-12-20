@@ -7,6 +7,7 @@ import {
 } from "../lib/r2.js";
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
+import { assertUploadedVideo } from "./videoUpload.service.js";
 import { config } from "../config/env.js";
 import {
   deleteUploadedFiles,
@@ -157,7 +158,7 @@ export const generateThumbnailUploadUrl = async (
   return { uploadUrl, key };
 };
 
-// Longer than the 15-minute thumbnail window: the admin UI caps videos at 100 MB
+// Longer than the 15-minute thumbnail window: the admin UI caps videos at 150 MB
 // and that can take a while to PUT on a slow connection. The URL only authorizes
 // a single write to one UUID key, so a longer window costs nothing.
 const COMIC_VIDEO_UPLOAD_EXPIRY_SECONDS = 30 * 60;
@@ -352,6 +353,11 @@ export const updateComic = async (comicId: string, data: UpdateComicInput) => {
 
     if (!comic) {
       throw new NotFoundError("Comic not found.");
+    }
+
+    // Before any other file work, so a refused video leaves the save with nothing to undo.
+    if (data.videoKey && getPublicUrl(data.videoKey) !== comic.previewVideoUrl) {
+      await assertUploadedVideo(data.videoKey, "comics/videos/");
     }
 
     const updateData: Prisma.ComicUpdateInput = {};
@@ -627,7 +633,7 @@ export async function deleteComic(comicId: string) {
       .map((url) => url.replace(`${publicBase}/`, ""))
   );
   // The promo video is nullable and most comics have none, so this is usually
-  // empty. It still has to be swept: a video can be ~100 MB, and nothing else
+  // empty. It still has to be swept: a video can be up to 150 MB, and nothing else
   // in the system would ever reference it again once the comic row is gone.
   const videoKeys = comic.previewVideoUrl
     ? [comic.previewVideoUrl.replace(`${publicBase}/`, "")]

@@ -87,6 +87,7 @@ export async function buildCustomerList(search?: string): Promise<AdminCustomerR
     orderBy: { createdAt: "desc" },
     select: {
       amount: true,
+      refundedAmount: true,
       currency: true,
       createdAt: true,
       shippingName: true,
@@ -112,6 +113,10 @@ export async function buildCustomerList(search?: string): Promise<AdminCustomerR
   for (const order of orders) {
     const user = order.orderSession.user;
     if (!user) continue;
+
+    // Money given back is not spent, and a fully refunded order is not a purchase.
+    const refunded = order.refundedAmount ?? new Prisma.Decimal(0);
+    if (refunded.gt(0) && refunded.gte(order.amount)) continue;
 
     let acc = byUser.get(user.id);
     if (!acc) {
@@ -144,7 +149,7 @@ export async function buildCustomerList(search?: string): Promise<AdminCustomerR
     }
 
     const running = acc.totals.get(order.currency) ?? new Prisma.Decimal(0);
-    acc.totals.set(order.currency, running.plus(order.amount));
+    acc.totals.set(order.currency, running.plus(order.amount).minus(refunded));
 
     acc.comics.add(order.orderSession.comic.title);
   }

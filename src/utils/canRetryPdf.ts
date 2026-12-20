@@ -9,6 +9,7 @@ import { PRINT_STALLED_MINUTES } from "../config/orderAttention.js";
 export function canRetryPdf(
   order: {
     status: string;
+    cancelRequestedAt?: Date | null;
     orderSession: {
       status: string;
       filesDeletedAt: Date | null;
@@ -18,7 +19,7 @@ export function canRetryPdf(
   now: Date = new Date()
 ): boolean {
   const { status, filesDeletedAt, updatedAt } = order.orderSession;
-  if (order.status === "CANCELLED" || filesDeletedAt) return false;
+  if (order.status === "CANCELLED" || order.cancelRequestedAt || filesDeletedAt) return false;
   if (status === "PDF_FAILED") return true;
   return (
     order.status === "CONFIRMED" &&

@@ -40,6 +40,7 @@ import { getReminderSettings } from "./reminderSettings.service.js";
 import { isPlaceholderAddress } from "../utils/emailAddress.js";
 import { previewUrl, renderReminderEmail } from "./notification.service.js";
 import { buildUnsubscribeLinks } from "./emailOptOut.service.js";
+import { countTeamMail } from "./teamMailCount.service.js";
 
 // ============================================================
 // REMINDER EMAILS: select, claim, send (feature 5)
@@ -315,6 +316,7 @@ async function bookBases(
     db.order.findMany({
       where: {
         status: AWAITING_CUSTOMER_PRINT.orderStatus,
+        cancelRequestedAt: null,
         updatedAt: {
           gte: new Date(
             now.getTime() - maxOffset * HOUR_MS - CATCH_UP_WINDOW_MS
@@ -381,6 +383,8 @@ async function reviewBases(
       select: {
         id: true,
         deliveredAt: true,
+        amount: true,
+        refundedAmount: true,
         notificationEmail: true,
         orderSession: ORDER_SESSION_SELECT,
       },
@@ -389,7 +393,11 @@ async function reviewBases(
       ...(afterId ? { cursor: { id: afterId }, skip: 1 } : {}),
     })
   );
-  return orders.flatMap((o) =>
+  // No review is asked for a book whose money was all given back.
+  const kept = orders.filter(
+    (o) => !o.refundedAmount?.gt(0) || o.refundedAmount.lt(o.amount)
+  );
+  return kept.flatMap((o) =>
     o.deliveredAt
       ? [
           {
@@ -505,9 +513,9 @@ async function findDueReminders(
 
 export type ClaimedReminder = DueReminder & { claimId: string };
 
-/** How much of the day's budget is used: reminders spent, and broadcast recipients claimed or sent. */
+/** How much of the day's budget is used: reminders spent, broadcast recipients claimed or sent, and team alerts. */
 export async function countBudgetUsed(db: Db, dayStart: Date) {
-  const [reminders, broadcast] = await Promise.all([
+  const [reminders, broadcast, team] = await Promise.all([
     db.reminderSend.count({
       where: {
         claimedAt: { gte: dayStart },
@@ -520,8 +528,9 @@ export async function countBudgetUsed(db: Db, dayStart: Date) {
         status: { in: ["CLAIMED", "SENT"] },
       },
     }),
+    countTeamMail(db, dayStart),
   ]);
-  return { reminders, broadcast };
+  return { reminders, broadcast, team };
 }
 
 /**
@@ -539,11 +548,14 @@ export async function claimDueReminders(
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${EMAIL_CLAIM_LOCK_KEY}))`;
 
     const dayStart = istDayStart(now);
-    const { reminders: reminderUsed, broadcast: broadcastUsed } =
-      await countBudgetUsed(tx, dayStart);
+    const {
+      reminders: reminderUsed,
+      broadcast: broadcastUsed,
+      team: teamUsed,
+    } = await countBudgetUsed(tx, dayStart);
     const slots = Math.min(
       settings.perRunLimit,
-      settings.dailyBudget - reminderUsed - broadcastUsed
+      settings.dailyBudget - reminderUsed - broadcastUsed - teamUsed
     );
     if (slots <= 0) return [];
 
@@ -919,6 +931,7 @@ export async function purgeOldEmailRows(now: Date): Promise<void> {
       : await prisma.order.findMany({
           where: {
             status: AWAITING_CUSTOMER_PRINT.orderStatus,
+            cancelRequestedAt: null,
             orderSessionId: { in: oldBookRows.map((r) => r.orderSessionId) },
           },
           select: { orderSessionId: true },
@@ -1078,6 +1091,7 @@ export async function getReminderStatus(now: Date = new Date()) {
       reserve: settings.reminderReserve,
       remindersToday: used.reminders,
       broadcastToday: used.broadcast,
+      teamToday: used.team,
     },
     dueNow,
     today: sentToday.map((row) => ({

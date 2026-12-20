@@ -1,3 +1,4 @@
+import { isCancelLocked } from "../utils/refundState.js";
 import { prisma } from "../lib/prisma.js";
 import {
   ConflictError,
@@ -1145,10 +1146,15 @@ async function isFailedAfterPayment(session: {
 export async function regeneratePage(sessionId: string, pageNumber: number) {
   const session = await prisma.orderSession.findUnique({
     where: { id: sessionId },
+    include: { order: { select: { status: true, cancelRequestedAt: true } } },
   });
 
   if (!session) {
     throw new NotFoundError("OrderSession not found");
+  }
+
+  if (isCancelLocked(session.order)) {
+    throw new ConflictError("This order was cancelled, its pages cannot be remade.");
   }
 
   // Automatic data deletion (feature 6): the photo is gone, so no page can be made, paid or not.
@@ -1520,6 +1526,8 @@ export async function maybeMarkPaidReady(
       where: {
         id: orderSessionId,
         status: "GENERATING_PAID", // guard is IN the query
+        // A cancelled order's book is never announced as ready.
+        NOT: { order: { is: { cancelRequestedAt: { not: null } } } },
       },
       data: { status: targetStatus },
     });
@@ -1602,6 +1610,10 @@ export async function sendToPrint(
       "sendToPrint: session has no Order row despite post-payment status"
     );
     throw new ConflictError("Session has no associated order");
+  }
+
+  if (isCancelLocked(session.order)) {
+    throw new ConflictError("This order was cancelled. Please contact support");
   }
 
   // 2. Idempotent retry path - session already CONFIRMED.
@@ -1732,7 +1744,7 @@ export async function sendToPrint(
 
     // Flip Order - guard on GENERATED
     const orderFlip = await tx.order.updateMany({
-      where: { id: orderId, status: "GENERATED" },
+      where: { id: orderId, status: "GENERATED", cancelRequestedAt: null },
       data: { status: "CONFIRMED" },
     });
 
@@ -1835,6 +1847,15 @@ export async function compilePdfForSession(
     throw new ConflictError(
       `Session ${orderSessionId} has no Order, cannot compile PDF`
     );
+  }
+
+  // A late job of a cancelled order builds nothing and books no courier.
+  if (isCancelLocked(session.order)) {
+    logger.info(
+      { orderSessionId },
+      "compilePdfForSession: order cancelled or being cancelled, nothing to build"
+    );
+    return { pdfUrl: "", pdfDownloadUrl: "" };
   }
 
   // Idempotent retry path - worker crashed mid-run and BullMQ re-fired.

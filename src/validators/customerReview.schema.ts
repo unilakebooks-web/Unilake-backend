@@ -17,3 +17,13 @@ export const createCustomerReviewSchema = z.object({
   videoKey: z.string().min(1, "Video key is required"),
 });
 
+
+// Every video, in the new order (copy of reorderTeamMembersSchema).
+export const reorderCustomerReviewsSchema = z.object({
+  orderedIds: z
+    .array(z.string().uuid())
+    .min(1, "orderedIds cannot be empty")
+    .refine((ids) => new Set(ids).size === ids.length, {
+      message: "orderedIds cannot contain duplicates",
+    }),
+});

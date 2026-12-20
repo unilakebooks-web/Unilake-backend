@@ -845,6 +845,124 @@ export async function notifyPaidAfterDeletion(
 }
 
 
+// ---------------------------------------------------------------------------------------------
+// Cancellations and refunds.
+// ---------------------------------------------------------------------------------------------
+
+function renderRefundBody(
+  args: BodyArgs & { amount: string; cancelled: boolean; reference: string }
+): string {
+  const what = args.cancelled
+    ? `Your order for ${escapeHtml(kids(args.childName))} personalized book has been cancelled, and we have started your refund of <strong>${escapeHtml(args.amount)}</strong>.`
+    : `We have started a refund of <strong>${escapeHtml(args.amount)}</strong> for your order of ${escapeHtml(kids(args.childName))} personalized book.`;
+  return `
+    <p>Hi,</p>
+    <p>${what}</p>
+    <p>The money goes back to the way you paid. It usually reaches your account in 5 to 7 working days.</p>
+    <p>Order reference: ${escapeHtml(args.reference)}</p>
+    ${renderSignOff("Regards,")}
+  `.trim();
+}
+
+/** Where the money stands when an order is cancelled. */
+export type CancelledRefund =
+  | { state: "started"; amount: string }
+  | { state: "waiting" }
+  | { state: "refunded"; amount: string }
+  | { state: "none" };
+
+function renderCancelledBody(
+  args: BodyArgs & { refund: CancelledRefund; reference: string }
+): string {
+  const lines = [
+    `Your order for ${escapeHtml(kids(args.childName))} personalized book has been cancelled.`,
+  ];
+  if (args.refund.state === "started") {
+    lines.push(
+      `We have started your refund of <strong>${escapeHtml(args.refund.amount)}</strong>. It goes back to the way you paid and usually reaches your account in 5 to 7 working days.`
+    );
+  } else if (args.refund.state === "waiting") {
+    // Nothing was accepted yet, so nothing is promised about the money arriving.
+    lines.push(
+      "Your refund has not gone through yet. Our team is looking after it, and we will email you when it is on its way."
+    );
+  } else if (args.refund.state === "refunded") {
+    lines.push(
+      `<strong>${escapeHtml(args.refund.amount)}</strong> of your payment has already been refunded to the way you paid.`
+    );
+  }
+  return `
+    <p>Hi,</p>
+    ${lines.map((line) => `<p>${line}</p>`).join("\n    ")}
+    <p>Order reference: ${escapeHtml(args.reference)}</p>
+    ${renderSignOff("Regards,")}
+  `.trim();
+}
+
+/**
+ * An admin cancelled the order. Caller: refund.service, once per order (after the guarded
+ * cancelNotifiedAt write), fire-and-forget.
+ */
+export async function notifyOrderCancelled(
+  orderId: string,
+  refund: CancelledRefund
+): Promise<NotifyResult> {
+  const order = await loadOrderContext(orderId);
+  if (!order) return { sent: false, reason: "order_not_found" };
+
+  const to = resolveRecipient(order.orderSession.notificationEmail, order.notificationEmail);
+  if (!to) return { sent: false, reason: "no_recipient_email" };
+
+  return safeSend(
+    to,
+    "Your order is cancelled",
+    renderEmailShell(
+      renderCancelledBody({
+        childName: order.orderSession.childName,
+        refund,
+        reference: orderId.slice(0, 8),
+      })
+    )
+  );
+}
+
+/**
+ * Razorpay accepted a refund we asked for. Caller: refund.service, once per refund (after the
+ * guarded notifiedAt write), fire-and-forget.
+ */
+export async function notifyRefundAccepted(
+  orderId: string,
+  amount: string,
+  currency: string
+): Promise<NotifyResult> {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: {
+      status: true,
+      notificationEmail: true,
+      orderSession: { select: { notificationEmail: true, childName: true } },
+    },
+  });
+  if (!order) return { sent: false, reason: "order_not_found" };
+
+  const to = resolveRecipient(order.orderSession.notificationEmail, order.notificationEmail);
+  if (!to) return { sent: false, reason: "no_recipient_email" };
+
+  const cancelled = order.status === "CANCELLED";
+  return safeSend(
+    to,
+    cancelled ? "Your order is cancelled and your refund is on its way" : "Your refund is on its way",
+    renderEmailShell(
+      renderRefundBody({
+        childName: order.orderSession.childName,
+        amount: `${currency} ${amount}`,
+        cancelled,
+        reference: orderId.slice(0, 8),
+      })
+    )
+  );
+}
+
 /**
  * Tells the team that the day's free preview page count has reached a share of
  * the daily cap ("warning") or the cap itself ("reached"). Goes to the support
@@ -916,4 +1034,28 @@ export async function notifyDataErasureRefused(
     <p style="margin:0 0 16px 0;">We could not complete your request to ${what} your data.</p>
     <p style="margin:0;">Reason: ${escapeHtml(reason)}</p>`;
   return safeSend(to, "About your data request", renderEmailShell(body));
+}
+
+
+// -- Team alerts -------------------------------------------------------------
+// To the team's own addresses (services/teamMail.service.ts). Callers pass only what the team needs to open
+// the admin screen: never a customer's name, address, phone number or email.
+
+export async function sendTeamEmail(
+  to: string,
+  subject: string,
+  rows: readonly (readonly [label: string, value: string])[],
+  link: { href: string; label: string }
+): Promise<NotifyResult> {
+  const lines = rows
+    .map(
+      ([label, value]) =>
+        `<p style="margin:0 0 8px 0;">${escapeHtml(label)}: <strong>${escapeHtml(value)}</strong></p>`
+    )
+    .join("\n    ");
+  const body = `
+    <p style="margin:0 0 16px 0;">${escapeHtml(subject)}</p>
+    ${lines}
+    ${renderButton(link.href, link.label)}`;
+  return safeSend(to, subject, renderEmailShell(body));
 }

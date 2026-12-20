@@ -28,6 +28,7 @@ export const MASTER_ROUTES: string[] = [
   "GET /stats/summary",
   "GET /stats/timeseries",
   "GET /stats/content-health",
+  "GET /stats/funnel",
   "GET /comics",
   "GET /comics/:comicId",
   "POST /comics/thumbnails/upload-urls",
@@ -85,6 +86,7 @@ export const MASTER_ROUTES: string[] = [
   "DELETE /hero-images/:id",
   "POST /customer-reviews/upload-url",
   "POST /customer-reviews",
+  "PATCH /customer-reviews/reorder",
   "PATCH /customer-reviews/:id/status",
   "DELETE /customer-reviews/:id",
   "GET /customer-reviews",
@@ -174,6 +176,10 @@ export const MASTER_ROUTES: string[] = [
   "DELETE /coupons/:id",
   // mark-synced switches off the "Generate AWB" address check, so it stays Master-only.
   "POST /orders/:orderId/shipping-address/mark-synced",
+  // Cancel and refund move money: Master-only.
+  "POST /orders/:orderId/cancel",
+  "POST /orders/:orderId/refund",
+  "POST /orders/:orderId/refunds/:refundId/close",
   // Sample books spend generation credits: Master-only.
   "GET /samples",
   "POST /samples",
