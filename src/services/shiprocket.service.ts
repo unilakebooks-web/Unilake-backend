@@ -849,28 +849,47 @@ type AwbHolder = {
   trackingStatus: string | null;
   shippedAt: Date | null;
   cancelRequestedAt: Date | null;
+  awbGeneratedAt?: Date | null;
   replacedAwbNumbers?: string[];
 };
 
 /**
  * Stores a new AWB on an order and remembers the old one. Returns false, changing nothing, unless the
- * order can still be shipped. An order that failed only because the old booking was cancelled before
- * pickup goes back to READY_TO_SHIP.
+ * order has an AWB to change from and can still be shipped. An order that failed only because the old
+ * booking was cancelled before pickup goes back to READY_TO_SHIP.
+ *
+ * An order with no AWB is left alone: the webhook can arrive before our own "assign AWB" has saved its
+ * answer, and that is not a courier change.
+ *
+ * `fromShipment` means Shiprocket was just asked which AWB the shipment has now, so it may also be one
+ * the order had before. A webhook can be late, so it may not.
  */
 async function adoptNewAwb(
   order: AwbHolder,
-  next: { awb: string; courierName: string; rawStatus: string }
+  next: {
+    awb: string;
+    courierName: string;
+    rawStatus: string;
+    assignedAt?: Date | null;
+    fromShipment?: boolean;
+  }
 ): Promise<boolean> {
   const revive =
     order.status === "SHIPROCKET_FAILED" &&
     !order.shippedAt &&
-    !!order.awbNumber &&
     courierOutcome(order.trackingStatus) === "CANCELLED";
+  const replaced = order.replacedAwbNumbers ?? [];
+  // A late scan of an AWB we never saw: it was assigned before the one we have.
+  const older =
+    !!next.assignedAt &&
+    !!order.awbGeneratedAt &&
+    next.assignedAt < order.awbGeneratedAt;
 
   if (
+    !order.awbNumber ||
     order.cancelRequestedAt ||
     order.awbNumber === next.awb ||
-    order.replacedAwbNumbers?.includes(next.awb) ||
+    (!next.fromShipment && (replaced.includes(next.awb) || older)) ||
     // A cancelled booking is never the one to move to.
     normaliseWord(next.rawStatus).includes("CANCEL") ||
     !(revive || order.status === "READY_TO_SHIP" || order.status === "SHIPPED")
@@ -887,9 +906,11 @@ async function adoptNewAwb(
     },
     data: {
       awbNumber: next.awb,
-      ...(order.awbNumber && {
-        replacedAwbNumbers: { push: order.awbNumber },
-      }),
+      replacedAwbNumbers: [
+        ...replaced.filter((awb) => awb !== next.awb),
+        order.awbNumber,
+      ],
+      ...(next.assignedAt && { awbGeneratedAt: next.assignedAt }),
       courierName: next.courierName || null,
       courierId: null,
       trackingUrl: buildShiprocketTrackingUrl(next.awb),
@@ -920,6 +941,7 @@ async function findOrderOfNewAwb(p: {
   srOrderId?: string | number;
   channelOrderId?: string | number;
   isReturn?: string | number;
+  assignedDate?: string;
 }) {
   if (!p.srOrderId || Number(p.isReturn) === 1) return null;
 
@@ -941,6 +963,7 @@ async function findOrderOfNewAwb(p: {
     awb: p.awb,
     courierName: p.courierName ?? "",
     rawStatus: p.rawStatus,
+    assignedAt: parseShiprocketWebhookTimestamp(p.assignedDate),
   });
   // Read again: a parallel event may have stored the same AWB first.
   return prisma.order.findFirst({ where: { awbNumber: p.awb } });
@@ -963,6 +986,7 @@ export async function processShiprocketStatusUpdate(
     order_id?: string | number;
     sr_order_id?: string | number;
     is_return?: string | number;
+    awb_assigned_date?: string;
   };
 
   // AWB can arrive as string or number - normalise to string for lookup.
@@ -1006,6 +1030,7 @@ export async function processShiprocketStatusUpdate(
       srOrderId: p.sr_order_id,
       channelOrderId: p.order_id,
       isReturn: p.is_return,
+      assignedDate: p.awb_assigned_date,
     });
   }
 
@@ -1020,8 +1045,9 @@ export async function processShiprocketStatusUpdate(
   // Step 1: always update raw tracking fields. This runs on EVERY webhook,
   // regardless of whether we can map the status or flip Order.status.
   // Admin sees the raw text in the admin panel; user sees only Order.status.
-  await prisma.order.update({
-    where: { id: order.id },
+  // Every write below also names the AWB: the courier may have been changed since the order was read.
+  const stored = await prisma.order.updateMany({
+    where: { id: order.id, awbNumber: awb },
     data: {
       // A late scan does not wipe what the courier already did to the parcel.
       trackingStatus: keepsStoredOutcome(order, rawStatus)
@@ -1031,6 +1057,9 @@ export async function processShiprocketStatusUpdate(
       ...(p.courier_name && { courierName: p.courier_name }),
     },
   });
+  if (stored.count === 0) {
+    return { orderId: order.id, statusFlipped: false };
+  }
 
   // Step 2: attempt Order.status transition if we have a mapping.
   let statusFlipped = false;
@@ -1060,7 +1089,7 @@ export async function processShiprocketStatusUpdate(
       }
 
       const result = await prisma.order.updateMany({
-        where: { id: order.id, status: { in: allowedSources } },
+        where: { id: order.id, awbNumber: awb, status: { in: allowedSources } },
         data: flipData,
       });
 
@@ -1270,14 +1299,15 @@ export type RefreshTrackingResult = {
 };
 
 /** Moves the order to the shipment's current AWB if the courier was changed and no webhook said so. */
-async function followShipmentAwb(order: AwbHolder, shipmentId: string): Promise<boolean> {
+async function followShipmentAwb(order: AwbHolder, shipmentId: string): Promise<void> {
   try {
     const live = await shiprocketGetShipmentAwb(shipmentId);
-    if (!live) return false;
-    return await adoptNewAwb(order, {
+    if (!live) return;
+    await adoptNewAwb(order, {
       awb: live.awbCode,
       courierName: live.courierName,
       rawStatus: live.currentStatus,
+      fromShipment: true,
     });
   } catch (err) {
     // Tracking by the stored AWB still works without this.
@@ -1285,7 +1315,6 @@ async function followShipmentAwb(order: AwbHolder, shipmentId: string): Promise<
       { err, orderId: order.id },
       "[Shiprocket Service] Could not check the shipment for a new AWB"
     );
-    return false;
   }
 }
 
@@ -1301,6 +1330,7 @@ export async function refreshTrackingForOrder(
     deliveredAt: true,
     cancelRequestedAt: true,
     shiprocketShipmentId: true,
+    awbGeneratedAt: true,
     replacedAwbNumbers: true,
   } as const;
   let order = await prisma.order.findUnique({
@@ -1318,10 +1348,9 @@ export async function refreshTrackingForOrder(
     );
   }
 
-  if (
-    order.shiprocketShipmentId &&
-    (await followShipmentAwb(order, order.shiprocketShipmentId))
-  ) {
+  if (order.shiprocketShipmentId) {
+    await followShipmentAwb(order, order.shiprocketShipmentId);
+    // Read again whatever it answered: a webhook may have changed the order during the call.
     order = await prisma.order.findUnique({ where: { id: orderId }, select });
     if (!order?.awbNumber) {
       throw new ConflictError(`Order ${orderId} changed, reload the page`);
@@ -1348,8 +1377,8 @@ export async function refreshTrackingForOrder(
 
   // Pending state: AWB assigned, no scans yet. Update trackingUpdatedAt only.
   if (shiprocket.state === "pending") {
-    await prisma.order.update({
-      where: { id: orderId },
+    await prisma.order.updateMany({
+      where: { id: orderId, awbNumber },
       data: { trackingUpdatedAt: now },
     });
 
@@ -1384,8 +1413,8 @@ export async function refreshTrackingForOrder(
 
   await prisma.$transaction(async (tx) => {
     // Always: raw tracking fields + trackingUpdatedAt.
-    await tx.order.update({
-      where: { id: orderId },
+    const stored = await tx.order.updateMany({
+      where: { id: orderId, awbNumber },
       data: {
         trackingStatus: storedStatus,
         courierName: shiprocket.courierName || null,
@@ -1393,6 +1422,10 @@ export async function refreshTrackingForOrder(
         trackingUpdatedAt: now,
       },
     });
+    // The courier was changed while Shiprocket was answering: this reply is about the old AWB.
+    if (stored.count === 0) {
+      throw new ConflictError(`Order ${orderId} changed, reload the page`);
+    }
     updated.trackingStatus = storedStatus;
     updated.courierName = shiprocket.courierName || null;
     updated.trackingUrl = shiprocket.trackUrl || null;
@@ -1402,6 +1435,7 @@ export async function refreshTrackingForOrder(
       const flip = await tx.order.updateMany({
         where: {
           id: orderId,
+          awbNumber,
           status: { in: TRACKING_FORWARD_TRANSITIONS[mappedStatus] },
         },
         data: { status: mappedStatus },
@@ -1418,7 +1452,7 @@ export async function refreshTrackingForOrder(
       (order.status === "READY_TO_SHIP" || order.status === "SHIPROCKET_FAILED");
     if (order.shippedAt === null && shiprocket.pickupDate !== null && !neverLeft) {
       const flip = await tx.order.updateMany({
-        where: { id: orderId, shippedAt: null },
+        where: { id: orderId, awbNumber, shippedAt: null },
         data: { shippedAt: shiprocket.pickupDate },
       });
       if (flip.count > 0) {
@@ -1429,7 +1463,7 @@ export async function refreshTrackingForOrder(
     // Conditional: deliveredAt (same first-write-wins pattern).
     if (order.deliveredAt === null && shiprocket.deliveredDate !== null) {
       const flip = await tx.order.updateMany({
-        where: { id: orderId, deliveredAt: null },
+        where: { id: orderId, awbNumber, deliveredAt: null },
         data: { deliveredAt: shiprocket.deliveredDate },
       });
       if (flip.count > 0) {

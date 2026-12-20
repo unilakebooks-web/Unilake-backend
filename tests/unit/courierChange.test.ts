@@ -66,10 +66,7 @@ function matches(where: Row): boolean {
 }
 function write(data: Row) {
   for (const [key, value] of Object.entries(data)) {
-    row[key] =
-      value && typeof value === "object" && "push" in value
-        ? [...row[key], value.push]
-        : value;
+    row[key] = value;
   }
 }
 
@@ -161,6 +158,119 @@ describe("webhook after a courier change", () => {
       status: "READY_TO_SHIP",
       awbNumber: "NEW",
       trackingStatus: "PICKUP SCHEDULED",
+    });
+  });
+});
+
+describe("an order with no AWB yet", () => {
+  // Either our own "assign AWB" has not saved its answer yet, or it was assigned by hand.
+  it("is not treated as a courier change", async () => {
+    row = order({ awbNumber: null });
+    const result = await processShiprocketStatusUpdate(event());
+    expect(result).toEqual({ orderId: null, reason: "no_order" });
+    expect(row).toEqual(order({ awbNumber: null }));
+  });
+
+  it("applies the event when our own assignment saved the AWB meanwhile", async () => {
+    row = order({ awbNumber: null });
+    prismaMock.order.findFirst.mockImplementation(async ({ where }) => {
+      const found = matches(where) ? { ...row } : null;
+      // The assignment lands right after the order is matched by Shiprocket's id.
+      if (where.shiprocketOrderId) row.awbNumber = "NEW";
+      return found;
+    });
+    const result = await processShiprocketStatusUpdate(event());
+    expect(result).toEqual({ orderId: ORDER_ID, statusFlipped: true });
+    expect(row.replacedAwbNumbers).toEqual([]);
+  });
+});
+
+describe("a request that still holds the old AWB", () => {
+  /** The courier changes right after the order is read. */
+  const changeCourier = () => {
+    row.awbNumber = "NEW";
+    row.replacedAwbNumbers = ["OLD"];
+  };
+
+  it("cannot fail the order from a webhook", async () => {
+    prismaMock.order.findFirst.mockImplementationOnce(async () => {
+      const read = { ...row };
+      changeCourier();
+      return read;
+    });
+    const result = await processShiprocketStatusUpdate(
+      event({ awb: "OLD", current_status: "CANCELED" })
+    );
+    expect(result).toEqual({ orderId: ORDER_ID, statusFlipped: false });
+    expect(row).toMatchObject({
+      status: "READY_TO_SHIP",
+      trackingStatus: null,
+    });
+  });
+
+  it("cannot fail the order from Refresh tracking", async () => {
+    courierMock.getShipmentAwb.mockResolvedValue(null);
+    courierMock.trackByAwb.mockImplementation(async () => {
+      changeCourier();
+      return {
+        state: "tracked",
+        currentStatus: "CANCELED",
+        pickupDate: null,
+        deliveredDate: null,
+      };
+    });
+    await expect(refreshTrackingForOrder(ORDER_ID)).rejects.toThrow("changed");
+    expect(row).toMatchObject({
+      status: "READY_TO_SHIP",
+      trackingStatus: null,
+    });
+  });
+
+  it("is read again when the shipment lookup changed nothing", async () => {
+    courierMock.getShipmentAwb.mockImplementation(async () => {
+      changeCourier();
+      return null;
+    });
+    courierMock.trackByAwb.mockResolvedValue({ state: "pending" });
+    await refreshTrackingForOrder(ORDER_ID);
+    expect(courierMock.trackByAwb).toHaveBeenCalledWith({ awbCode: "NEW" });
+  });
+});
+
+describe("late scans after two courier changes", () => {
+  it("ignores an unknown AWB assigned before the stored one", async () => {
+    const over = {
+      awbNumber: "C",
+      awbGeneratedAt: new Date("2026-12-10T10:00:00Z"),
+    };
+    row = order(over);
+    await processShiprocketStatusUpdate(
+      event({ awb: "B", awb_assigned_date: "2026-12-09 10:00:00" })
+    );
+    expect(row).toEqual(order(over));
+  });
+
+  it("stores the assignment time of a newer AWB", async () => {
+    row = order({ awbGeneratedAt: new Date("2026-12-10T10:00:00Z") });
+    await processShiprocketStatusUpdate(
+      event({ awb_assigned_date: "2026-12-11 10:00:00" })
+    );
+    expect(row.awbNumber).toBe("NEW");
+    expect(row.awbGeneratedAt).toEqual(new Date("2026-12-11T10:00:00Z"));
+  });
+
+  it("lets Refresh return to an AWB marked as replaced", async () => {
+    row = order({ awbNumber: "B", replacedAwbNumbers: ["A", "C"] });
+    courierMock.getShipmentAwb.mockResolvedValue({
+      awbCode: "C",
+      courierName: "Courier C",
+      currentStatus: "",
+    });
+    courierMock.trackByAwb.mockResolvedValue({ state: "pending" });
+    await refreshTrackingForOrder(ORDER_ID);
+    expect(row).toMatchObject({
+      awbNumber: "C",
+      replacedAwbNumbers: ["A", "B"],
     });
   });
 });
