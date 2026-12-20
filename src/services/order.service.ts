@@ -151,6 +151,16 @@ export async function listUserOrders(userId: string) {
       .map((order) => order.orderSession.id)
   );
 
+  // Newest first: an unpaid order followed earlier in the list by another order of the same
+  // book is the one the customer started again from.
+  const laterComics = new Set<string>();
+  const startedAgain = new Set<string>();
+  for (const order of orders) {
+    const comicId = order.orderSession.comic.id;
+    if (order.status === "CREATED" && laterComics.has(comicId)) startedAgain.add(order.id);
+    if (order.status !== "CANCELLED") laterComics.add(comicId);
+  }
+
   return orders.map((order) => ({
     id: order.id,
     sessionId: order.orderSession.id,
@@ -161,7 +171,9 @@ export async function listUserOrders(userId: string) {
     coverType: order.coverType,
     amount: order.amount.toString(),
     currency: order.currency,
-    publicStatus: publicStatusOfOrder(order),
+    publicStatus: startedAgain.has(order.id)
+      ? notPaid(publicStatusOfOrder(order))
+      : publicStatusOfOrder(order),
     refund: customerRefund(order),
     cancellation: customerCancellation(order),
     // Set only when the courier cancelled, returned or lost the parcel.
@@ -173,6 +185,11 @@ export async function listUserOrders(userId: string) {
     pdfDeleted: !!order.pdfDeletedAt,
     paidAfterDeletion: !!order.paidAfterDeletionAt,
   }));
+}
+
+/** An older unpaid order reads "Not paid". The code stays, so it can still be paid. */
+function notPaid<T extends { label: string }>(status: T): T {
+  return { ...status, label: "Not paid" };
 }
 
 const CUSTOMER_REFUND_SELECT = {
@@ -246,6 +263,17 @@ export async function getUserOrder(orderId: string, userId: string) {
   const covers = await getUserGeneratedCovers(
     order.orderSession.filesDeletedAt ? [] : [order.orderSession.id]
   );
+  // The same rule as the list: a newer order of this book means this unpaid one was left behind.
+  const startedAgain =
+    order.status === "CREATED" &&
+    (await prisma.order.findFirst({
+      where: {
+        orderSession: { userId, comicId: order.orderSession.comic.id },
+        createdAt: { gt: order.createdAt },
+        status: { not: "CANCELLED" },
+      },
+      select: { id: true },
+    })) !== null;
 
   return {
     id: order.id,
@@ -259,7 +287,9 @@ export async function getUserOrder(orderId: string, userId: string) {
     couponCode: order.couponCode,
     discountAmount: order.discountAmount.toString(),
     listAmount: order.listAmount?.toString() ?? null,
-    publicStatus: publicStatusOfOrder(order),
+    publicStatus: startedAgain
+      ? notPaid(publicStatusOfOrder(order))
+      : publicStatusOfOrder(order),
     refund: customerRefund(order),
     cancellation: customerCancellation(order),
     shipmentIssue: toShipmentIssue(order),
