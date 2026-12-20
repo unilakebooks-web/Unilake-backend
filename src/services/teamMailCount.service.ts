@@ -1,7 +1,6 @@
 // How many team mails went out in an India day, kept in system_config (one row per day and counter). Apart
 // from teamMail.service.ts so that the email budget can read the count without pulling in the senders.
 import type { Prisma } from "../generated/prisma/client.js";
-import { prisma } from "../lib/prisma.js";
 import {
   TEAM_ENQUIRY_MAIL_DAILY_CAP,
   TEAM_MAIL_DAILY_CAP,
@@ -29,9 +28,14 @@ export async function countTeamMail(
 }
 
 /** Adds to a counter only if it stays within the cap. One statement, so two instances cannot both pass it. */
-async function addWithin(key: string, mails: number, cap: number) {
+async function addWithin(
+  db: Prisma.TransactionClient,
+  key: string,
+  mails: number,
+  cap: number
+) {
   if (mails > cap) return false;
-  const changed = await prisma.$executeRaw`
+  const changed = await db.$executeRaw`
     INSERT INTO "system_config" ("key", "value", "updatedAt")
     VALUES (${key}, ${String(mails)}, NOW())
     ON CONFLICT ("key") DO UPDATE
@@ -42,6 +46,7 @@ async function addWithin(key: string, mails: number, cap: number) {
 
 /** Books the mails before they are sent; false means today's limit is reached and nothing may be sent. */
 export async function reserveTeamMail(
+  db: Prisma.TransactionClient,
   mails: number,
   dayStart: Date,
   kind: "order" | "enquiry" | "summary"
@@ -50,6 +55,7 @@ export async function reserveTeamMail(
   if (
     kind === "enquiry" &&
     !(await addWithin(
+      db,
       `${TEAM_ENQUIRY_KEY_PREFIX}${date}`,
       mails,
       TEAM_ENQUIRY_MAIL_DAILY_CAP
@@ -58,6 +64,7 @@ export async function reserveTeamMail(
     return false;
   }
   return addWithin(
+    db,
     `${TEAM_MAIL_KEY_PREFIX}${date}`,
     mails,
     TEAM_MAIL_DAILY_CAP

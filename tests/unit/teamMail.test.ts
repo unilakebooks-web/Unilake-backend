@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const db = vi.hoisted(() => ({
   $executeRaw: vi.fn(),
+  $transaction: vi.fn(),
   order: { findUnique: vi.fn(), count: vi.fn() },
   contactEnquiry: { count: vi.fn() },
   systemConfig: {
@@ -19,6 +20,15 @@ const settings = vi.hoisted(() => ({
 }));
 const sendEmail = vi.hoisted(() => vi.fn());
 const attention = vi.hoisted(() => vi.fn());
+const used = vi.hoisted(() => vi.fn());
+const txRaw = vi.hoisted(() => vi.fn());
+
+vi.mock("../../src/services/reminder.service.js", () => ({
+  countBudgetUsed: used,
+}));
+vi.mock("../../src/services/reminderSettings.service.js", () => ({
+  getReminderSettings: async () => ({ dailyBudget: 30, reminderReserve: 10 }),
+}));
 
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: db }));
 vi.mock("../../src/lib/logger.js", () => ({
@@ -60,6 +70,19 @@ beforeEach(() => {
   settings.teamAlertEmails = ["a@example.test", "b@example.test"];
   sendEmail.mockResolvedValue({ messageId: "m" });
   db.$executeRaw.mockResolvedValue(1);
+  // The lock statement is kept apart, so db.$executeRaw counts the counter writes only.
+  db.$transaction.mockImplementation(async (run) => {
+    let locked = false;
+    return run({
+      ...db,
+      $executeRaw: (...args: unknown[]) => {
+        if (locked) return db.$executeRaw(...args);
+        locked = true;
+        return txRaw(...args);
+      },
+    });
+  });
+  used.mockResolvedValue({ reminders: 0, broadcast: 0, team: 0 });
   db.order.findUnique.mockResolvedValue(order);
   db.order.count.mockResolvedValue(0);
   db.contactEnquiry.count.mockResolvedValue(0);
@@ -113,6 +136,25 @@ describe("new order", () => {
     db.$executeRaw.mockResolvedValue(0);
     expect(await notifyTeamNewOrder(order.id, MORNING)).toBe(0);
     expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("never takes the reminder reserve or passes the daily budget", async () => {
+    used.mockResolvedValue({ reminders: 0, broadcast: 19, team: 0 });
+    expect(await notifyTeamNewOrder(order.id, MORNING)).toBe(0);
+    used.mockResolvedValue({ reminders: 25, broadcast: 0, team: 4 });
+    expect(await notifyTeamNewOrder(order.id, MORNING)).toBe(0);
+    expect(db.$executeRaw).not.toHaveBeenCalled();
+    used.mockResolvedValue({ reminders: 0, broadcast: 18, team: 0 });
+    expect(await notifyTeamNewOrder(order.id, MORNING)).toBe(2);
+  });
+
+  it("gives up on a send that never answers", async () => {
+    vi.useFakeTimers();
+    sendEmail.mockReturnValue(new Promise(() => {}));
+    const sending = notifyTeamNewOrder(order.id, MORNING);
+    await vi.advanceTimersByTimeAsync(2 * 8_000);
+    await expect(sending).resolves.toBe(0);
+    vi.useRealTimers();
   });
 
   it("does not throw when the mail service fails", async () => {

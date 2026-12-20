@@ -1083,6 +1083,7 @@ export async function getReminderStatus(now: Date = new Date()) {
       reserve: settings.reminderReserve,
       remindersToday: used.reminders,
       broadcastToday: used.broadcast,
+      teamToday: used.team,
     },
     dueNow,
     today: sentToday.map((row) => ({

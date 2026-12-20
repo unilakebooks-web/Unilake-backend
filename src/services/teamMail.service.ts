@@ -6,11 +6,18 @@ import { logger } from "../lib/logger.js";
 import { config } from "../config/env.js";
 import {
   TEAM_MAIL_COUNT_RETENTION_DAYS,
+  TEAM_MAIL_SEND_TIMEOUT_MS,
   TEAM_SUMMARY_HOUR,
 } from "../config/teamMail.js";
 import { istDayStart, istHour } from "../utils/reminderTime.js";
 import { sendTeamEmail } from "./notification.service.js";
 import { countOrdersNeedingAttention } from "./orderAttention.service.js";
+import { countBudgetUsed } from "./reminder.service.js";
+import { getReminderSettings } from "./reminderSettings.service.js";
+import {
+  CLAIM_TRANSACTION_OPTIONS,
+  EMAIL_CLAIM_LOCK_KEY,
+} from "../config/reminders.js";
 import {
   indiaDate,
   reserveTeamMail,
@@ -23,6 +30,42 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const recipients = (): string[] => config.teamAlertEmails ?? [];
 
+/**
+ * Books the mails only if they fit in what the day's email budget has left after the reminder reserve, and
+ * within the team's own caps. Under the lock the reminder and broadcast claims use, so the total is never passed.
+ */
+async function reserveFromSpareBudget(
+  mails: number,
+  dayStart: Date,
+  kind: "order" | "enquiry" | "summary"
+): Promise<boolean> {
+  const settings = await getReminderSettings();
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${EMAIL_CLAIM_LOCK_KEY}))`;
+    const used = await countBudgetUsed(tx, dayStart);
+    const spare =
+      settings.dailyBudget -
+      Math.max(settings.reminderReserve, used.reminders) -
+      used.broadcast -
+      used.team;
+    return mails <= spare && reserveTeamMail(tx, mails, dayStart, kind);
+  }, CLAIM_TRANSACTION_OPTIONS);
+}
+
+/** True if the mail went out in time. A send given up on stays counted: it may still arrive. */
+async function sendInTime(
+  ...mail: Parameters<typeof sendTeamEmail>
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), TEAM_MAIL_SEND_TIMEOUT_MS);
+  });
+  const result = await Promise.race([sendTeamEmail(...mail), timedOut]);
+  clearTimeout(timer);
+  if (!result) logger.warn("[Team mail] send timed out");
+  return result?.sent === true;
+}
+
 /** Sends one mail to each team address, within the day's limit. Returns how many were sent. */
 async function sendToTeam(
   kind: "order" | "enquiry" | "summary",
@@ -33,15 +76,17 @@ async function sendToTeam(
   linkLabel: string
 ): Promise<number> {
   const to = recipients();
-  if (!(await reserveTeamMail(to.length, istDayStart(now), kind))) {
-    logger.warn({ kind }, "[Team mail] daily limit reached, nothing sent");
+  if (!(await reserveFromSpareBudget(to.length, istDayStart(now), kind))) {
+    logger.warn(
+      { kind, mails: to.length },
+      "[Team mail] skipped, no room in today's limits"
+    );
     return 0;
   }
   const link = { href: `${config.frontendUrl}${path}`, label: linkLabel };
   let sent = 0;
   for (const address of to) {
-    const result = await sendTeamEmail(address, subject, rows, link);
-    if (result.sent) sent += 1;
+    if (await sendInTime(address, subject, rows, link)) sent += 1;
   }
   return sent;
 }
