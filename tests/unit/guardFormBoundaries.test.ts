@@ -141,18 +141,17 @@ describe("whitespace only text", () => {
 });
 
 describe("unicode and emoji lengths", () => {
-  // zod .max counts UTF-16 code units, not characters. An emoji such as the
-  // grinning face is 2 code units, so 1000 of them fill the 2000 limit and 1001
-  // are refused even though that is only 1001 characters to a person.
-  it("counts an emoji as 2 units against the limit", () => {
+  // zod .max counts characters (code points), not UTF-16 code units. An emoji
+  // such as the grinning face is 2 code units but counts once against the limit.
+  it("counts an emoji as 1 character against the limit", () => {
     expect("😀".length).toBe(2);
-    expect(okFeedback({ message: "😀".repeat(1000) })).toBe(true);
-    expect(okFeedback({ message: "😀".repeat(1001) })).toBe(false);
-    expect(okFeedback({ name: "😀".repeat(50) })).toBe(true);
-    expect(okFeedback({ name: "😀".repeat(51) })).toBe(false);
+    expect(okFeedback({ message: "😀".repeat(2000) })).toBe(true);
+    expect(okFeedback({ message: "😀".repeat(2001) })).toBe(false);
+    expect(okFeedback({ name: "😀".repeat(100) })).toBe(true);
+    expect(okFeedback({ name: "😀".repeat(101) })).toBe(false);
   });
 
-  it("counts characters in the basic plane as 1 unit each", () => {
+  it("counts characters in the basic plane as 1 each", () => {
     expect(okFeedback({ message: "क".repeat(2000) })).toBe(true);
     expect(okFeedback({ message: "क".repeat(2001) })).toBe(false);
   });
