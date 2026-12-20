@@ -1503,6 +1503,30 @@ export async function trackByAwb(
 }
 
 
+/**
+ * The AWB a shipment has now, via GET /courier/track/shipment/{shipment_id}. The shipment id stays
+ * when the courier is changed, so this finds the new AWB when no webhook told us. Null when the reply
+ * names none.
+ */
+export async function getShipmentAwb(shipmentId: string): Promise<{
+  awbCode: string;
+  courierName: string;
+  currentStatus: string;
+} | null> {
+  const raw = (await shiprocketFetch(
+    `/courier/track/shipment/${encodeURIComponent(shipmentId)}`,
+    { method: "GET", errorCode: "SHIPROCKET_TRACK_FAILED" }
+  )) as TrackByAwbRawResponse;
+
+  const track = raw.tracking_data?.shipment_track?.[0];
+  if (!track?.awb_code) return null;
+  return {
+    awbCode: String(track.awb_code),
+    courierName: track.courier_name ?? "",
+    currentStatus: track.current_status ?? "",
+  };
+}
+
 // ============================================================
 // ADDRESS CHANGE (admin edits the delivery address of an order)
 // ============================================================

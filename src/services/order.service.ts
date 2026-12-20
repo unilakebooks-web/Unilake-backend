@@ -249,6 +249,9 @@ export async function getUserOrder(orderId: string, userId: string) {
     trackingStatus: order.trackingStatus,
     courierName: order.courierName,
     awbNumber: order.awbNumber,
+    // No link once the order is cancelled or the courier reports a problem with the parcel.
+    trackingUrl:
+      order.status === "CANCELLED" || toShipmentIssue(order) ? null : order.trackingUrl,
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
     photoDeleted: !!order.orderSession.photoDeletedAt,

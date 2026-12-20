@@ -572,6 +572,9 @@ model Order {
   isInternational      Boolean   @default(false)
   trackingUrl          String?
 
+  // AWBs this order had before the courier was changed. A late scan of one of them must not move the order.
+  replacedAwbNumbers String[] @default([])
+
   // Real package dimensions (admin-entered at packaging)
   finalLength  Float?
   finalBreadth Float?
