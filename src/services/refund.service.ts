@@ -181,11 +181,14 @@ export async function recordRefundsFromRazorpay(
  * new. When Razorpay cannot be asked, nothing is recorded; sending looks again and does not send
  * without that answer.
  */
-export async function syncRefundsBeforeAction(order: {
-  id: string;
-  currency: string;
-  razorpayPaymentId: string | null;
-}): Promise<number> {
+export async function syncRefundsBeforeAction(
+  order: {
+    id: string;
+    currency: string;
+    razorpayPaymentId: string | null;
+  },
+  requireAnswer = false
+): Promise<number> {
   const paymentId = order.razorpayPaymentId;
   if (!paymentId) return 0;
   let listed: RazorpayRefund[];
@@ -196,6 +199,11 @@ export async function syncRefundsBeforeAction(order: {
       { err, orderId: order.id },
       "[Refunds] Could not list the refunds at Razorpay"
     );
+    if (requireAnswer) {
+      throw new ConflictError(
+        "Razorpay could not be reached to check its refunds. Try again in a few minutes."
+      );
+    }
     return 0;
   }
   return recordRefundsFromRazorpay({ ...order, paymentId }, listed);
@@ -700,6 +708,18 @@ export async function recordManualRefund(
   input: ManualRefundInput,
   adminId: string
 ) {
+  // A refund made in the Razorpay dashboard may not be known here yet, and recording it
+  // again by hand would count the same money twice.
+  const known = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: { id: true, currency: true, razorpayPaymentId: true },
+  });
+  if (known && (await syncRefundsBeforeAction(known, true)) > 0) {
+    throw new ConflictError(
+      "A refund made at Razorpay was found and recorded. Reload the page and check what is left."
+    );
+  }
+
   const row = await prisma.$transaction(async (tx) => {
     await lockOrder(tx, orderId);
     const order = await tx.order.findUnique({ where: { id: orderId } });

@@ -950,13 +950,19 @@ describe("a refund paid outside Razorpay", () => {
 
   it("counts at once and is never sent to Razorpay", async () => {
     paid();
-    fetchFake.mockClear();
     const { refund } = await record("100");
     expect(refund).toMatchObject({ source: "MANUAL", status: "PROCESSED" });
     expect(refund.reason).toBe(`UPI, reference U1: ${reason}`);
     expect(order().refundedAmount.toFixed(2)).toBe("100.00");
     await sweepRefunds(later());
-    expect(fetchFake).not.toHaveBeenCalled();
+    expect(razorpayFake.posts).toHaveLength(0);
+  });
+
+  it("is not recorded while the refunds at Razorpay cannot be listed", async () => {
+    paid();
+    razorpayFake.listDown = true;
+    await expect(record("100")).rejects.toThrow("could not be reached");
+    expect(db.refunds).toHaveLength(0);
   });
 
   it("refuses a repeated submit and more than is left", async () => {

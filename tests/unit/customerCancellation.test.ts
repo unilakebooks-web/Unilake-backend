@@ -114,6 +114,7 @@ describe("the customer's cancelled order", () => {
       failureReason: true,
       closedAt: true,
       closedById: true,
+      source: true,
     };
     expect(prismaMock.order.findMany.mock.calls[0]![0].select.refunds).toEqual({
       select,
