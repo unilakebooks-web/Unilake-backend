@@ -182,6 +182,7 @@ export const MASTER_ROUTES: string[] = [
   // Cancel and refund move money: Master-only.
   "POST /orders/:orderId/cancel",
   "POST /orders/:orderId/refund",
+  "POST /orders/:orderId/manual-refund",
   "POST /orders/:orderId/refunds/:refundId/close",
   // Sample books spend generation credits: Master-only.
   "GET /samples",

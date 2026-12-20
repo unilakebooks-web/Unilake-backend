@@ -180,6 +180,7 @@ const CUSTOMER_REFUND_SELECT = {
   failureReason: true,
   closedAt: true,
   closedById: true,
+  source: true,
 } as const;
 
 /**
