@@ -20,6 +20,7 @@ function matches(row: Row, where: Row = {}): boolean {
   return Object.entries(where).every(([key, want]) => {
     const value = row[key];
     if (key === "OR") return (want as Row[]).some((w) => matches(row, w));
+    if (key === "AND") return (want as Row[]).every((w) => matches(row, w));
     if (want === null) return value === null || value === undefined;
     if (want instanceof Date) return value?.getTime() === want.getTime();
     if (want instanceof Prisma.Decimal) return value?.eq(want);
@@ -28,6 +29,7 @@ function matches(row: Row, where: Row = {}): boolean {
       if ("notIn" in want) return !want.notIn.includes(value);
       if ("has" in want) return (value ?? []).includes(want.has);
       if ("lt" in want) return value < want.lt;
+      if ("gt" in want) return value > want.gt;
       if ("not" in want) return value !== want.not;
     }
     return value === want;

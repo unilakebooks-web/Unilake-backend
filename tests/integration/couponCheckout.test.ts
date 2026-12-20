@@ -45,6 +45,8 @@ import {
   reserveCouponInTx,
   type PricedCoupon,
 } from "../../src/services/couponCheckout.service.js";
+import { cancelAndOpenRefundInTx } from "../../src/services/refund.service.js";
+import { COUPON_LIMIT_CANCEL_REASON } from "../../src/config/refunds.js";
 import {
   COUPON_TRANSACTION_OPTIONS,
   FAILED_COUPON_ATTEMPT_WINDOW_SECONDS,
@@ -914,6 +916,40 @@ describe("redeemCouponInTx and releaseCouponInTx", () => {
     await prisma.$transaction((tx) => redeemCouponInTx(tx, ob.orderId));
     expect(await status(oa.orderId)).toBe("REDEEMED");
     expect(await status(ob.orderId)).toBe("RELEASED");
+  });
+
+  it("refuses a lapsed reservation when the last use is gone, and the order can be cancelled with a refund recorded", async () => {
+    const c = await createCoupon(make({ usageLimit: 1 }), ADMIN);
+    const late = await makeUser("late-over");
+    const first = await makeUser("late-first");
+    const { orderId } = await makeOrder(late);
+    const other = await makeOrder(first);
+    await redemption(c.id, first, other.orderId, "REDEEMED");
+    await redemption(
+      c.id,
+      late,
+      orderId,
+      "RESERVED",
+      new Date(Date.now() - 3 * 60 * 60 * 1000)
+    );
+    await prisma.order.update({
+      where: { id: orderId },
+      data: { status: "PAID", razorpayPaymentId: `pay_${MARK}_late` },
+    });
+
+    const refund = await prisma.$transaction(async (tx) => {
+      expect(await redeemCouponInTx(tx, orderId)).toBe("over_limit");
+      return cancelAndOpenRefundInTx(tx, orderId, COUPON_LIMIT_CANCEL_REASON);
+    }, COUPON_TRANSACTION_OPTIONS);
+
+    expect(await status(orderId)).toBe("RELEASED");
+    expect(refund).toMatchObject({ status: "REQUESTED", source: "ADMIN" });
+    const order = await prisma.order.findUniqueOrThrow({
+      where: { id: orderId },
+    });
+    expect(order.status).toBe("CANCELLED");
+    expect(refund!.amount.toString()).toBe(order.amount.toString());
+    await prisma.orderRefund.deleteMany({ where: { orderId } });
   });
 
   it("does nothing for an order without a coupon, and is safe to repeat", async () => {

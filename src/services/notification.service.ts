@@ -2,6 +2,7 @@ import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { sendEmail, emailDomain } from "../lib/email.js";
 import { config } from "../config/env.js";
+import { RESERVATION_WINDOW_MINUTES } from "../config/coupon.js";
 
 // ============================================================
 // NOTIFICATION SERVICE - Layer 3
@@ -865,11 +866,15 @@ function renderRefundBody(
 }
 
 /** Where the money stands when an order is cancelled. */
-export type CancelledRefund =
+export type CancelledRefund = (
   | { state: "started"; amount: string }
   | { state: "waiting" }
   | { state: "refunded"; amount: string }
-  | { state: "none" };
+  | { state: "none" }
+) & {
+  /** Cancelled by the system: paid after the coupon hold ran out, with no use left. */
+  couponLimit?: boolean;
+};
 
 function renderCancelledBody(
   args: BodyArgs & { refund: CancelledRefund; reference: string }
@@ -877,6 +882,11 @@ function renderCancelledBody(
   const lines = [
     `Your order for ${escapeHtml(kids(args.childName))} personalized book has been cancelled.`,
   ];
+  if (args.refund.couponLimit) {
+    lines.push(
+      `Your coupon was held for ${RESERVATION_WINDOW_MINUTES} minutes. Your payment arrived after that, when the coupon had no uses left, so we could not make the book at the discounted price and are returning your payment in full. You are welcome to create a new preview and order again.`
+    );
+  }
   if (args.refund.state === "started") {
     lines.push(
       `We have started your refund of <strong>${escapeHtml(args.refund.amount)}</strong>. It goes back to the way you paid and usually reaches your account in 5 to 7 working days.`
@@ -900,8 +910,9 @@ function renderCancelledBody(
 }
 
 /**
- * An admin cancelled the order. Caller: refund.service, once per order (after the guarded
- * cancelNotifiedAt write), fire-and-forget.
+ * An order was cancelled, by an admin or because it was paid too late for its coupon.
+ * Caller: refund.service, once per order (after the guarded cancelNotifiedAt write),
+ * fire-and-forget.
  */
 export async function notifyOrderCancelled(
   orderId: string,

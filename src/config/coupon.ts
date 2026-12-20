@@ -34,10 +34,10 @@ export const MAX_BULK_COUPONS = 100;
 // counting against the limits once it is older than this, with no background
 // job: the same query that enforces the limits simply ignores stale ones.
 //
-// A Razorpay order stays payable long after this (a test order was still
-// payable after 58 minutes), so a customer can still pay a lapsed reservation.
-// That payment is always honoured and counts as redeemed; the limit can
-// therefore be exceeded by the few who pay late.
+// A Razorpay order stays payable long after this and cannot be cancelled or
+// given an expiry, so a customer can still pay a lapsed reservation. That
+// payment is honoured while the coupon's limits still have room. If they are
+// full by then, the order is cancelled and refunded in full, with an email.
 export const RESERVATION_WINDOW_MINUTES = 60;
 
 // Options for the one transaction that reserves a coupon use. Waiting on the
