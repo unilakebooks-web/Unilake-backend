@@ -10,6 +10,7 @@ import { purgePaymentMessages } from "./paymentMessagePurge.service.js";
 import { recheckErasedFolders, sweepDataErasure } from "./dataErasure.service.js";
 import { sendDailyTeamSummary } from "./teamMail.service.js";
 import { sweepRefunds } from "./refund.service.js";
+import { sweepExtraPaymentRefunds } from "./extraPayment.service.js";
 import { config } from "../config/env.js";
 import { logger } from "../lib/logger.js";
 
@@ -36,6 +37,7 @@ const SWEEPS: { name: string; run: () => Promise<number> }[] = [
   { name: "sample books", run: sweepSampleSessions },
   // Money owed to customers: sends refunds that got no clear answer and checks unpaid ones.
   { name: "refunds", run: () => sweepRefunds() },
+  { name: "replaced payment refunds", run: () => sweepExtraPaymentRefunds() },
   // Before the email sweeps on purpose: it carries a privacy promise and must never wait behind them. It has its own
   // 30 second budget and throws only when something changed for the worse (a pause, a failed item, a stopped run).
   { name: "data deletion", run: sweepDataDeletion },

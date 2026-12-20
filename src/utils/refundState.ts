@@ -44,6 +44,40 @@ export const belowMinimumRefund = (amount: Prisma.Decimal, currency: string) =>
 export const isOpenRefund = (refund: { status: string }) =>
   refund.status === "REQUESTED" || refund.status === "PENDING";
 
+/** Where the money of a cancelled order stands, for the customer's screen. ⚠️ Shown by the frontend. */
+export type CancellationRefund =
+  /** All that can be sent back is on its way or paid. */
+  | "sent"
+  /** Recorded and being sent right now: the screen keeps looking. */
+  | "sending"
+  /** Tried without success, or waiting for the team. */
+  | "delayed"
+  /** A failed refund the team closed as settled another way. */
+  | "settled";
+
+export function cancellationRefund(order: {
+  amount: Prisma.Decimal;
+  refundedAmount: Prisma.Decimal;
+  currency: string;
+  refunds: {
+    status: string;
+    failureReason: string | null;
+    closedAt: Date | null;
+    closedById: string | null;
+  }[];
+}): CancellationRefund {
+  if (order.refundedAmount.gte(order.amount)) return "sent";
+  const waiting = order.refunds.filter((r) => r.status === "REQUESTED");
+  // No answer of any kind is recorded yet, so nothing has gone wrong.
+  if (waiting.some((r) => !r.failureReason)) return "sending";
+  if (waiting.length || order.refunds.some((r) => r.status === "FAILED" && !r.closedAt))
+    return "delayed";
+  if (order.refunds.some((r) => r.closedById)) return "settled";
+  return belowMinimumRefund(order.amount.minus(order.refundedAmount), order.currency)
+    ? "sent"
+    : "delayed";
+}
+
 /** A refund row as the admin screens get it. */
 export function refundView(row: OrderRefund) {
   return {

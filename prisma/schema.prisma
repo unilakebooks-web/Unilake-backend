@@ -851,6 +851,36 @@ model OrderRefund {
   @@map("order_refunds")
 }
 
+// A captured payment on a Razorpay order that had been replaced (the coupon changed after checkout
+// started). It is never part of the order's sale, so it is sent back in full and kept out of the
+// order's own refunds. One row per payment, so it can never be sent back twice.
+model ExtraPaymentRefund {
+  id      String @id @default(uuid())
+  orderId String // no foreign key on purpose
+
+  razorpayPaymentId String  @unique
+  razorpayOrderId   String
+  razorpayRefundId  String? @unique
+
+  amount   Int // the whole payment, in the currency's smallest unit
+  currency String
+  status   RefundStatus @default(REQUESTED)
+
+  failureReason     String?
+  notifiedAt        DateTime? // the customer was told the refund is on its way
+  delayedNotifiedAt DateTime? // the customer and the team were told it has not gone through yet
+  // A failed one an admin closed as settled another way, as on order_refunds.
+  closedAt          DateTime?
+  closedById        String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([orderId])
+  @@index([status, updatedAt])
+  @@map("extra_payment_refunds")
+}
+
 model WebhookEvent {
   id      String  @id @default(uuid())
   orderId String?

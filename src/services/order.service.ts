@@ -20,6 +20,7 @@ import {
   toShipmentIssue,
 } from "../utils/courierOutcome.js";
 import { printPdfLink } from "./printPdf.service.js";
+import { fromSmallestUnit } from "./refund.service.js";
 
 /**
  * List all orders belonging to a user, most recent first.
@@ -672,6 +673,14 @@ export async function getAdminOrderDetail(orderId: string) {
     throw new NotFoundError("Order not found");
   }
 
+  // Only an order whose coupon changed during checkout can have these.
+  const replacedPaymentRefunds = order.supersededRazorpayOrderIds?.length
+    ? await prisma.extraPaymentRefund.findMany({
+        where: { orderId: order.id },
+        orderBy: { createdAt: "asc" },
+      })
+    : [];
+
   return {
     id: order.id,
     createdAt: order.createdAt,
@@ -790,6 +799,16 @@ export async function getAdminOrderDetail(orderId: string) {
       : pickGeneratedCover(order.orderSession.pageVersions),
 
     webhookEvents: order.webhookEvents,
+
+    // ⚠️ Read by the frontend's payment notice (app/types/order.ts).
+    replacedPaymentRefunds: replacedPaymentRefunds.map((r) => ({
+      id: r.id,
+      closedAt: r.closedAt ?? null,
+      razorpayPaymentId: r.razorpayPaymentId,
+      amount: fromSmallestUnit(r.amount, r.currency).toFixed(2),
+      currency: r.currency,
+      status: r.status,
+    })),
 
     // Delivery address edits: whether one is allowed now (and why not), and the
     // history with the sync state of each change.

@@ -81,6 +81,30 @@ export function refundAttentionWhere(
   }
 }
 
+/** Orders with a refund of a replaced payment that failed, or has waited too long. */
+async function replacedPaymentOrders(
+  status: "REQUESTED" | "FAILED",
+  now: Date
+): Promise<string[]> {
+  const rows = await prisma.extraPaymentRefund.findMany({
+    where: {
+      status,
+      ...(status === "FAILED" && { closedById: null }),
+      ...(status === "REQUESTED" && {
+        createdAt: { lt: new Date(now.getTime() - REFUND_WAITING_MINUTES * 60 * 1000) },
+      }),
+    },
+    select: { orderId: true },
+  });
+  return rows.map((row) => row.orderId);
+}
+
+const orAlso = (
+  where: Prisma.OrderWhereInput,
+  orderIds: string[]
+): Prisma.OrderWhereInput =>
+  orderIds.length === 0 ? where : { OR: [where, { id: { in: orderIds } }] };
+
 /**
  * The filter above, without cancelled orders whose unrefunded rest is too small for Razorpay:
  * nobody can act on those. One with an open failed refund stays, so that it can be closed.
@@ -90,6 +114,9 @@ async function actionableWhere(
   now: Date
 ): Promise<Prisma.OrderWhereInput> {
   const where = refundAttentionWhere(key, now);
+  if (key === "refundWaiting") {
+    return orAlso(where, await replacedPaymentOrders("REQUESTED", now));
+  }
   if (key !== "refundMissing") return where;
   const tooSmall = await prisma.$queryRaw<{ id: string }[]>`
     SELECT o."id" FROM "orders" o
@@ -100,8 +127,12 @@ async function actionableWhere(
         SELECT 1 FROM "order_refunds" r
         WHERE r."orderId" = o."id" AND r."status" = 'FAILED' AND r."closedAt" IS NULL
       )`;
-  if (tooSmall.length === 0) return where;
-  return { ...where, id: { notIn: tooSmall.map((order) => order.id) } };
+  return orAlso(
+    tooSmall.length === 0
+      ? where
+      : { ...where, id: { notIn: tooSmall.map((order) => order.id) } },
+    await replacedPaymentOrders("FAILED", now)
+  );
 }
 
 export async function countRefundAttention(

@@ -14,6 +14,7 @@ import {
 } from "../lib/razorpayRefunds.js";
 import {
   CANCEL_MAIL_RETRY_AFTER_MS,
+  COUPON_LIMIT_CANCEL_REASON,
   MIN_INR_REFUND,
   OPEN_DISPUTE_STATUSES,
   REFUND_CHECK_AFTER_MS,
@@ -218,7 +219,8 @@ export async function openRefundInTx(
   request: {
     amount?: Prisma.Decimal;
     reason: string;
-    adminId: string;
+    /** Left out for a refund the system opens by itself. */
+    adminId?: string;
     skipBelowMinimum?: boolean;
   }
 ): Promise<OrderRefund | null> {
@@ -253,7 +255,8 @@ export async function openRefundInTx(
     );
   }
   const amount = request.amount ?? left;
-  if (amount.decimalPlaces() > Math.min(2, currencyExponent(order.currency))) {
+  // Only a typed amount: "everything" is what was paid, however the order's amount is written.
+  if (request.amount && amount.decimalPlaces() > Math.min(2, currencyExponent(order.currency))) {
     throw new ValidationError(
       `The amount has too many decimal places for ${order.currency}`
     );
@@ -280,6 +283,40 @@ export async function openRefundInTx(
       requestedById: request.adminId,
     },
   });
+}
+
+/**
+ * For a payment that must not be accepted: cancels the order just marked paid and records the
+ * refund of all of it, in the payment's own transaction, so no book is ever made for it. The
+ * caller holds the order's lock and sends the refund after the commit.
+ */
+export async function cancelAndOpenRefundInTx(
+  tx: Tx,
+  orderId: string,
+  reason: string
+): Promise<OrderRefund | null> {
+  const cancelledAt = new Date();
+  const order = await tx.order.update({
+    where: { id: orderId },
+    data: {
+      status: "CANCELLED",
+      cancelRequestedAt: cancelledAt,
+      cancelledAt,
+      cancelReason: reason,
+    },
+  });
+  try {
+    return await openRefundInTx(tx, order, { reason, skipBelowMinimum: true });
+  } catch (err) {
+    // A refund that may not be opened must not undo the record of the payment. The order stays
+    // cancelled and unrefunded, which puts it on the attention list. Database errors still roll back.
+    if (!(err instanceof AppError)) throw err;
+    logger.error(
+      { err, orderId },
+      "[Refunds] No refund could be opened for this cancelled order, admin follow-up needed"
+    );
+    return null;
+  }
 }
 
 /** The statuses a row may move to from each status: never backwards. */
@@ -381,7 +418,8 @@ export async function emailCancellationOnce(orderId: string): Promise<void> {
     refund = { state: "started", amount: money(accepted.amount) };
   } else if (
     order.refundedAmount.lt(order.amount) &&
-    order.refunds.length > 0 &&
+    // A system cancellation always owes the money back, with or without a row for it yet.
+    (order.refunds.length > 0 || order.cancelReason === COUPON_LIMIT_CANCEL_REASON) &&
     // A rest too small to refund is not on its way, so none is announced.
     !belowMinimumRefund(
       order.amount.minus(order.refundedAmount),
@@ -392,6 +430,7 @@ export async function emailCancellationOnce(orderId: string): Promise<void> {
   } else if (order.refundedAmount.gt(0)) {
     refund = { state: "refunded", amount: money(order.refundedAmount) };
   }
+  if (order.cancelReason === COUPON_LIMIT_CANCEL_REASON) refund.couponLimit = true;
   notifyOrderCancelled(orderId, refund).catch((err) => {
     logger.error(
       { err, orderId },
@@ -656,7 +695,7 @@ export async function closeFailedRefund(
   const row = await prisma.orderRefund.findFirst({
     where: { id: refundId, orderId },
   });
-  if (!row) throw new NotFoundError("Refund not found");
+  if (!row) return closeFailedReplacedRefund(orderId, refundId, reason, adminId);
   const { count } = await prisma.orderRefund.updateMany({
     where: { id: refundId, status: "FAILED", closedById: null },
     data: {
@@ -678,6 +717,43 @@ export async function closeFailedRefund(
     where: { id: refundId },
   });
   return { orderId, refund: refundView(closed) };
+}
+
+/** The same for the refund of a payment made in a replaced payment window (its own table). */
+async function closeFailedReplacedRefund(
+  orderId: string,
+  refundId: string,
+  reason: string,
+  adminId: string
+) {
+  const row = await prisma.extraPaymentRefund.findFirst({
+    where: { id: refundId, orderId },
+  });
+  if (!row) throw new NotFoundError("Refund not found");
+  const { count } = await prisma.extraPaymentRefund.updateMany({
+    where: { id: refundId, status: "FAILED", closedById: null },
+    data: {
+      closedAt: new Date(),
+      closedById: adminId,
+      failureReason: `${row.failureReason ?? "Failed"} | Closed: ${reason}`,
+    },
+  });
+  if (count !== 1) {
+    throw new ConflictError(
+      "Only a failed refund that is still open can be closed."
+    );
+  }
+  logger.info(
+    { orderId, refundId, adminId },
+    "[Refunds] Failed refund of a replaced payment closed by an admin"
+  );
+  const closed = await prisma.extraPaymentRefund.findUniqueOrThrow({
+    where: { id: refundId },
+  });
+  return {
+    orderId,
+    refund: { id: closed.id, status: closed.status, closedAt: closed.closedAt },
+  };
 }
 
 /**

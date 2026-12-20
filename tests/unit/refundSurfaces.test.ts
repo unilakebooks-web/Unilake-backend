@@ -18,6 +18,7 @@ const prismaMock = vi.hoisted(() => ({
   feedback: { count: vi.fn() },
   contactEnquiry: { count: vi.fn() },
   couponRedemption: { updateMany: vi.fn() },
+  extraPaymentRefund: { findMany: vi.fn(async (): Promise<{ orderId: string }[]> => []) },
   $transaction: vi.fn(),
   $queryRaw: vi.fn(),
   $executeRaw: vi.fn(),
@@ -61,8 +62,7 @@ import { createShipmentForSession } from "../../src/services/shiprocket.service.
 import {
   countRefundAttention,
   listRefundAttention,
-  refundAttentionWhere,
-} from "../../src/services/refundAttention.service.js";
+  refundAttentionWhere } from "../../src/services/refundAttention.service.js";
 import { getStatsSummary } from "../../src/services/stats.service.js";
 import { buildCustomerList } from "../../src/services/customer.service.js";
 import { notifyOrderCancelled } from "../../src/services/notification.service.js";
@@ -207,6 +207,49 @@ describe("the refund attention list", () => {
       amount: "10",
       refundedAmount: "4",
       comicTitle: "T",
+    });
+  });
+});
+
+describe("refunds of replaced payments on the attention list", () => {
+  const now = new Date("2027-01-10T10:00:00Z");
+  const wheres = async () => {
+    prismaMock.$queryRaw.mockResolvedValue([]);
+    prismaMock.order.count.mockResolvedValue(0);
+    await countRefundAttention(now);
+    return prismaMock.order.count.mock.calls.map((c) => c[0].where);
+  };
+  const holding = (status: string, orderId: string) =>
+    prismaMock.extraPaymentRefund.findMany.mockImplementation((async ({ where }: any) =>
+      where.status === status ? [{ orderId }] : []) as never);
+
+  it.each([
+    ["FAILED", "refundMissing"],
+    ["REQUESTED", "refundWaiting"],
+  ])("lists the order of a %s one under %s", async (status, key) => {
+    holding(status, "o-extra");
+    const all = await wheres();
+    const listed = all.filter((w) => JSON.stringify(w).includes("o-extra"));
+    expect(listed).toHaveLength(1);
+    expect(listed[0]).toMatchObject({ OR: [expect.anything(), { id: { in: ["o-extra"] } }] });
+    // Under the right heading: the other half of the filter is that list's own.
+    const own = JSON.stringify(listed[0]);
+    expect(own).toContain(key === "refundMissing" ? "refundedAmount" : "REQUESTED");
+  });
+
+  it("leaves out a failed one an admin closed", async () => {
+    await wheres();
+    expect(prismaMock.extraPaymentRefund.findMany).toHaveBeenCalledWith({
+      where: { status: "FAILED", closedById: null },
+      select: { orderId: true },
+    });
+  });
+
+  it("counts a waiting one only once it has waited", async () => {
+    await wheres();
+    expect(prismaMock.extraPaymentRefund.findMany).toHaveBeenCalledWith({
+      where: { status: "REQUESTED", createdAt: { lt: new Date("2027-01-10T09:45:00Z") } },
+      select: { orderId: true },
     });
   });
 });

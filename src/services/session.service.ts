@@ -1,4 +1,4 @@
-import { isCancelLocked } from "../utils/refundState.js";
+import { isCancelLocked, cancellationRefund } from "../utils/refundState.js";
 import { prisma } from "../lib/prisma.js";
 import {
   ConflictError,
@@ -605,6 +605,13 @@ export const getOrderSessionId = async (sessionId: string) => {
           status: true,
           pdfDeletedAt: true,
           paidAfterDeletionAt: true,
+          // What the customer's screen says about a cancellation or a refunded extra payment.
+          id: true,
+          refundedAmount: true,
+          supersededRazorpayOrderIds: true,
+          refunds: {
+            select: { status: true, failureReason: true, closedAt: true, closedById: true },
+          },
         },
       },
     },
@@ -703,6 +710,14 @@ export const getOrderSessionId = async (sessionId: string) => {
     (session.expiresAt < new Date() &&
       !EXPIRY_EXEMPT_STATUSES.includes(session.status));
 
+  // Only an order whose coupon changed during checkout can have such a payment.
+  const extraRefunds = session.order?.supersededRazorpayOrderIds?.length
+    ? await prisma.extraPaymentRefund.findMany({
+        where: { orderId: session.order.id },
+        select: { razorpayPaymentId: true },
+      })
+    : [];
+
   return {
     id: session.id,
     comicId: session.comicId,
@@ -734,6 +749,12 @@ export const getOrderSessionId = async (sessionId: string) => {
     comic: session.comic,
     pages,
     coupon: couponSummary(session.order),
+    // ⚠️ Both are shown by the frontend (app/types/session.ts).
+    cancellation:
+      session.order?.status === "CANCELLED"
+        ? { refund: cancellationRefund(session.order) }
+        : null,
+    refundedPaymentIds: extraRefunds.map((r) => r.razorpayPaymentId),
   };
 };
 

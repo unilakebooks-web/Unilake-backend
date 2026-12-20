@@ -49,3 +49,10 @@ export const UNKNOWN_REFUND_REASON =
 
 /** How long a courier booking that could not be cancelled stays on the attention list. */
 export const COURIER_BOOKING_LISTED_DAYS = 30;
+
+/**
+ * Cancel reason of an order paid after its coupon hold ran out, when the coupon had no use left.
+ * The customer's email explains the cancellation when the order carries exactly this text.
+ */
+export const COUPON_LIMIT_CANCEL_REASON =
+  "Paid after the coupon hold ran out and the coupon had reached its limit, refunded automatically";

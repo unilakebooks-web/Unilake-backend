@@ -86,6 +86,9 @@ export function redactSessionDetails<T extends { userId?: string | null }>(
   for (const field of HIDDEN_SESSION_FIELDS) {
     if (field in copy) copy[field] = null;
   }
+  // Others learn that an order was cancelled, so their screen stops waiting, but nothing about the money.
+  if (copy.cancellation) copy.cancellation = {};
+  if ("refundedPaymentIds" in copy) copy.refundedPaymentIds = [];
   copy.detailsHidden = true;
   return copy as T & { detailsHidden?: true };
 }

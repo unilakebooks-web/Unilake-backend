@@ -61,6 +61,9 @@ vi.mock("../../src/services/teamMail.service.js", () => ({
 vi.mock("../../src/services/refund.service.js", () => ({
   sweepRefunds: vi.fn().mockResolvedValue(0),
 }));
+vi.mock("../../src/services/extraPayment.service.js", () => ({
+  sweepExtraPaymentRefunds: vi.fn().mockResolvedValue(0),
+}));
 vi.mock("../../src/services/session.service.js", () => ({
   sweepExpiredSessions: sweeps.sessions,
   EXPIRY_EXEMPT_STATUSES: [],
@@ -122,7 +125,7 @@ describe("the scheduled sweeps", () => {
     for (const fn of Object.values(sweeps)) fn.mockReset().mockResolvedValue(0);
   });
 
-  it("run in the order the privacy promise and the email budget need: twelve sweeps, deletion before the emails, broadcasts after reminders, erasure last", async () => {
+  it("run in the order the privacy promise and the email budget need: thirteen sweeps, deletion before the emails, broadcasts after reminders, erasure last", async () => {
     const { results } = await runScheduledSweeps();
     expect(results.map((r) => r.name)).toEqual([
       "expired sessions",
@@ -130,6 +133,7 @@ describe("the scheduled sweeps", () => {
       "expired coupons",
       "sample books",
       "refunds",
+      "replaced payment refunds",
       "data deletion",
       "staff activity log",
       "payment messages",
@@ -138,7 +142,7 @@ describe("the scheduled sweeps", () => {
       "broadcast emails",
       "data erasure",
     ]);
-    expect(results).toHaveLength(12);
+    expect(results).toHaveLength(13);
   });
 });
 

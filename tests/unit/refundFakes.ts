@@ -12,6 +12,7 @@ export const db = {
   refunds: [] as Row[],
   redemptions: [] as Row[],
   events: [] as Row[],
+  extras: [] as Row[],
 };
 
 let seq = 0;
@@ -20,6 +21,7 @@ function matches(row: Row, where: Row = {}): boolean {
   return Object.entries(where).every(([key, want]) => {
     const value = row[key];
     if (key === "OR") return (want as Row[]).some((w) => matches(row, w));
+    if (key === "AND") return (want as Row[]).every((w) => matches(row, w));
     if (want === null) return value === null || value === undefined;
     if (want instanceof Date) return value?.getTime() === want.getTime();
     if (want instanceof Prisma.Decimal) return value?.eq(want);
@@ -28,6 +30,7 @@ function matches(row: Row, where: Row = {}): boolean {
       if ("notIn" in want) return !want.notIn.includes(value);
       if ("has" in want) return (value ?? []).includes(want.has);
       if ("lt" in want) return value < want.lt;
+      if ("gt" in want) return value > want.gt;
       if ("not" in want) return value !== want.not;
     }
     return value === want;
@@ -196,6 +199,51 @@ export const prismaFake = {
       db.events = db.events.filter((e) => e.eventId !== where.eventId);
     }),
   },
+  extraPaymentRefund: {
+    create: vi.fn(async ({ data }: Row) => {
+      if (db.extras.some((r) => r.razorpayPaymentId === data.razorpayPaymentId))
+        throw new Prisma.PrismaClientKnownRequestError("duplicate", {
+          code: "P2002",
+          clientVersion: "test",
+        });
+      const row = {
+        id: `extra-row-${++seq}`,
+        status: "REQUESTED",
+        razorpayRefundId: null,
+        failureReason: null,
+        notifiedAt: null,
+        delayedNotifiedAt: null,
+        createdAt: tick(),
+        updatedAt: new Date(),
+        ...data,
+      };
+      db.extras.push(row);
+      return { ...row };
+    }),
+    findMany: vi.fn(async ({ where, take }: Row) =>
+      db.extras
+        .filter((r) => matches(r, where))
+        .slice(0, take)
+        .map((r) => ({ ...r }))
+    ),
+    findUnique: vi.fn(async ({ where }: Row) =>
+      copy(db.extras.find((r) => matches(r, where)))
+    ),
+    findFirst: vi.fn(async ({ where }: Row) =>
+      copy(db.extras.find((r) => matches(r, where)))
+    ),
+    findUniqueOrThrow: vi.fn(async ({ where }: Row) =>
+      found(copy(db.extras.find((r) => matches(r, where))))
+    ),
+    updateMany: vi.fn(async ({ where, data }: Row) => {
+      const hit = db.extras.filter((r) => matches(r, where));
+      const set = Object.fromEntries(
+        Object.entries(data).filter(([, value]) => value !== undefined)
+      );
+      hit.forEach((r) => Object.assign(r, set, { updatedAt: new Date() }));
+      return { count: hit.length };
+    }),
+  },
   $queryRaw: vi.fn(async () => []),
   // The two raw statements: the refunded total, and the dispute columns.
   $executeRaw: vi.fn(
@@ -239,6 +287,7 @@ export const prismaFake = {
 export const razorpayFake = {
   refunds: [] as Row[],
   posts: [] as { url: string; headers: Row; body: Row }[],
+  keys: new Map<string, string>(),
   next: [] as (
     | "ok"
     | "pending"
@@ -270,6 +319,17 @@ export const fetchFake = vi.fn(async (url: string, init: Row = {}) => {
   }
   const body = JSON.parse(init.body);
   razorpayFake.posts.push({ url, headers: init.headers, body });
+  // A key seen before with another body is refused (the worst case: also after a failure).
+  const key = init.headers["X-Refund-Idempotency"];
+  const seen = razorpayFake.keys.get(key);
+  if (seen !== undefined && seen !== init.body)
+    return reply(400, {
+      error: { description: "Different request with the same idempotency key has already been processed" },
+    });
+  razorpayFake.keys.set(key, init.body);
+  // As Razorpay does with the idempotency key: a repeat answers with the refund already made.
+  const repeat = razorpayFake.refunds.find((r) => r.receipt === body.receipt);
+  if (repeat) return reply(200, repeat);
   const mode = razorpayFake.next.shift() ?? "ok";
   const error = (status: number, description: string) =>
     reply(status, { error: { description } });
@@ -299,8 +359,10 @@ export function resetFakes() {
   db.refunds = [];
   db.redemptions = [];
   db.events = [];
+  db.extras = [];
   razorpayFake.refunds = [];
   razorpayFake.posts = [];
+  razorpayFake.keys.clear();
   razorpayFake.next = [];
   razorpayFake.listDown = false;
 }

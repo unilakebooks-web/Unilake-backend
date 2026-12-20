@@ -26,6 +26,15 @@ import {
 } from "./couponCheckout.service.js";
 import { scrubIfOrderErased } from "./erasedMessage.service.js";
 import { handleDisputeEvent, handleRefundEvent } from "./refundEvents.service.js";
+import {
+  cancelAndOpenRefundInTx,
+  emailCancellationOnce,
+  sendRefund,
+} from "./refund.service.js";
+import { refundReplacedPayment } from "./extraPayment.service.js";
+import { toSmallestUnit } from "../lib/razorpay.js";
+import { COUPON_TRANSACTION_OPTIONS } from "../config/coupon.js";
+import { COUPON_LIMIT_CANCEL_REASON } from "../config/refunds.js";
 import { isCancelLocked } from "../utils/refundState.js";
 
 /**
@@ -221,14 +230,14 @@ async function handlePaymentCaptured(
     // new Razorpay order; a payment on the replaced one is not an unknown order.
     const superseded = await findOrderBySupersededRazorpayOrderId(razorpayOrderId);
     if (superseded) {
-      logger.error(
+      logger.warn(
         {
           razorpayOrderId,
           razorpayPaymentId,
           orderId: superseded.id,
           currentRazorpayOrderId: superseded.razorpayOrderId,
         },
-        "payment.captured on a SUPERSEDED Razorpay order, the customer paid an earlier amount, admin follow-up needed"
+        "payment.captured on a SUPERSEDED Razorpay order, the customer paid an earlier amount"
       );
       // Attach the event to the order so the admin sees the payment on the order page.
       await prisma.webhookEvent
@@ -236,6 +245,18 @@ async function handlePaymentCaptured(
         .catch((err) => {
           logger.error({ err, eventId }, "Could not link the superseded payment event to its order");
         });
+      // It can never be applied to the order, so it is sent back. A failure to record it removes
+      // the event row, so Razorpay's retry is processed.
+      await orDropEventRow(
+        eventId,
+        refundReplacedPayment({
+          orderId: superseded.id,
+          razorpayOrderId,
+          razorpayPaymentId,
+          amount: payment?.amount,
+          currency: payment?.currency,
+        })
+      );
       return;
     }
 
@@ -326,6 +347,11 @@ export async function applyCapturedPayment(
   let paidAfterDeletionFirst = false;
   // Set only by the call that flips the order, so the team is told about a new order once.
   let flippedHere = false;
+  // Paid too late for its coupon: cancelled in this transaction, refunded after it.
+  let couponRefused = false;
+  let couponRefundId: string | undefined;
+  // Another caller cancelled the order since it was looked up.
+  let cancelledMeanwhile = false;
   await prisma.$transaction(async (tx) => {
     const { count: orderFlipped } = await tx.order.updateMany({
       where: { id: order.id, status: "CREATED", razorpayOrderId },
@@ -341,27 +367,39 @@ export async function applyCapturedPayment(
     if (orderFlipped === 0) {
       const current = await tx.order.findUnique({
         where: { id: order.id },
-        select: { status: true },
+        select: { status: true, cancelRequestedAt: true, razorpayOrderId: true },
       });
-      if (current?.status === "CREATED") {
+      // Still unpaid, or since paid or cancelled on a newer Razorpay order: either way this
+      // payment's window was replaced.
+      const replaced = !!current?.razorpayOrderId && current.razorpayOrderId !== razorpayOrderId;
+      if (current?.status === "CREATED" || replaced) {
         repricedMeanwhile = true;
+        return;
+      }
+      if (isCancelLocked(current)) {
+        cancelledMeanwhile = true;
         return;
       }
     }
 
     flippedHere = orderFlipped === 1;
 
-    // Bill of Supply number - INR orders only, and only by the call that
-    // actually flipped the order, so a redelivered webhook never takes a
-    // second number. In this transaction so a rollback takes none.
-    if (orderFlipped === 1 && order.currency === "INR") {
-      await assignBillNumber(tx, order.id, new Date());
-    }
-
     // A coupon reserved for this order becomes redeemed with the payment, in the
     // same transaction. Orders without a coupon do nothing here.
     if (orderFlipped === 1) {
-      await redeemCouponInTx(tx, order.id);
+      couponRefused = (await redeemCouponInTx(tx, order.id)) === "over_limit";
+    }
+    if (couponRefused) {
+      const refund = await cancelAndOpenRefundInTx(tx, order.id, COUPON_LIMIT_CANCEL_REASON);
+      couponRefundId = refund?.id;
+    }
+
+    // Bill of Supply number - INR orders only, and only by the call that
+    // actually flipped the order, so a redelivered webhook never takes a
+    // second number. In this transaction so a rollback takes none. A refused
+    // payment is no sale and gets none.
+    if (orderFlipped === 1 && order.currency === "INR" && !couponRefused) {
+      await assignBillNumber(tx, order.id, new Date());
     }
 
     await tx.orderSession.updateMany({
@@ -379,12 +417,12 @@ export async function applyCapturedPayment(
     if (marker && (marker.photoDeletedAt || marker.filesDeletedAt)) {
       paidAfterDeletion = true;
       // Flag and mail only for the delivery that actually flipped the order: a redelivery only skips the book.
-      if (orderFlipped === 1) {
+      if (orderFlipped === 1 && !couponRefused) {
         const flagged = await tx.$executeRaw`UPDATE "orders" SET "paidAfterDeletionAt" = ${new Date()} WHERE "id" = ${order.id} AND "paidAfterDeletionAt" IS NULL`;
         paidAfterDeletionFirst = flagged === 1;
       }
     }
-  }).catch(async (error) => {
+  }, order.couponCode ? COUPON_TRANSACTION_OPTIONS : undefined).catch(async (error) => {
     // The idempotency row was stored before processing. If the status change
     // failed, remove it so Razorpay's retry is processed instead of skipped as a
     // duplicate (the order would otherwise stay unpaid after the customer paid).
@@ -399,12 +437,25 @@ export async function applyCapturedPayment(
   });
 
   if (repricedMeanwhile) {
-    logger.error(
+    logger.warn(
       { orderId: order.id, razorpayOrderId, razorpayPaymentId, eventId },
-      "Payment captured on a Razorpay order that was superseded a moment ago, order left unpaid for manual follow-up"
+      "Payment captured on a Razorpay order that was superseded a moment ago, order left unpaid"
     );
+    // The payment matched the order as it was read, so that amount is what was paid.
+    await refundReplacedPayment({
+      orderId: order.id,
+      razorpayOrderId,
+      razorpayPaymentId,
+      amount: toSmallestUnit(order.amount.toNumber(), order.currency),
+      currency: order.currency,
+    }).catch(async (error) => {
+      await dropWebhookRow().catch(() => undefined);
+      throw error;
+    });
     return;
   }
+
+  if (cancelledMeanwhile) return;
 
   logger.info(
     {
@@ -414,6 +465,30 @@ export async function applyCapturedPayment(
     },
     "Payment captured, Order + Session flipped to PAID"
   );
+
+  if (couponRefused) {
+    logger.warn(
+      { orderId: order.id, razorpayPaymentId },
+      "Coupon limit was reached before this late payment, order cancelled and refunded in full"
+    );
+    // The refund is stored with the cancellation: whatever fails here, the sweep sends it and
+    // tells the customer, so the payment is never answered with an error for it.
+    if (couponRefundId) {
+      await sendRefund(couponRefundId).catch((err) => {
+        logger.error(
+          { err, orderId: order.id, refundId: couponRefundId },
+          "Sending the refund of a late coupon payment failed"
+        );
+      });
+    }
+    await emailCancellationOnce(order.id).catch((err) => {
+      logger.error(
+        { err, orderId: order.id },
+        "Could not announce the cancellation of a late coupon payment"
+      );
+    });
+    return;
+  }
 
   // The team is told after the customer's own mail, so the two do not compete for the mail provider's rate
   // limit. Called on every way out below: a retry after a failed enqueue no longer flips the order.
