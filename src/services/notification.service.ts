@@ -1048,6 +1048,74 @@ export async function notifyDataErasureRefused(
 }
 
 
+/**
+ * A payment made in an earlier payment window (the price or coupon changed after it was opened) is
+ * being sent back. Caller: extraPayment.service, at most once for each wording.
+ */
+export async function notifyExtraPaymentRefund(
+  orderId: string,
+  amount: string,
+  onItsWay: boolean
+): Promise<NotifyResult> {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: {
+      status: true,
+      notificationEmail: true,
+      orderSession: {
+        select: { id: true, notificationEmail: true, childName: true },
+      },
+    },
+  });
+  if (!order) return { sent: false, reason: "order_not_found" };
+
+  const to = resolveRecipient(order.orderSession.notificationEmail, order.notificationEmail);
+  if (!to) return { sent: false, reason: "no_recipient_email" };
+
+  const state = onItsWay
+    ? `We have started a full refund of <strong>${escapeHtml(amount)}</strong>. It goes back to the way you paid and usually reaches your account in 5 to 7 working days.`
+    : `We are sending <strong>${escapeHtml(amount)}</strong> back to you in full. The refund has not gone through yet. Our team is looking after it, and we will email you when it is on its way.`;
+  const next =
+    order.status === "CREATED"
+      ? `<p>Your order is not paid yet. You can pay the current price from your preview page.</p>
+    ${renderButton(previewUrl(order.orderSession.id), "Go to My Preview")}`
+      : order.status === "CANCELLED"
+        ? ""
+        : "<p>Your order and the payment for it are not affected.</p>";
+  return safeSend(
+    to,
+    onItsWay ? "Your refund is on its way" : "We are refunding your payment",
+    renderEmailShell(`
+    <p>Hi,</p>
+    <p>We received a payment for ${escapeHtml(kids(order.orderSession.childName))} personalized book from an earlier payment window. The price or coupon changed after that window was opened, so we could not use the payment for your order.</p>
+    <p>${state}</p>
+    ${next}
+    <p>Order reference: ${escapeHtml(orderId.slice(0, 8))}</p>
+    ${renderSignOff("Regards,")}
+  `.trim())
+  );
+}
+
+/** Tells the support inbox that such a refund needs a person, for example when Razorpay refused it. */
+export async function notifyTeamExtraPaymentStuck(
+  orderId: string,
+  razorpayPaymentId: string,
+  amount: string
+): Promise<NotifyResult> {
+  return sendTeamEmail(
+    SUPPORT_EMAIL,
+    "A refund has not gone through: check it in Razorpay",
+    [
+      ["Payment", razorpayPaymentId],
+      ["Amount", amount],
+    ],
+    {
+      href: `${config.frontendUrl}/admin/orders/${encodeURIComponent(orderId)}`,
+      label: "Open the order",
+    }
+  );
+}
+
 // -- Team alerts -------------------------------------------------------------
 // To the team's own addresses (services/teamMail.service.ts). Callers pass only what the team needs to open
 // the admin screen: never a customer's name, address, phone number or email.

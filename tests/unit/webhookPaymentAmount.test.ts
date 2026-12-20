@@ -253,7 +253,7 @@ describe("payment.captured amount check", () => {
       razorpayOrderId: "order_new",
     });
     await capture({ amount: 1, currency: "INR" }, "evt-3");
-    expect(loggerMock.error.mock.calls[0]?.[1]).toMatch(/SUPERSEDED/);
+    expect(loggerMock.warn.mock.calls[0]?.[1]).toMatch(/SUPERSEDED/);
     expect(prismaMock.webhookEvent.update).toHaveBeenCalledWith({
       where: { eventId: "evt-3" },
       data: { orderId: "ord-9" },

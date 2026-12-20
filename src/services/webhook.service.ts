@@ -31,6 +31,8 @@ import {
   emailCancellationOnce,
   sendRefund,
 } from "./refund.service.js";
+import { refundReplacedPayment } from "./extraPayment.service.js";
+import { toSmallestUnit } from "../lib/razorpay.js";
 import { COUPON_TRANSACTION_OPTIONS } from "../config/coupon.js";
 import { COUPON_LIMIT_CANCEL_REASON } from "../config/refunds.js";
 import { isCancelLocked } from "../utils/refundState.js";
@@ -228,14 +230,14 @@ async function handlePaymentCaptured(
     // new Razorpay order; a payment on the replaced one is not an unknown order.
     const superseded = await findOrderBySupersededRazorpayOrderId(razorpayOrderId);
     if (superseded) {
-      logger.error(
+      logger.warn(
         {
           razorpayOrderId,
           razorpayPaymentId,
           orderId: superseded.id,
           currentRazorpayOrderId: superseded.razorpayOrderId,
         },
-        "payment.captured on a SUPERSEDED Razorpay order, the customer paid an earlier amount, admin follow-up needed"
+        "payment.captured on a SUPERSEDED Razorpay order, the customer paid an earlier amount"
       );
       // Attach the event to the order so the admin sees the payment on the order page.
       await prisma.webhookEvent
@@ -243,6 +245,18 @@ async function handlePaymentCaptured(
         .catch((err) => {
           logger.error({ err, eventId }, "Could not link the superseded payment event to its order");
         });
+      // It can never be applied to the order, so it is sent back. A failure to record it removes
+      // the event row, so Razorpay's retry is processed.
+      await orDropEventRow(
+        eventId,
+        refundReplacedPayment({
+          orderId: superseded.id,
+          razorpayOrderId,
+          razorpayPaymentId,
+          amount: payment?.amount,
+          currency: payment?.currency,
+        })
+      );
       return;
     }
 
@@ -420,10 +434,21 @@ export async function applyCapturedPayment(
   });
 
   if (repricedMeanwhile) {
-    logger.error(
+    logger.warn(
       { orderId: order.id, razorpayOrderId, razorpayPaymentId, eventId },
-      "Payment captured on a Razorpay order that was superseded a moment ago, order left unpaid for manual follow-up"
+      "Payment captured on a Razorpay order that was superseded a moment ago, order left unpaid"
     );
+    // The payment matched the order as it was read, so that amount is what was paid.
+    await refundReplacedPayment({
+      orderId: order.id,
+      razorpayOrderId,
+      razorpayPaymentId,
+      amount: toSmallestUnit(order.amount.toNumber(), order.currency),
+      currency: order.currency,
+    }).catch(async (error) => {
+      await dropWebhookRow().catch(() => undefined);
+      throw error;
+    });
     return;
   }
 
