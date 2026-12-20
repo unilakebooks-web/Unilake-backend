@@ -1724,3 +1724,14 @@ model DataRequest {
   @@index([userId, type])
   @@map("data_requests")
 }
+
+// When a staff member last opened an admin list, for the unread counts on the sidebar. No foreign
+// key: a row left behind by a removed account holds only its id and a time.
+model StaffSeen {
+  userId  String
+  section String
+  seenAt  DateTime
+
+  @@id([userId, section])
+  @@map("staff_seen")
+}

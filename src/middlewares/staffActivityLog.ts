@@ -5,6 +5,7 @@ import {
   LOGGED_EXTRA_TARGET_KEYS,
   LOGGED_METHODS,
   LOGGED_READ_ROUTES,
+  UNLOGGED_ROUTES,
   MAX_IP_LENGTH,
   MAX_TARGETS,
   MAX_TARGET_VALUE_LENGTH,
@@ -81,6 +82,7 @@ export function pickExtraTargets(
 export function isLoggedRequest(method: string, route: string): boolean {
   const upper = method.toUpperCase();
   const readMethod = upper === "HEAD" ? "GET" : upper;
+  if (UNLOGGED_ROUTES.includes(`${upper} ${route}`)) return false;
   return (
     LOGGED_METHODS.includes(upper) ||
     LOGGED_READ_ROUTES.includes(`${readMethod} ${route}`)

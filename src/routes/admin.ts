@@ -159,6 +159,11 @@ import {
 } from "../controllers/contactEnquiry.controller.js";
 import { updateContactEnquiryStatusSchema } from "../validators/contactEnquiry.schema.js";
 import {
+  getUnreadCountsHandler,
+  markContactEnquiriesSeenHandler,
+  markOrdersSeenHandler,
+} from "../controllers/unread.controller.js";
+import {
   getHowItWorksUploadUrlSchema,
   updateHowItWorksSchema,
 } from "../validators/howItWorks.schema.js";
@@ -834,6 +839,11 @@ router.patch(
   updateContactEnquiryStatusHandler
 );
 router.delete("/contact-enquiries/:id", deleteContactEnquiryHandler);
+
+// unread counts on the sidebar. Literal paths, so a sub-admin's list can open the orders one only.
+router.get("/unread", getUnreadCountsHandler);
+router.post("/unread/orders/seen", markOrdersSeenHandler);
+router.post("/unread/contact-enquiries/seen", markContactEnquiriesSeenHandler);
 
 // coupons
 // NOTE: GET /coupons/customers must stay above GET /coupons/:id, or "customers"

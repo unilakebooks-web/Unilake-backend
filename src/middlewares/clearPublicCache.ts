@@ -16,7 +16,9 @@ export function clearPublicCacheAfterWrite(
   if (
     req.method !== "GET" &&
     req.method !== "HEAD" &&
-    req.method !== "OPTIONS"
+    req.method !== "OPTIONS" &&
+    // Marking an admin list as seen changes nothing a visitor reads.
+    !req.path?.startsWith("/unread/")
   ) {
     const clear = () => publicCache.clear();
     clear();
