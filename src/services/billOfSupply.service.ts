@@ -21,6 +21,9 @@ import { PDFDocument, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import { prisma } from "../lib/prisma.js";
 import { ConflictError, NotFoundError } from "../utils/errors.js";
 import type { Prisma } from "../generated/prisma/client.js";
+import { SELLER_GSTIN } from "../config/seller.js";
+import { PREVIEW_INVOICE_PREFIX } from "../config/paidPreview.js";
+import { splitInclusiveTax } from "../utils/paidPreview.js";
 
 const ASSETS_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -33,7 +36,7 @@ const SELLER_LINES = [
   "971, Babulal Karkhana",
   "Jhansi - 284001",
   "Uttar Pradesh",
-  "GSTIN: 09AYYPG0946P1ZG",
+  `GSTIN: ${SELLER_GSTIN}`,
   "Phone: 9277163463",
 ];
 const SELLER_NAME = "Unilake Creations";
@@ -136,6 +139,8 @@ async function loadBillData(orderId: string) {
       amount: true,
       listAmount: true,
       discountAmount: true,
+      previewAdvance: true,
+      previewDiscount: true,
       currency: true,
       shippingName: true,
       shippingLine1: true,
@@ -547,7 +552,8 @@ export async function renderBillOfSupplyPdf(data: BillData): Promise<Uint8Array>
   drawTable(page, data, { regular, bold });
 
   // -- Footer notes -----------------------------------------------------------
-  const footerTop = TOTAL_BOTTOM + DISCOUNT_ROW_HEIGHT + 16.3;
+  const footerTop =
+    TOTAL_BOTTOM + DISCOUNT_ROW_HEIGHT * (1 + previewBillRows(data).length) + 16.3;
   const noteSize = 10.5;
   wrapText(
     "Declaration: We declare that the goods sold are intended for end user consumption and not for resale.",
@@ -582,8 +588,11 @@ function drawTable(
   // The discount row sits above the Grand Total; it is there with or without a coupon.
   const hasCoupon = data.discountAmount.gt(0);
   const discountBottom = ROW_BOTTOM + DISCOUNT_ROW_HEIGHT;
-  const totalTop = discountBottom;
-  const totalBottom = TOTAL_BOTTOM + DISCOUNT_ROW_HEIGHT;
+  // A book bought with a paid preview has more rows before the total.
+  const previewRows = previewBillRows(data);
+  const extraHeight = previewRows.length * DISCOUNT_ROW_HEIGHT;
+  const totalTop = discountBottom + extraHeight;
+  const totalBottom = TOTAL_BOTTOM + DISCOUNT_ROW_HEIGHT + extraHeight;
 
   // Header band.
   page.drawRectangle({
@@ -603,7 +612,10 @@ function drawTable(
     borderWidth: border.thickness,
     borderColor: BLACK,
   });
-  for (const y of [HEADER_BOTTOM, ROW_BOTTOM, discountBottom]) {
+  const previewRowBottoms = previewRows.map(
+    (_, i) => discountBottom + DISCOUNT_ROW_HEIGHT * (i + 1)
+  );
+  for (const y of [HEADER_BOTTOM, ROW_BOTTOM, discountBottom, ...previewRowBottoms]) {
     page.drawLine({ start: { x: left, y: top(y) }, end: { x: right, y: top(y) }, ...border });
   }
 
@@ -621,7 +633,7 @@ function drawTable(
   const size = 11.25;
   const amount = formatRupees(data.amount);
   // The item row shows the price before the coupon; the Grand Total is what was paid.
-  const itemAmount = hasCoupon
+  const itemAmount = hasCoupon || previewRows.length > 0
     ? formatRupees(data.listAmount ?? data.amount.plus(data.discountAmount))
     : amount;
 
@@ -736,8 +748,19 @@ function drawTable(
   };
   drawDiscountRow();
 
+  previewRows.forEach(([rowLabel, text], i) => {
+    const rowTop = discountBottom + DISCOUNT_ROW_HEIGHT * i;
+    drawText(page, rowLabel, {
+      x: colX(AMOUNT_COL) - LABEL_GAP - textWidth(rowLabel, size, fonts.regular),
+      y: top(rowTop + DISCOUNT_ROW_HEIGHT / 2 + size / 3),
+      size,
+      fonts: fonts.regular,
+    });
+    cell(AMOUNT_COL, rowTop, rowTop + DISCOUNT_ROW_HEIGHT, text, fonts.regular);
+  });
+
   // Grand Total - label right-aligned against the Amount column.
-  const label = "Grand Total";
+  const label = previewRows.length > 0 ? "Amount Paid Now" : "Grand Total";
   drawText(page, label, {
     x: colX(AMOUNT_COL) - LABEL_GAP - textWidth(label, size, fonts.regular),
     y: top((totalTop + totalBottom) / 2 + size / 3),
@@ -745,6 +768,136 @@ function drawTable(
     fonts: fonts.regular,
   });
   cell(AMOUNT_COL, totalTop, totalBottom, amount, fonts.regular);
+}
+
+/** The rows a paid preview adds between the discount and the total; none on any other bill. */
+function previewBillRows(data: BillData): [string, string][] {
+  if (!data.previewAdvance?.gt(0)) return [];
+  const rows: [string, string][] = [];
+  if (data.previewDiscount.gt(0)) {
+    rows.push(["Preview Discount", `-${formatRupees(data.previewDiscount)}`]);
+  }
+  rows.push(["Book Value", formatRupees(data.amount.plus(data.previewAdvance))]);
+  rows.push(["Less Advance Received", `-${formatRupees(data.previewAdvance)}`]);
+  return rows;
+}
+
+// ============================================================
+// 3. PREVIEW FEE INVOICE
+// ============================================================
+// Issued only when the book was not bought: the fee is then a supply of its own. A series of its
+// own, apart from the Bills of Supply.
+
+export async function assignPreviewInvoiceNumber(
+  tx: Prisma.TransactionClient,
+  issuedAt: Date
+): Promise<string> {
+  const financialYear = financialYearOf(issuedAt);
+  const [counter] = await tx.$queryRaw<{ lastSerial: number }[]>`
+    INSERT INTO "preview_invoice_counters" ("financialYear", "lastSerial", "updatedAt")
+    VALUES (${financialYear}, 1, NOW())
+    ON CONFLICT ("financialYear")
+    DO UPDATE SET "lastSerial" = "preview_invoice_counters"."lastSerial" + 1, "updatedAt" = NOW()
+    RETURNING "lastSerial"
+  `;
+  if (!counter) {
+    throw new Error(`Invoice counter returned no row for FY ${financialYear}`);
+  }
+  const yy = String(financialYear % 100).padStart(2, "0");
+  return `${PREVIEW_INVOICE_PREFIX}-${yy}-${String(counter.lastSerial).padStart(5, "0")}`;
+}
+
+/** Who may download an invoice is checked by the caller; only a lapsed purchase has one. */
+export async function loadPreviewInvoice(paidPreviewId: string) {
+  const row = await prisma.paidPreview.findUnique({
+    where: { id: paidPreviewId },
+    select: {
+      userId: true,
+      status: true,
+      fee: true,
+      paidAt: true,
+      invoiceNumber: true,
+      invoiceIssuedAt: true,
+      invoiceGstin: true,
+      invoiceSacCode: true,
+      invoiceGstRate: true,
+      buyerName: true,
+      buyerState: true,
+      orderSession: { select: { comic: { select: { title: true } } } },
+    },
+  });
+  if (!row) throw new NotFoundError("Invoice not found");
+  if (row.status !== "LAPSED" || !row.invoiceNumber || !row.invoiceIssuedAt) {
+    throw new ConflictError("There is no invoice for this preview fee.");
+  }
+  return { ...row, invoiceNumber: row.invoiceNumber, invoiceIssuedAt: row.invoiceIssuedAt };
+}
+
+export type PreviewInvoiceData = Awaited<ReturnType<typeof loadPreviewInvoice>>;
+
+/** The printed lines of an invoice or receipt, as [label, value]. Pure. */
+export function previewInvoiceLines(data: PreviewInvoiceData) {
+  const title = data.invoiceGstin ? "Tax Invoice" : "Receipt";
+  const seller = [
+    ...SELLER_LINES.filter((line) => !line.startsWith("GSTIN:")),
+    ...(data.invoiceGstin ? [`GSTIN: ${data.invoiceGstin}`] : []),
+  ];
+  const amounts: [string, string][] = [];
+  if (data.invoiceGstin && data.invoiceGstRate) {
+    const tax = splitInclusiveTax(data.fee, data.invoiceGstRate, data.buyerState);
+    amounts.push(["Taxable value", formatRupees(tax.taxable)]);
+    for (const line of tax.lines) amounts.push([line.label, formatRupees(line.amount)]);
+  }
+  amounts.push(["Total", formatRupees(data.fee)]);
+  return { title, seller, amounts };
+}
+
+export async function renderPreviewInvoicePdf(data: PreviewInvoiceData): Promise<Uint8Array> {
+  const pdf = await PDFDocument.create();
+  pdf.registerFontkit(fontkit);
+  const { title, seller, amounts } = previewInvoiceLines(data);
+  pdf.setTitle(`${title} ${data.invoiceNumber}`);
+  pdf.setAuthor(SELLER_NAME);
+  const bookTitle = data.orderSession.comic.title.trim();
+  const { regular, bold } = await embedFonts(
+    pdf,
+    DEVANAGARI.test([data.buyerName, data.buyerState, bookTitle].join(" "))
+  );
+  const page = pdf.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
+  let y = 60;
+  const write = (text: string, fonts: Fonts, size = BODY_SIZE) => {
+    for (const line of wrapText(text, TABLE_RIGHT - TABLE_LEFT, size, fonts)) {
+      drawText(page, line, { x: TABLE_LEFT, y: top(y), size, fonts });
+      y += Math.max(LINE_GAP, size * CELL_LINE_HEIGHT);
+    }
+  };
+  write(title, bold, 22);
+  y += 10;
+  write(SELLER_NAME, bold);
+  for (const line of seller) write(line, regular);
+  y += LINE_GAP;
+  write(`No: ${data.invoiceNumber}`, regular);
+  write(`Date of Issue: ${formatIssueDate(data.invoiceIssuedAt)}`, regular);
+  if (data.paidAt) write(`Payment received: ${formatIssueDate(data.paidAt)}`, regular);
+  if (data.buyerName) write(`Billed To: ${data.buyerName}`, regular);
+  if (data.buyerState) write(`Place of Supply: ${data.buyerState}`, regular);
+  y += LINE_GAP;
+  write(`Online preview of the personalised book "${bookTitle}"`, bold);
+  if (data.invoiceGstin && data.invoiceSacCode) write(`SAC: ${data.invoiceSacCode}`, regular);
+  y += LINE_GAP;
+  for (const [label, value] of amounts) {
+    write(`${label}: ${value}`, label === "Total" ? bold : regular);
+  }
+  y += LINE_GAP;
+  write("* This is a computer generated document and does not require a physical signature", regular);
+  return pdf.save();
+}
+
+export async function buildPreviewInvoicePdf(
+  paidPreviewId: string
+): Promise<{ bytes: Uint8Array; fileName: string }> {
+  const data = await loadPreviewInvoice(paidPreviewId);
+  return { bytes: await renderPreviewInvoicePdf(data), fileName: `${data.invoiceNumber}.pdf` };
 }
 
 /** SVG path for a w×h rounded rectangle, origin at its top-left corner. */

@@ -38,6 +38,15 @@ import { acquireSlot } from "../utils/keyedQueue.js";
 import { phoneKey } from "../utils/phoneKey.js";
 import { assertFilesNotDeleted, assertNotExpired } from "./session.service.js";
 import { REVENUE_STATUSES } from "../config/stats.js";
+import {
+  creditColumns,
+  creditForPrice,
+  findUsableCredit,
+  holdCreditInTx,
+  releaseHeldCredit,
+} from "./paidPreviewCredit.service.js";
+import { applyPreviewCredit } from "../utils/paidPreview.js";
+import { PAID_PREVIEW_COUNTRY, PAID_PREVIEW_CURRENCY } from "../config/paidPreview.js";
 
 // ============================================================
 // COUPONS AT CHECKOUT
@@ -113,11 +122,15 @@ export function couponResponseFields(order: {
   listAmount: Prisma.Decimal | null;
   discountAmount: Prisma.Decimal;
   couponCode: string | null;
+  previewAdvance?: Prisma.Decimal;
+  previewDiscount?: Prisma.Decimal;
 }) {
   return {
     listAmount: order.listAmount?.toString() ?? null,
     discountAmount: order.discountAmount.toString(),
     couponCode: order.couponCode,
+    previewAdvance: order.previewAdvance?.toString() ?? "0",
+    previewDiscount: order.previewDiscount?.toString() ?? "0",
   };
 }
 
@@ -474,13 +487,23 @@ export async function previewCoupon(
     undefined,
     callerIp
   );
+  const credit = await creditForPrice({
+    session,
+    price: priced.finalAmount,
+    currency: priced.currency,
+    countryCode: session.shippingCountry,
+    coverType: session.coverType,
+    orderId: session.order?.id,
+  });
 
   return {
     code: priced.code,
     name: priced.name,
     listAmount: priced.listAmount.toString(),
     discountAmount: priced.discountAmount.toString(),
-    finalAmount: priced.finalAmount.toString(),
+    finalAmount: (credit ? credit.payable : priced.finalAmount).toString(),
+    previewAdvance: credit?.advance.toString() ?? "0",
+    previewDiscount: credit?.discount.toString() ?? "0",
     currency: priced.currency,
   };
 }
@@ -626,6 +649,12 @@ export async function listCouponOffers(
     ? await customerHasPaidOrder(prisma, callerUserId, phoneOrderIds)
     : false;
 
+  // A paid preview credit comes off each offer, as it does when the code is applied.
+  const credit =
+    currency === PAID_PREVIEW_CURRENCY && country.code === PAID_PREVIEW_COUNTRY
+      ? await findUsableCredit(session)
+      : null;
+
   const offers = [];
   for (const row of candidates) {
     const result = evaluateCoupon(toRules(row), {
@@ -636,6 +665,9 @@ export async function listCouponOffers(
       hasPaidOrder,
     });
     if (!result.ok) continue;
+    const off = credit
+      ? applyPreviewCredit(result.finalAmount, credit, session.coverType)
+      : null;
     offers.push({
       code: row.code,
       name: row.name,
@@ -645,7 +677,9 @@ export async function listCouponOffers(
       endsAt: row.endsAt?.toISOString() ?? null,
       listAmount: pricingRule.price.toString(),
       discountAmount: result.discountAmount.toString(),
-      finalAmount: result.finalAmount.toString(),
+      finalAmount: (off ? off.payable : result.finalAmount).toString(),
+      previewAdvance: off?.advance.toString() ?? "0",
+      previewDiscount: off?.discount.toString() ?? "0",
       currency,
       discount: result.discountAmount,
     });
@@ -929,8 +963,11 @@ export async function repriceUnpaidOrder(args: {
   couponCode: string | null;
   callerUserId: string | undefined;
   callerIp?: string;
+  /** The paid preview credit of the order appeared or went, whatever happens to the coupon. */
+  creditChanged?: boolean;
 }) {
-  const { order, session, couponCode, callerUserId, callerIp } = args;
+  const { order, session, couponCode, callerIp, creditChanged } = args;
+  let { callerUserId } = args;
 
   const requested =
     couponCode === null || couponCode.trim() === ""
@@ -938,7 +975,7 @@ export async function repriceUnpaidOrder(args: {
       : normalizeCouponCode(couponCode);
   const existing = order.couponCode;
 
-  if (requested === null && existing === null) return null;
+  if (requested === null && existing === null && !creditChanged) return null;
 
   // The same code as before: nothing to do while its reservation is fresh.
   if (requested !== null && requested === existing) {
@@ -950,9 +987,11 @@ export async function repriceUnpaidOrder(args: {
       redemption.createdAt > reservationCutoff(new Date());
     // Resuming with the code the order already carries changes nothing, so, as
     // before coupons existed, it does not need the owner to be logged in.
-    if (fresh) return null;
+    if (fresh && !creditChanged) return null;
   }
 
+  // A change of credit alone needs no sign-in: the coupon stays as the owner left it.
+  if (creditChanged && requested === existing) callerUserId = session.userId ?? undefined;
   assertSessionOwner(session, callerUserId);
 
   let live;
@@ -986,11 +1025,19 @@ export async function repriceUnpaidOrder(args: {
       callerIp
     ));
   }
-  const finalAmount = priced ? priced.finalAmount : listPrice;
+  const credit = await creditForPrice({
+    session,
+    price: priced ? priced.finalAmount : listPrice,
+    currency,
+    countryCode: live.countryCode,
+    coverType: session.coverType!,
+    orderId: order.id,
+  });
+  const finalAmount = credit ? credit.payable : priced ? priced.finalAmount : listPrice;
 
   // Same code, lapsed reservation, and the amount did not move: just refresh the
   // reservation in place; the existing Razorpay order is still right.
-  if (priced && requested === existing && finalAmount.equals(order.amount)) {
+  if (priced && requested === existing && finalAmount.equals(order.amount) && !creditChanged) {
     const pricedNow = priced; // a copy, so the callback below keeps the narrowed type
     const slot = await acquireSlot(`coupon:${priced.couponId}`);
     try {
@@ -1063,9 +1110,10 @@ export async function repriceUnpaidOrder(args: {
           // Never null here: the update above matched on this id and an order in CREATED has one.
           supersededRazorpayOrderIds: { push: order.razorpayOrderId! },
           amount: finalAmount,
-          listAmount: priced ? listPrice : null,
+          listAmount: priced || credit ? listPrice : null,
           discountAmount: priced ? priced.discountAmount : 0,
           couponCode: priced ? priced.code : null,
+          ...((credit || order.paidPreviewId) && creditColumns(credit)),
         },
       });
       if (count !== 1) {
@@ -1073,6 +1121,8 @@ export async function repriceUnpaidOrder(args: {
           "This order changed while you were applying the code. Please refresh and try again."
         );
       }
+      if (credit) await holdCreditInTx(tx, credit.paidPreviewId, order.id);
+      else if (order.paidPreviewId) await releaseHeldCredit(tx, order.id);
       await assertSessionFilesKept(tx, session.id);
 
       // The new amount was priced from the session read at the start. Lock the session row and
@@ -1207,7 +1257,16 @@ async function swapCover(sessionId: string, coverType: CoverType) {
       couponRemoved = order.couponCode;
     }
   }
-  const finalAmount = priced ? priced.finalAmount : listPrice;
+  // The preview credit depends on the cover too.
+  const credit = await creditForPrice({
+    session,
+    price: priced ? priced.finalAmount : listPrice,
+    currency,
+    countryCode,
+    coverType,
+    orderId: order.id,
+  });
+  const finalAmount = credit ? credit.payable : priced ? priced.finalAmount : listPrice;
 
   // Money already on its way for the old amount would only be refunded after the swap.
   let razorpayOrder;
@@ -1263,13 +1322,16 @@ async function swapCover(sessionId: string, coverType: CoverType) {
           coverType,
           currency,
           amount: finalAmount,
-          listAmount: priced ? listPrice : null,
+          listAmount: priced || credit ? listPrice : null,
           discountAmount: priced ? priced.discountAmount : 0,
           couponCode: priced ? priced.code : null,
+          ...((credit || order.paidPreviewId) && creditColumns(credit)),
         },
       });
       if (count !== 1) throw new ConflictError(coverChangedMessage);
       await assertSessionFilesKept(tx, session.id);
+      if (credit) await holdCreditInTx(tx, credit.paidPreviewId, order.id);
+      else if (order.paidPreviewId) await releaseHeldCredit(tx, order.id);
 
       const { count: sessionChanged } = await tx.orderSession.updateMany({
         where: {

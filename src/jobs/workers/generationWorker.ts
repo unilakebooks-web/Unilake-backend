@@ -36,6 +36,9 @@ import {
   notifyPreviewReady,
 } from "../../services/notification.service.js";
 import { failPageVersionIfFilesDeleted } from "../../services/pageVersionDeletionGuard.js";
+import { settlePreviewPageFailures } from "../../services/paidPreview.service.js";
+import { bookIsPaid } from "../../utils/paidPreview.js";
+import { buildPreviewImage } from "../../lib/previewImage.js";
 
 type GeneratePageJobData = {
   pageVersionId: string;
@@ -168,11 +171,12 @@ async function markPageVersionTerminallyFailed(
 async function buildAndUploadDisplayImage(
   sessionId: string,
   pageVersionId: string,
-  sourceBuffer: Buffer
+  sourceBuffer: Buffer,
+  fileName = pageVersionId
 ): Promise<string | null> {
   try {
     const displayBuffer = await buildDisplayImage(sourceBuffer);
-    const displayKey = `sessions/${sessionId}/final/${pageVersionId}.webp`;
+    const displayKey = `sessions/${sessionId}/final/${fileName}.webp`;
 
     await uploadFile("public", displayKey, displayBuffer, "image/webp");
 
@@ -194,6 +198,45 @@ async function buildAndUploadDisplayImage(
     );
     return null;
   }
+}
+
+/** True for a page unlocked by a paid preview: its originals go to addresses nobody can guess. */
+async function isPaidPreviewPage(sessionId: string, pageId: string): Promise<boolean> {
+  const preview = await prisma.paidPreview.findUnique({
+    where: { orderSessionId: sessionId },
+    select: { pageIds: true },
+  });
+  return !!preview?.pageIds.includes(pageId);
+}
+
+/**
+ * The watermarked small copy, which is all the customer gets until the book is paid. Unlike the
+ * display image it may not be skipped: a failure fails the attempt, so it is made again.
+ */
+async function uploadPreviewImage(sessionId: string, sourceBuffer: Buffer): Promise<string> {
+  const key = `sessions/${sessionId}/preview/${randomUUID()}.webp`;
+  await uploadFile("public", key, await buildPreviewImage(sourceBuffer), "image/webp");
+  return getPublicUrl(key);
+}
+
+/** The addresses the open page may be sent: the watermarked copy while the book is unpaid. */
+async function liveImages(
+  sessionId: string,
+  images: {
+    finalImageUrl: string;
+    displayImageUrl: string | null;
+    previewImageUrl?: string | null;
+  }
+) {
+  const copy = images.previewImageUrl;
+  if (copy) {
+    const order = await prisma.order.findUnique({
+      where: { orderSessionId: sessionId },
+      select: { status: true },
+    });
+    if (!bookIsPaid(order)) return { imageUrl: copy, displayImageUrl: copy };
+  }
+  return { imageUrl: images.finalImageUrl, displayImageUrl: images.displayImageUrl };
 }
 
 /**
@@ -343,10 +386,13 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
     emitPageReady(sessionId, {
       pageNumber: page.pageNumber,
       variantIndex: pageVersion.variantIndex,
-      imageUrl: pageVersion.finalImageUrl,
       // May be null on rows written before this field existed, or where the
       // derivative failed. The client falls back to imageUrl.
-      displayImageUrl: pageVersion.displayImageUrl,
+      ...(await liveImages(sessionId, {
+        finalImageUrl: pageVersion.finalImageUrl,
+        displayImageUrl: pageVersion.displayImageUrl,
+        previewImageUrl: pageVersion.previewImageUrl,
+      })),
       pageVersionId: pageVersion.id,
     });
     return;
@@ -414,6 +460,10 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       }
     }
 
+    const secret = await isPaidPreviewPage(sessionId, page.id);
+    // The name of the original files: unguessable for a page bought as preview.
+    const fileName = secret ? randomUUID() : pageVersionId;
+
     // === 4. TEXT STAMP (reuse or fresh) ===
     //
     // Runs for BOTH face and non-face pages. `stampTextOnPage` gracefully
@@ -440,7 +490,7 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
         pronounKey: orderSession.pronounKey,
       });
 
-      const stampedKey = `sessions/${sessionId}/stamped/${pageVersionId}.png`;
+      const stampedKey = `sessions/${sessionId}/stamped/${fileName}.png`;
       await uploadFile("public", stampedKey, stampedBuffer, "image/png");
       textStampedUrl = getPublicUrl(stampedKey);
 
@@ -466,6 +516,7 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
     let finalImageUrl: string;
     // Null when the derivative could not be built - see buildAndUploadDisplayImage.
     let displayImageUrl: string | null = null;
+    let previewImageUrl: string | null = null;
     let comfyJobId: string | null = null;
 
     if (!page.hasFace) {
@@ -484,15 +535,17 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
         getKeyFromPublicUrl(textStampedUrl)
       );
 
-      const finalKey = `sessions/${sessionId}/final/${pageVersionId}.png`;
+      const finalKey = `sessions/${sessionId}/final/${fileName}.png`;
       await uploadFile("public", finalKey, stampedBuffer, "image/png");
       finalImageUrl = getPublicUrl(finalKey);
 
       displayImageUrl = await buildAndUploadDisplayImage(
         sessionId,
         pageVersionId,
-        stampedBuffer
+        stampedBuffer,
+        fileName
       );
+      if (secret) previewImageUrl = await uploadPreviewImage(sessionId, stampedBuffer);
     } else {
       // === 5a. GATHER INPUTS FOR COMFYUI ===
       const stampedBufferForComfy = await downloadFileToBuffer(
@@ -600,7 +653,7 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       );
 
       // === 5e. UPLOAD FINAL IMAGE ===
-      const finalKey = `sessions/${sessionId}/final/${pageVersionId}.png`;
+      const finalKey = `sessions/${sessionId}/final/${fileName}.png`;
       await uploadFile("public", finalKey, result.imageBuffer, "image/png");
       finalImageUrl = getPublicUrl(finalKey);
       comfyJobId = result.jobId;
@@ -608,8 +661,10 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       displayImageUrl = await buildAndUploadDisplayImage(
         sessionId,
         pageVersionId,
-        result.imageBuffer
+        result.imageBuffer,
+        fileName
       );
+      if (secret) previewImageUrl = await uploadPreviewImage(sessionId, result.imageBuffer);
     }
 
     /// === 6. MARK SD_READY ===
@@ -627,6 +682,7 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
         status: "SD_READY",
         finalImageUrl,
         displayImageUrl,
+        ...(previewImageUrl && { previewImageUrl }),
         comfyJobId,
         errorMessage: null,
       },
@@ -640,8 +696,7 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
     emitPageReady(sessionId, {
       pageNumber: page.pageNumber,
       variantIndex: pageVersion.variantIndex,
-      imageUrl: finalImageUrl,
-      displayImageUrl,
+      ...(await liveImages(sessionId, { finalImageUrl, displayImageUrl, previewImageUrl })),
       pageVersionId: pageVersion.id,
     });
 
@@ -848,6 +903,11 @@ export async function settleTerminalPageFailure(
       );
     });
   }
+
+  // Every extra page of a paid preview failed: the fee goes back. Some failed: the team is told.
+  await settlePreviewPageFailures(sessionId).catch((err) => {
+    logger.error({ sessionId, err }, "[SD Worker] Paid preview failure check failed (swallowed)");
+  });
 
   // Mirror check for paid pages. Same rationale as the preview branch
   // above - the helper whose isPreviewPage filter doesn't match this

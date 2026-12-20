@@ -23,6 +23,12 @@ import {
   type CheckoutCouponOptions,
   type PricedCoupon,
 } from "./couponCheckout.service.js";
+import {
+  creditColumns,
+  creditForPrice,
+  holdCreditInTx,
+  previewCreditChanged,
+} from "./paidPreviewCredit.service.js";
 
 /**
  * Matches `@default("singleton")` on SiteSetting.id - the same fixed key
@@ -193,12 +199,15 @@ export async function initiateCheckout(
       );
 
       // The customer applied, changed or removed a coupon after starting checkout
-      // (couponCode undefined means: keep the order exactly as it is).
-      if (options.couponCode !== undefined) {
+      // (couponCode undefined means: keep the order exactly as it is), or their paid preview
+      // credit appeared or went since the order was priced.
+      const creditChanged = await previewCreditChanged(order, repriceSession);
+      if (options.couponCode !== undefined || creditChanged) {
         const repriced = await repriceUnpaidOrder({
           order,
           session: converged ? { ...session, updatedAt: convergedAt } : repriceSession,
-          couponCode: options.couponCode,
+          couponCode: options.couponCode === undefined ? order.couponCode : options.couponCode,
+          creditChanged,
           callerUserId: options.callerUserId,
           callerIp: options.callerIp,
         });
@@ -344,7 +353,15 @@ export async function initiateCheckout(
       ip: options.callerIp,
     });
   }
-  const payableAmount = priced ? priced.finalAmount : pricingRule.price;
+  // A paid preview credit comes off after the coupon.
+  const credit = await creditForPrice({
+    session,
+    price: priced ? priced.finalAmount : pricingRule.price,
+    currency: country.currencyCode,
+    countryCode: country.code,
+    coverType: session.coverType,
+  });
+  const payableAmount = credit ? credit.payable : priced ? priced.finalAmount : pricingRule.price;
 
   const priceInMajorUnits = payableAmount.toNumber();
   const amountSmallestUnit = toSmallestUnit(priceInMajorUnits, country.currencyCode);
@@ -404,6 +421,7 @@ export async function initiateCheckout(
             discountAmount: priced.discountAmount,
             couponCode: priced.code,
           }),
+          ...(credit && { listAmount: pricingRule.price, ...creditColumns(credit) }),
         },
       });
 
@@ -416,6 +434,8 @@ export async function initiateCheckout(
           userId: session.userId!,
         });
       }
+
+      if (credit) await holdCreditInTx(tx, credit.paidPreviewId, createdOrder.id);
 
       // Flip session status via updateMany + guard, so a concurrent update can't race us.
       // The session must also be unchanged since it was read at the top: the order above

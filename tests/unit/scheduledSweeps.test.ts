@@ -14,6 +14,14 @@ const sweeps = vi.hoisted(() => ({
   teamSummary: vi.fn(),
   refunds: vi.fn(),
   replacedRefunds: vi.fn(),
+  previews: vi.fn(),
+  previewRefunds: vi.fn(),
+}));
+vi.mock("../../src/services/paidPreviewSweep.service.js", () => ({
+  sweepPaidPreviews: sweeps.previews,
+}));
+vi.mock("../../src/services/paidPreviewRefund.service.js", () => ({
+  sweepPreviewRefunds: sweeps.previewRefunds,
 }));
 vi.mock("../../src/services/extraPayment.service.js", () => ({
   sweepExtraPaymentRefunds: sweeps.replacedRefunds,
@@ -83,6 +91,8 @@ beforeEach(() => {
   sweeps.teamSummary.mockReset().mockResolvedValue(0);
   sweeps.refunds.mockReset().mockResolvedValue(0);
   sweeps.replacedRefunds.mockReset().mockResolvedValue(0);
+  sweeps.previews.mockReset().mockResolvedValue(0);
+  sweeps.previewRefunds.mockReset().mockResolvedValue(0);
 });
 
 describe("runScheduledSweeps", () => {
@@ -105,6 +115,8 @@ describe("runScheduledSweeps", () => {
       ["sample books", 3, null],
       ["refunds", 0, null],
       ["replaced payment refunds", 0, null],
+      ["paid preview refunds", 0, null],
+      ["paid previews", 0, null],
       ["data deletion", 6, null],
       ["staff activity log", 0, null],
       ["payment messages", 0, null],
@@ -133,7 +145,7 @@ describe("runScheduledSweeps", () => {
     expect(sweeps.samples).toHaveBeenCalledTimes(1);
     expect(sweeps.deletion).toHaveBeenCalledTimes(1);
     const before = out.results.filter((r) => r.name !== "reminder emails" && r.name !== "broadcast emails");
-    expect(before).toHaveLength(11);
+    expect(before).toHaveLength(13);
     expect(before.every((r) => r.error === null)).toBe(true);
     expect(out.results.find((r) => r.name === "reminder emails")).toMatchObject({ count: null, error: "failed" });
     expect(JSON.stringify(out)).not.toContain("resend is down");
@@ -211,6 +223,8 @@ describe("runScheduledSweeps", () => {
         ["sample books", null],
         ["refunds", null],
         ["replaced payment refunds", null],
+        ["paid preview refunds", null],
+        ["paid previews", null],
         ["data deletion", null],
         ["staff activity log", null],
         ["payment messages", null],

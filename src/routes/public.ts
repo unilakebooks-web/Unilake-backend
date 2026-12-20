@@ -46,6 +46,11 @@ import {
   applyUnsubscribeHandler,
   getUnsubscribeInfoHandler,
 } from "../controllers/emailPreferences.controller.js";
+import {
+  checkoutPaidPreviewHandler,
+  confirmPaidPreviewHandler,
+  getPublicPaidPreviewSettingsHandler,
+} from "../controllers/paidPreview.controller.js";
 const router = Router();
 
 // This will give the public comic
@@ -66,6 +71,9 @@ router.post("/sessions/:sessionId/checkout", initiateCheckoutHandler); // create
 router.post("/sessions/:sessionId/confirm-payment", confirmPaymentHandler); // asks Razorpay whether the payment was received, marks the order paid
 router.post("/sessions/:sessionId/coupon-preview", requireLoggedIn, previewCouponHandler); // read-only: what would this coupon code take off
 router.get("/sessions/:sessionId/coupon-offers", requireLoggedIn, listCouponOffersHandler); // read-only: the coupons that fit this order right now
+router.get("/paid-preview/settings", getPublicPaidPreviewSettingsHandler); // the offer, texts filled in
+router.post("/sessions/:sessionId/paid-preview/checkout", requireLoggedIn, checkoutPaidPreviewHandler); // Razorpay order for the preview fee
+router.post("/sessions/:sessionId/paid-preview/confirm", requireLoggedIn, confirmPaidPreviewHandler); // was the fee received
 router.get("/sessions/:sessionId/share", getShareStateHandler); // the Share button: is sharing possible, and is a link live
 router.post("/sessions/:sessionId/share", validateBody(createShareSchema), createShareHandler); // create or return the view-only link
 router.patch("/sessions/:sessionId/share", validateBody(updateShareSchema), updateShareHandler); // change only the name flag of a live link

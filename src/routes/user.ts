@@ -31,6 +31,11 @@ import {
 } from "../controllers/dataRequest.controller.js";
 import { requestErasureSchema } from "../validators/dataRequest.schema.js";
 
+import {
+  getPaidPreviewInvoiceHandler,
+  listUserPaidPreviewsHandler,
+} from "../controllers/paidPreview.controller.js";
+
 const router = Router();
 
 // Marketing consent - the unticked "send me offers and news" box at checkout.
@@ -51,6 +56,10 @@ router.get("/orders/:id", getUserOrderHandler);
 // Section 6 - user tracking. Separate path (three segments) so no conflict
 // with /orders/:id. Response shape lives in order.service.ts::UserOrderTracking.
 router.get("/orders/:orderId/tracking", getUserOrderTrackingHandler);
+
+router.get("/paid-previews", listUserPaidPreviewsHandler);
+// The invoice of a preview fee whose book was not bought (owner or admin).
+router.get("/paid-previews/:paidPreviewId/invoice", getPaidPreviewInvoiceHandler);
 
 // Send-to-print - customer commits variant selections, session locks,
 // PDF compilation kicks off. Idempotent: safe to re-hit.

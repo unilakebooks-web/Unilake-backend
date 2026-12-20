@@ -33,6 +33,8 @@ import {
   sendRefund,
   syncRefundsBeforeAction,
 } from "./refund.service.js";
+import { returnUsedCreditInTx } from "./paidPreviewCredit.service.js";
+import { openFeeRefundInTx, sendPreviewRefundSafely } from "./paidPreviewRefund.service.js";
 
 export type CancelInput = {
   reason: string;
@@ -40,6 +42,8 @@ export type CancelInput = {
   printerInformed?: boolean;
   /** The admin cancelled the booking in the courier's panel. Needed once an AWB exists. */
   courierCancelled?: boolean;
+  /** Also send back the paid preview fee this order used. Left out means yes. */
+  refundPreviewFee?: boolean;
 };
 
 /**
@@ -269,6 +273,7 @@ export async function cancelPaidOrder(
     (courierOutcome(order.trackingStatus) === "CANCELLED" &&
       (!!input.courierCancelled || !!previousClaim));
 
+  let feeRefund: Awaited<ReturnType<typeof openFeeRefundInTx>> = null;
   const refund = await prisma.$transaction(async (tx) => {
     await lockOrder(tx, orderId);
     // The courier fields are part of the guard: a booking or AWB made meanwhile must be cancelled first.
@@ -290,6 +295,14 @@ export async function cancelPaidOrder(
     if (flip.count !== 1)
       throw new ConflictError("This order changed, reload and cancel again.");
     if (releaseCoupon) await releasePaidCouponInTx(tx, orderId);
+    // The preview fee: sent back, or else its credit can be used again (and so also refunded).
+    if (order.paidPreviewId) {
+      if (input.refundPreviewFee !== false) {
+        feeRefund = await openFeeRefundInTx(tx, order.paidPreviewId, ["APPLIED"]);
+      }
+      // Not refunded, or it cannot be while the payment is disputed: the credit is returned.
+      if (!feeRefund) await returnUsedCreditInTx(tx, orderId);
+    }
     const current = await tx.order.findUniqueOrThrow({
       where: { id: orderId },
     });
@@ -325,6 +338,7 @@ export async function cancelPaidOrder(
         return refund;
       })
     : null;
+  if (feeRefund) await sendPreviewRefundSafely(feeRefund);
   // Already sent when the refund was accepted; otherwise this says it is still to come.
   await emailCancellationOnce(orderId).catch((err) => {
     logger.error(

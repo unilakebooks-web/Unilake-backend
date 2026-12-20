@@ -284,6 +284,51 @@ async function getTopComics(since: Date | null) {
   }));
 }
 
+/** Purchases by the day they were paid, and the fee money kept from them. */
+async function getPaidPreviewStats(since: Date | null) {
+  const [groups, lifetime, lapsed] = await Promise.all([
+    prisma.paidPreview.groupBy({
+      by: ["status"],
+      where: { paidAt: since ? { gte: since } : { not: null } },
+      _count: true,
+      _sum: { fee: true },
+    }),
+    prisma.paidPreview.aggregate({
+      where: { paidAt: { not: null }, status: { not: "REFUNDED" } },
+      _sum: { fee: true },
+    }),
+    // By the day it lapsed: that is 30 days after the payment.
+    prisma.paidPreview.aggregate({
+      where: { status: "LAPSED", lapsedAt: since ? { gte: since } : { not: null } },
+      _count: true,
+    }),
+  ]);
+  const count = (status: string) => groups.find((g) => g.status === status)?._count ?? 0;
+  return {
+    sold: groups.reduce((sum, g) => sum + g._count, 0),
+    usedOnBooks: count("APPLIED"),
+    lapsed: lapsed._count ?? 0,
+    refunded: count("REFUNDED"),
+    revenue: groups
+      .filter((g) => g.status !== "REFUNDED")
+      .reduce((sum, g) => sum.plus(g._sum.fee ?? 0), new Prisma.Decimal(0)),
+    lifetimeRevenue: lifetime._sum.fee ?? new Prisma.Decimal(0),
+  };
+}
+
+function addFeeRevenue(
+  buckets: { currency: string; total: string; orderCount: number; averageOrderValue?: string }[],
+  fees: Prisma.Decimal
+): void {
+  if (fees.lte(0)) return;
+  const inr = buckets.find((b) => b.currency === "INR");
+  if (inr) {
+    inr.total = fees.plus(inr.total).toFixed(2);
+  } else {
+    buckets.push({ currency: "INR", total: fees.toFixed(2), orderCount: 0, averageOrderValue: "0.00" });
+  }
+}
+
 export async function getStatsSummary(range: StatsRange) {
   const { since } = resolveRange(range);
 
@@ -450,6 +495,8 @@ export async function getStatsSummary(range: StatsRange) {
     orNull(countRefundAttention(now)),
   ]);
 
+  const previews = await getPaidPreviewStats(since);
+
   // --- Revenue, per currency -----------------------------------------------
   //
   // AOV divides through decimal.js rather than JS numbers, for the same reason
@@ -482,6 +529,11 @@ export async function getStatsSummary(range: StatsRange) {
     orderCount: group._count,
   }));
 
+  // Paid preview fees are revenue of their own, in rupees. Refunded ones are left out. They add
+  // to the totals, never to the order counts or the average order value.
+  addFeeRevenue(revenue, previews.revenue);
+  addFeeRevenue(lifetime, previews.lifetimeRevenue);
+
   // --- Pipeline snapshot ---------------------------------------------------
   //
   // Seeded with every status at zero first. `groupBy` omits empty groups, so
@@ -513,6 +565,14 @@ export async function getStatsSummary(range: StatsRange) {
 
     revenue,
     lifetime,
+
+    paidPreviews: {
+      sold: previews.sold,
+      usedOnBooks: previews.usedOnBooks,
+      lapsed: previews.lapsed,
+      refunded: previews.refunded,
+      revenue: toMoneyString(previews.revenue),
+    },
 
     refunded: refundedGroups.map((group) => ({
       currency: group.currency,
@@ -600,20 +660,39 @@ export async function getStatsTimeseries(range: StatsRange) {
   // local timezone - so reading it back as a JS Date would re-shift it by
   // whatever the server happens to be set to. `to_char` sidesteps the driver's
   // date handling completely and hands back the exact string the chart needs.
+  // Orders, plus the paid preview fees kept (money only, no order count).
+  const previewSinceFilter = since
+    ? Prisma.sql`AND p."paidAt" >= ${since}`
+    : Prisma.empty;
   const rows = await prisma.$queryRaw<TimeseriesRawRow[]>(Prisma.sql`
-    SELECT
-      to_char(
-        date_trunc(${truncUnit}, o."createdAt" AT TIME ZONE ${REPORTING_TIMEZONE}),
-        'YYYY-MM-DD'
-      )               AS "bucket",
-      o.currency      AS "currency",
-      COUNT(*)::int   AS "orders",
-      SUM(o.amount - o."refundedAmount") AS "revenue"
-    FROM orders o
-    WHERE ${revenueStatusFilter}
-    AND o."refundedAmount" < o.amount
-    ${sinceFilter}
-    GROUP BY "bucket", o.currency
+    SELECT "bucket", "currency", SUM("orders")::int AS "orders", SUM("revenue") AS "revenue"
+    FROM (
+      SELECT
+        to_char(
+          date_trunc(${truncUnit}, o."createdAt" AT TIME ZONE ${REPORTING_TIMEZONE}),
+          'YYYY-MM-DD'
+        )               AS "bucket",
+        o.currency      AS "currency",
+        1               AS "orders",
+        o.amount - o."refundedAmount" AS "revenue"
+      FROM orders o
+      WHERE ${revenueStatusFilter}
+      AND o."refundedAmount" < o.amount
+      ${sinceFilter}
+      UNION ALL
+      SELECT
+        to_char(
+          date_trunc(${truncUnit}, (p."paidAt" AT TIME ZONE 'UTC') AT TIME ZONE ${REPORTING_TIMEZONE}),
+          'YYYY-MM-DD'
+        ),
+        'INR',
+        0,
+        p.fee
+      FROM paid_previews p
+      WHERE p."paidAt" IS NOT NULL AND p.status::text <> 'REFUNDED'
+      ${previewSinceFilter}
+    ) AS money
+    GROUP BY "bucket", "currency"
     ORDER BY "bucket" ASC
   `);
 

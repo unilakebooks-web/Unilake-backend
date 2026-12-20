@@ -12,6 +12,8 @@ export function couponSummary(
     listAmount: Prisma.Decimal | null;
     amount: Prisma.Decimal;
     currency: string;
+    previewAdvance?: Prisma.Decimal;
+    previewDiscount?: Prisma.Decimal;
     couponRedemption: { coupon: { name: string } } | null;
   } | null
 ) {
@@ -23,6 +25,8 @@ export function couponSummary(
     listAmount: order.listAmount?.toString() ?? null,
     discountAmount: order.discountAmount.toString(),
     finalAmount: order.amount.toString(),
+    previewAdvance: order.previewAdvance?.toString() ?? "0",
+    previewDiscount: order.previewDiscount?.toString() ?? "0",
     currency: order.currency,
   };
 }

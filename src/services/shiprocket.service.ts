@@ -1,3 +1,4 @@
+import { declaredValue } from "../utils/paidPreview.js";
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { AppError, NotFoundError, ConflictError } from "../utils/errors.js";
@@ -243,10 +244,10 @@ export async function createShipmentForSession(
       sku: session.comic.id,
       units: 1,
       // amount is Decimal; toNumber() is safe here - INR max ~10^4 for a single book.
-      sellingPrice: Number(order.amount),
+      sellingPrice: declaredValue(order),
     },
     paymentMethod: "Prepaid",
-    subTotal: Number(order.amount),
+    subTotal: declaredValue(order),
     dimensions: {
       length: DEFAULT_PACKAGE_LENGTH_CM,
       breadth: DEFAULT_PACKAGE_BREADTH_CM,
@@ -667,10 +668,10 @@ export async function pushDimensionsAssignAwbAndSchedulePickup(
       ),
       sku: order.orderSession.comic.id,
       units: 1,
-      sellingPrice: Number(order.amount),
+      sellingPrice: declaredValue(order),
     },
     paymentMethod: "Prepaid",
-    subTotal: Number(order.amount),
+    subTotal: declaredValue(order),
     dimensions,
   };
 

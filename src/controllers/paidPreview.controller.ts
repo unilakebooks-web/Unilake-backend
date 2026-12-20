@@ -1,0 +1,112 @@
+import type { Request, Response } from "express";
+import { z } from "zod";
+import { asyncHandler } from "../utils/asyncHandler.js";
+import { ForbiddenError, ValidationError } from "../utils/errors.js";
+import { sendSuccess } from "../utils/response.js";
+import { checkoutParamsSchema } from "../validators/checkout.schema.js";
+import {
+  checkoutPaidPreview,
+  confirmPaidPreview,
+  getAdminPaidPreviewSettings,
+  getPublicPaidPreviewSettings,
+  listUserPaidPreviews,
+  refundUnusedPreview,
+  updatePaidPreviewSettings,
+} from "../services/paidPreview.service.js";
+import {
+  loadPreviewInvoice,
+  renderPreviewInvoicePdf,
+} from "../services/billOfSupply.service.js";
+
+function sessionIdOf(req: Request): string {
+  const parsed = checkoutParamsSchema.safeParse(req.params);
+  if (!parsed.success) {
+    throw new ValidationError(
+      parsed.error.issues[0]?.message ?? "Invalid session id"
+    );
+  }
+  return parsed.data.sessionId;
+}
+
+const idParamsSchema = z.object({
+  paidPreviewId: z.string().uuid("Invalid paid preview id"),
+});
+
+function paidPreviewIdOf(req: Request): string {
+  const parsed = idParamsSchema.safeParse(req.params);
+  if (!parsed.success) {
+    throw new ValidationError(
+      parsed.error.issues[0]?.message ?? "Invalid paid preview id"
+    );
+  }
+  return parsed.data.paidPreviewId;
+}
+
+export const getPublicPaidPreviewSettingsHandler = asyncHandler(
+  async (_req: Request, res: Response) => {
+    sendSuccess(res, 200, await getPublicPaidPreviewSettings());
+  }
+);
+
+export const checkoutPaidPreviewHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const result = await checkoutPaidPreview(sessionIdOf(req), req.user!.id);
+    res.setHeader("Cache-Control", "no-store");
+    sendSuccess(res, 200, result, "Checkout initiated");
+  }
+);
+
+export const confirmPaidPreviewHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const result = await confirmPaidPreview(sessionIdOf(req), req.user!.id);
+    sendSuccess(res, 200, result, "Payment status");
+  }
+);
+
+export const getAdminPaidPreviewSettingsHandler = asyncHandler(
+  async (_req: Request, res: Response) => {
+    sendSuccess(res, 200, await getAdminPaidPreviewSettings());
+  }
+);
+
+export const updatePaidPreviewSettingsHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    sendSuccess(res, 200, await updatePaidPreviewSettings(req.body));
+  }
+);
+
+export const refundPaidPreviewHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const result = await refundUnusedPreview(paidPreviewIdOf(req));
+    sendSuccess(res, 200, result, "The preview fee is being refunded");
+  }
+);
+
+export const listUserPaidPreviewsHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    sendSuccess(res, 200, await listUserPaidPreviews(req.user!.id));
+  }
+);
+
+export const getPaidPreviewInvoiceHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const data = await loadPreviewInvoice(paidPreviewIdOf(req));
+    if (
+      data.userId !== req.user!.id &&
+      (req.user as { role?: string }).role !== "ADMIN"
+    ) {
+      throw new ForbiddenError(
+        "You do not have permission to download this invoice"
+      );
+    }
+    const bytes = await renderPreviewInvoicePdf(data);
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${data.invoiceNumber}.pdf"`
+    );
+    res.setHeader("Cache-Control", "no-store");
+    res.send(Buffer.from(bytes));
+  }
+);

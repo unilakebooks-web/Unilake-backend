@@ -37,6 +37,7 @@ export interface RecordedKeys {
 
 interface VersionUrls {
   textStampedUrl: string | null;
+  previewImageUrl?: string | null;
   displayImageUrl: string | null;
   finalImageUrl: string | null;
 }
@@ -56,6 +57,7 @@ export function recordedSessionKeys(session: {
   for (const version of session.pageVersions) {
     for (const url of [
       version.textStampedUrl,
+      version.previewImageUrl,
       version.displayImageUrl,
       version.finalImageUrl,
     ]) {
@@ -109,6 +111,7 @@ export const IGNORED_URL_COLUMNS: Record<string, string> = {
     "customer photos under sessions/, never a comic key (the allow-list refuses that folder)",
   "OrderSession.bestPhotoUrl": "customer photo under sessions/",
   "PageVersion.textStampedUrl": "generated page under sessions/",
+  "PageVersion.previewImageUrl": "watermarked page under sessions/",
   "PageVersion.displayImageUrl": "generated page under sessions/",
   "PageVersion.finalImageUrl": "generated page under sessions/",
   "Order.pdfUrl": "the book PDF under pdfs/",

@@ -213,6 +213,8 @@ export type SendEmailParams = {
    * Bulk senders pass the id of the row they claimed.
    */
   idempotencyKey?: string;
+  /** Files to attach. Sent only when given. */
+  attachments?: { filename: string; content: Buffer }[];
 };
 
 export type SendEmailResult = {
@@ -282,6 +284,7 @@ export async function sendEmail(
           html: params.html,
           text,
           ...(params.headers ? { headers: params.headers } : {}),
+          ...(params.attachments ? { attachments: params.attachments } : {}),
         },
         sendOptions
       );

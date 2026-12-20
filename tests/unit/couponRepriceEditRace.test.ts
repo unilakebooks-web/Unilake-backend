@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Prisma } from "../../src/generated/prisma/client.js";
 
 const prismaMock = vi.hoisted(() => ({
+  // No preview purchase: the credit lookups find nothing.
+  paidPreview: { findMany: vi.fn().mockResolvedValue([]) },
   order: { updateMany: vi.fn(), findUniqueOrThrow: vi.fn() },
   orderSession: { findUnique: vi.fn() },
   country: { findUnique: vi.fn() },

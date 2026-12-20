@@ -5,6 +5,7 @@ import { Prisma } from "../../src/generated/prisma/client.js";
 const db = vi.hoisted(() => ({
   order: { findUnique: vi.fn() },
   extraPaymentRefund: { findMany: vi.fn() },
+  paidPreview: { findUnique: vi.fn() },
 }));
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: db }));
 vi.mock("../../src/lib/logger.js", () => ({

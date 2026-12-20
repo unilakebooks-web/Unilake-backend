@@ -1,0 +1,207 @@
+// The preview credit on a book order. Database only, so checkout, the payment transaction and the
+// session view can all use it. The credit belongs to (account, comic). It is held by one unpaid
+// order at a time (the latest checkout takes it) and used by the first such order that is paid.
+
+import { Prisma } from "../generated/prisma/client.js";
+import type { CoverType } from "../generated/prisma/client.js";
+import { prisma } from "../lib/prisma.js";
+import { ConflictError } from "../utils/errors.js";
+import { applyPreviewCredit } from "../utils/paidPreview.js";
+import { reservationCutoff } from "../utils/couponPricing.js";
+import {
+  PAID_PREVIEW_COUNTRY,
+  PAID_PREVIEW_CURRENCY,
+  PAID_PREVIEW_VALID_DAYS,
+} from "../config/paidPreview.js";
+import { DAY_MS } from "../config/reminders.js";
+import { OPEN_DISPUTE_STATUSES } from "../config/refunds.js";
+
+type Owner = { id: string; userId: string | null; comicId: string };
+
+/** A purchase whose fee payment is in an open dispute can be neither used nor refunded. */
+export const notDisputed: Prisma.PaidPreviewWhereInput = {
+  OR: [
+    { disputeStatus: null },
+    { disputeStatus: { notIn: OPEN_DISPUTE_STATUSES } },
+  ],
+};
+
+/**
+ * Unexpired, or expired moments ago while this order held it: a payment window opened before the
+ * expiry is still honoured.
+ */
+function usableBy(
+  orderId: string | undefined,
+  now: Date
+): Prisma.PaidPreviewWhereInput {
+  const unexpired: Prisma.PaidPreviewWhereInput = { expiresAt: { gt: now } };
+  if (!orderId) return unexpired;
+  const cutoff = reservationCutoff(now);
+  return {
+    OR: [
+      unexpired,
+      {
+        heldOrderId: orderId,
+        heldAt: { gt: cutoff },
+        expiresAt: { gt: cutoff },
+      },
+    ],
+  };
+}
+
+/** The unused, unexpired credit usable on this session's book: its own purchase first. */
+export async function findUsableCredit(
+  session: Owner,
+  now = new Date(),
+  orderId?: string
+) {
+  if (!session.userId) return null;
+  const rows = await prisma.paidPreview.findMany({
+    where: {
+      userId: session.userId,
+      comicId: session.comicId,
+      status: "PAID",
+      AND: [notDisputed, usableBy(orderId, now)],
+    },
+    orderBy: { expiresAt: "asc" },
+  });
+  return rows.find((r) => r.orderSessionId === session.id) ?? rows[0] ?? null;
+}
+
+/** The credit worked out for one book price (after any coupon), or null when none applies. */
+export async function creditForPrice(args: {
+  session: Owner;
+  price: Prisma.Decimal;
+  currency: string;
+  countryCode: string;
+  coverType: CoverType;
+  /** The unpaid order being repriced, when there is one. */
+  orderId?: string;
+}) {
+  if (
+    args.currency !== PAID_PREVIEW_CURRENCY ||
+    args.countryCode !== PAID_PREVIEW_COUNTRY
+  ) {
+    return null;
+  }
+  const credit = await findUsableCredit(args.session, new Date(), args.orderId);
+  if (!credit) return null;
+  const off = applyPreviewCredit(args.price, credit, args.coverType);
+  if (off.advance.lte(0)) return null;
+  return { paidPreviewId: credit.id, ...off };
+}
+
+export type OrderCredit = NonNullable<
+  Awaited<ReturnType<typeof creditForPrice>>
+>;
+
+/** The order columns of a credit, all cleared when there is none. */
+export const creditColumns = (credit: OrderCredit | null) => ({
+  previewAdvance: credit ? credit.advance : 0,
+  previewDiscount: credit ? credit.discount : 0,
+  paidPreviewId: credit ? credit.paidPreviewId : null,
+});
+
+/**
+ * Whether the credit an unpaid order was priced with is no longer the one it should have. When it
+ * still is, the order takes the hold again: the latest checkout holds the credit.
+ */
+export async function previewCreditChanged(
+  order: {
+    id: string;
+    currency: string;
+    countryCode: string;
+    paidPreviewId?: string | null;
+  },
+  session: Owner
+): Promise<boolean> {
+  if (
+    order.currency !== PAID_PREVIEW_CURRENCY ||
+    order.countryCode !== PAID_PREVIEW_COUNTRY
+  ) {
+    return false;
+  }
+  const credit = await findUsableCredit(session, new Date(), order.id);
+  if ((credit?.id ?? null) !== (order.paidPreviewId ?? null)) return true;
+  // Also when it already holds it: the hold must cover the payment window opening now.
+  if (credit) {
+    await prisma.$transaction((tx) => holdCreditInTx(tx, credit.id, order.id));
+  }
+  return false;
+}
+
+/** Gives back whatever credit an unpaid order holds. */
+export async function releaseHeldCredit(
+  db: Prisma.TransactionClient,
+  orderId: string
+): Promise<void> {
+  await db.paidPreview.updateMany({
+    where: { heldOrderId: orderId, status: "PAID" },
+    data: { heldOrderId: null, heldAt: null },
+  });
+}
+
+/** Makes this order the holder, inside the transaction that writes its discounted amount. */
+export async function holdCreditInTx(
+  tx: Prisma.TransactionClient,
+  paidPreviewId: string,
+  orderId: string
+): Promise<void> {
+  await tx.paidPreview.updateMany({
+    where: { heldOrderId: orderId, status: "PAID", id: { not: paidPreviewId } },
+    data: { heldOrderId: null, heldAt: null },
+  });
+  const now = new Date();
+  const { count } = await tx.paidPreview.updateMany({
+    where: {
+      id: paidPreviewId,
+      status: "PAID",
+      AND: [notDisputed, usableBy(orderId, now)],
+    },
+    data: { heldOrderId: orderId, heldAt: now },
+  });
+  if (count !== 1) {
+    throw new ConflictError(
+      "Your preview credit changed. Reload the page and try again."
+    );
+  }
+}
+
+/**
+ * Called by the payment that flips the order to PAID. False when the credit the order was priced
+ * with is gone: the caller cancels the order and refunds it in the same transaction.
+ */
+export async function useCreditInTx(
+  tx: Prisma.TransactionClient,
+  paidPreviewId: string,
+  orderId: string
+): Promise<boolean> {
+  const { count } = await tx.paidPreview.updateMany({
+    where: { id: paidPreviewId, status: "PAID", AND: [notDisputed] },
+    data: { status: "APPLIED", heldOrderId: orderId, heldAt: new Date() },
+  });
+  return count === 1;
+}
+
+/**
+ * An order is cancelled and the fee is kept: the credit can be used again, for at least the usual
+ * number of days from now, so that an old one is not handed back already dead.
+ */
+export async function returnUsedCreditInTx(
+  tx: Prisma.TransactionClient,
+  orderId: string
+): Promise<void> {
+  const until = new Date(Date.now() + PAID_PREVIEW_VALID_DAYS * DAY_MS);
+  await tx.paidPreview.updateMany({
+    where: {
+      heldOrderId: orderId,
+      status: "APPLIED",
+      expiresAt: { lt: until },
+    },
+    data: { expiresAt: until },
+  });
+  await tx.paidPreview.updateMany({
+    where: { heldOrderId: orderId, status: "APPLIED" },
+    data: { status: "PAID", heldOrderId: null, heldAt: null },
+  });
+}

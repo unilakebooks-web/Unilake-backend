@@ -338,6 +338,13 @@ import {
   runErasureSchema,
 } from "../validators/dataRequest.schema.js";
 
+import {
+  getAdminPaidPreviewSettingsHandler,
+  refundPaidPreviewHandler,
+  updatePaidPreviewSettingsHandler,
+} from "../controllers/paidPreview.controller.js";
+import { paidPreviewSettingsSchema } from "../validators/paidPreview.schema.js";
+
 const router = Router();
 
 // Placeholder endpoint to verify the guard is working
@@ -849,6 +856,15 @@ router.delete("/contact-enquiries/:id", deleteContactEnquiryHandler);
 router.get("/unread", getUnreadCountsHandler);
 router.post("/unread/orders/seen", markOrdersSeenHandler);
 router.post("/unread/contact-enquiries/seen", markContactEnquiriesSeenHandler);
+
+// paid preview - Master admin only (not in subAdminRoutes.ts)
+router.get("/paid-preview/settings", getAdminPaidPreviewSettingsHandler);
+router.put(
+  "/paid-preview/settings",
+  validateBody(paidPreviewSettingsSchema),
+  updatePaidPreviewSettingsHandler
+);
+router.post("/paid-preview/:paidPreviewId/refund", refundPaidPreviewHandler);
 
 // coupons
 // NOTE: GET /coupons/customers must stay above GET /coupons/:id, or "customers"

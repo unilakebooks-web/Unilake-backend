@@ -8,6 +8,17 @@ const mocks = vi.hoisted(() => ({
   notifyRefundAccepted: vi.fn(async () => ({ sent: true })),
   notifyOrderCancelled: vi.fn(async () => ({ sent: true })),
   remove: vi.fn(async () => undefined),
+  openFeeRefund: vi.fn(async () => ({ id: "fee-row" })),
+  sendFeeRefund: vi.fn(async () => undefined),
+  returnCredit: vi.fn(async () => undefined),
+}));
+vi.mock("../../src/services/paidPreviewRefund.service.js", () => ({
+  openFeeRefundInTx: mocks.openFeeRefund,
+  sendPreviewRefundSafely: mocks.sendFeeRefund,
+  recordPreviewRefundEvent: async () => false,
+}));
+vi.mock("../../src/services/paidPreviewCredit.service.js", () => ({
+  returnUsedCreditInTx: mocks.returnCredit,
 }));
 
 vi.mock("../../src/lib/prisma.js", async () => ({
@@ -144,6 +155,31 @@ describe("cancelPlan", () => {
 });
 
 describe("cancelling a paid order", () => {
+  it("sends the preview fee back too unless the admin unticks it, then returns the credit", async () => {
+    addOrder({ paidPreviewId: "pp1" });
+    await cancel();
+    expect(mocks.openFeeRefund).toHaveBeenCalledWith(expect.anything(), "pp1", ["APPLIED"]);
+    expect(mocks.sendFeeRefund).toHaveBeenCalledWith({ id: "fee-row" });
+    expect(mocks.returnCredit).not.toHaveBeenCalled();
+    // The book refund stays what Razorpay charged for the book.
+    expect(razorpayFake.posts).toHaveLength(1);
+
+    resetFakes();
+    mocks.openFeeRefund.mockClear();
+    addOrder({ paidPreviewId: "pp1" });
+    await cancel({ refundPreviewFee: false });
+    expect(mocks.openFeeRefund).not.toHaveBeenCalled();
+    expect(mocks.returnCredit).toHaveBeenCalledWith(expect.anything(), order().id);
+
+    // The courier lost the parcel, so the coupon use stays used: the credit still comes back.
+    resetFakes();
+    mocks.returnCredit.mockClear();
+    addOrder({ paidPreviewId: "pp1", status: "SHIPROCKET_FAILED", trackingStatus: "LOST" });
+    expect(cancelPlan(order() as never)).toMatchObject({ action: "cancel", releaseCoupon: false });
+    await cancel({ refundPreviewFee: false });
+    expect(mocks.returnCredit).toHaveBeenCalledWith(expect.anything(), order().id);
+  });
+
   it("flips it, releases the coupon, refunds everything once and emails once", async () => {
     addOrder();
     db.redemptions.push({
