@@ -21,6 +21,7 @@ const DEFAULT_TITLES: Record<SitePageSlug, string> = {
   TERMS: "Terms and Conditions",
   REFUND: "Refund Policy",
   ABOUT: "About Us",
+  SHIPPING: "Shipping and Delivery",
 };
 
 /**
