@@ -286,7 +286,7 @@ async function getTopComics(since: Date | null) {
 
 /** Purchases by the day they were paid, and the fee money kept from them. */
 async function getPaidPreviewStats(since: Date | null) {
-  const [groups, lifetime] = await Promise.all([
+  const [groups, lifetime, lapsed] = await Promise.all([
     prisma.paidPreview.groupBy({
       by: ["status"],
       where: { paidAt: since ? { gte: since } : { not: null } },
@@ -297,12 +297,17 @@ async function getPaidPreviewStats(since: Date | null) {
       where: { paidAt: { not: null }, status: { not: "REFUNDED" } },
       _sum: { fee: true },
     }),
+    // By the day it lapsed: that is 30 days after the payment.
+    prisma.paidPreview.aggregate({
+      where: { status: "LAPSED", lapsedAt: since ? { gte: since } : { not: null } },
+      _count: true,
+    }),
   ]);
   const count = (status: string) => groups.find((g) => g.status === status)?._count ?? 0;
   return {
     sold: groups.reduce((sum, g) => sum + g._count, 0),
     usedOnBooks: count("APPLIED"),
-    lapsed: count("LAPSED"),
+    lapsed: lapsed._count ?? 0,
     refunded: count("REFUNDED"),
     revenue: groups
       .filter((g) => g.status !== "REFUNDED")

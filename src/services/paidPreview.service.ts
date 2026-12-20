@@ -579,6 +579,14 @@ export async function settlePreviewPageFailures(
     await refundPreviewFee(preview.id);
     return;
   }
+  if (!versions.some((v) => v.status === "FAILED")) {
+    // Nothing is wrong, or a retry put it right: it leaves the needs-attention list.
+    await prisma.paidPreview.updateMany({
+      where: { id: preview.id, staffAlertedAt: { not: null } },
+      data: { staffAlertedAt: null },
+    });
+    return;
+  }
   const { count } = await prisma.paidPreview.updateMany({
     where: { id: preview.id, staffAlertedAt: null },
     data: { staffAlertedAt: new Date() },

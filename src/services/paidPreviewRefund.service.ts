@@ -345,8 +345,19 @@ export async function recordPreviewDispute(
   ) {
     return true;
   }
+  // Guarded again in the write: the message that finishes the dispute may be handled at this moment.
   await prisma.paidPreview.updateMany({
-    where: { id: preview.id },
+    where: {
+      id: preview.id,
+      ...(!DISPUTE_FINISHED.includes(status) && {
+        OR: [
+          { disputeId: null },
+          { disputeId: { not: disputeId } },
+          { disputeStatus: null },
+          { disputeStatus: { notIn: [...DISPUTE_FINISHED] } },
+        ],
+      }),
+    },
     data: { disputeId, disputeStatus: status },
   });
   if (status === "lost") {

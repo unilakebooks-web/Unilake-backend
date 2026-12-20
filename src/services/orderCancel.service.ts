@@ -299,9 +299,9 @@ export async function cancelPaidOrder(
     if (order.paidPreviewId) {
       if (input.refundPreviewFee !== false) {
         feeRefund = await openFeeRefundInTx(tx, order.paidPreviewId, ["APPLIED"]);
-      } else {
-        await returnUsedCreditInTx(tx, orderId);
       }
+      // Not refunded, or it cannot be while the payment is disputed: the credit is returned.
+      if (!feeRefund) await returnUsedCreditInTx(tx, orderId);
     }
     const current = await tx.order.findUniqueOrThrow({
       where: { id: orderId },

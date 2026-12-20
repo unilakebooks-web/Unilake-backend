@@ -1248,6 +1248,17 @@ export async function regeneratePage(sessionId: string, pageNumber: number) {
     return { queued: true, pageNumber, variantIndex: 0, hasPaid: false };
   }
 
+  if (
+    session.paidPreview?.status === "PAID" &&
+    !sessionPage.isPreviewPage &&
+    !failedAfterPayment &&
+    !POST_PAYMENT_STATUSES.includes(session.status)
+  ) {
+    throw new ConflictError(
+      "This page cannot be made again before you buy the book. Please contact us if it did not come out."
+    );
+  }
+
   if (!REGENERATABLE_STATUSES.includes(session.status)) {
     throw new ConflictError(
       `Cannot regenerate: session is not in an active generation stage (current status: ${session.status})`

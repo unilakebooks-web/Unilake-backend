@@ -225,6 +225,7 @@ async function sendReminders(now: Date): Promise<number> {
   const rows = await prisma.paidPreview.findMany({
     where: {
       status: "PAID",
+      AND: [notDisputed],
       expiresAt: { gt: now },
       paidAt: {
         lte: new Date(now.getTime() - PAID_PREVIEW_REMINDER_DAYS[0]! * DAY_MS),
