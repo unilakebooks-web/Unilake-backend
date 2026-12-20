@@ -5,6 +5,7 @@ import { logger } from "../lib/logger.js";
 import { getPublicUrl, deleteFile  } from "../lib/r2.js";
 import { config } from "../config/env.js";
 import { NotFoundError } from "../utils/errors.js";
+import { assertUploadedVideo } from "./videoUpload.service.js";
 
 const UPLOAD_EXPIRY_SECONDS = 30 * 60;
 
@@ -33,6 +34,8 @@ export async function createCustomerReview(data: {
   description: string;
   videoKey: string;
 }) {
+  await assertUploadedVideo(data.videoKey, "customer-reviews/");
+
   const videoUrl = getPublicUrl(data.videoKey);
 
   const review = await prisma.customerReview.create({

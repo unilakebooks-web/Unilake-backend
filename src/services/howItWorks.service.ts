@@ -7,6 +7,7 @@ import {
 } from "../lib/r2.js";
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
+import { assertUploadedVideo } from "./videoUpload.service.js";
 import type { Prisma } from "../generated/prisma/client.js";
 import type { HowItWorksStep } from "../validators/howItWorks.schema.js";
 
@@ -114,6 +115,10 @@ export async function updateHowItWorks(data: {
   if (data.videoKey !== undefined) {
     const newVideoUrl = data.videoKey === null ? null : getPublicUrl(data.videoKey);
     updateData.videoUrl = newVideoUrl;
+
+    if (data.videoKey !== null && existing?.videoUrl !== newVideoUrl) {
+      await assertUploadedVideo(data.videoKey, "how-it-works/");
+    }
 
     if (existing?.videoUrl && existing.videoUrl !== newVideoUrl) {
       oldR2Keys.push(getKeyFromPublicUrl(existing.videoUrl));
