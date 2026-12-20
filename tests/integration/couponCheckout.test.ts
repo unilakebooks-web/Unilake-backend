@@ -1026,6 +1026,8 @@ describe("previewCoupon", () => {
       listAmount: "999",
       discountAmount: "99.9",
       finalAmount: "899.1",
+      previewAdvance: "0",
+      previewDiscount: "0",
       currency: "INR",
     });
     expect(
@@ -1172,6 +1174,8 @@ describe("couponResponseFields", () => {
       listAmount: null,
       discountAmount: "0",
       couponCode: null,
+      previewAdvance: "0",
+      previewDiscount: "0",
     });
     expect(
       couponResponseFields({
@@ -1183,6 +1187,8 @@ describe("couponResponseFields", () => {
       listAmount: "999",
       discountAmount: "199.8",
       couponCode: "X",
+      previewAdvance: "0",
+      previewDiscount: "0",
     });
   });
 });
@@ -1242,6 +1248,8 @@ describe("listCouponOffers", () => {
         listAmount: "999",
         discountAmount: "99.9",
         finalAmount: "899.1",
+        previewAdvance: "0",
+        previewDiscount: "0",
         currency: "INR",
       },
     ]);
@@ -1520,14 +1528,14 @@ describe("listCouponOffers", () => {
       const { offers } = await listCouponOffers(session.id, owner);
       expect(offers).toHaveLength(10);
       expect(many).toBe(few);
-      // The session, the country, the price, the candidates and two grouped
-      // counts; never one query per coupon.
-      expect(many).toBe(6);
+      // The session, the country, the price, any preview credit, the candidates and
+      // two grouped counts; never one query per coupon.
+      expect(many).toBe(7);
 
       // A first-order candidate adds one lookup for the caller, not one per coupon.
       await shown({ firstOrderOnly: true });
       await shown({ firstOrderOnly: true });
-      expect(await queriesFor(session.id, owner)).toBe(7);
+      expect(await queriesFor(session.id, owner)).toBe(8);
     } finally {
       spy.mockRestore();
     }
