@@ -59,6 +59,8 @@ vi.mock("../../src/lib/razorpay.js", async () => {
   >("../../src/lib/razorpay.js");
   return { ...actual, verifyWebhookSignature: () => true };
 });
+const teamMock = vi.hoisted(() => ({ notifyTeamNewOrder: vi.fn() }));
+vi.mock("../../src/services/teamMail.service.js", () => teamMock);
 vi.mock("../../src/services/session.service.js", () => sessionMock);
 vi.mock("../../src/websocket/event.js", () => socketMock);
 vi.mock("../../src/services/notification.service.js", () => notifyMock);
@@ -127,6 +129,7 @@ beforeEach(() => {
     photoDeletedAt: null,
     filesDeletedAt: null,
   });
+  teamMock.notifyTeamNewOrder.mockResolvedValue(0);
   sessionMock.enqueuePaidGenerationJobs.mockResolvedValue(3);
   notifyMock.notifyPaymentReceived.mockResolvedValue(undefined);
   notifyMock.notifyBookReady.mockResolvedValue(undefined);
@@ -438,5 +441,28 @@ describe("a paid book with every page already made", () => {
     );
     expect(notifyMock.notifyBookReady).not.toHaveBeenCalled();
     expect(loggerMock.error).toHaveBeenCalled();
+  });
+});
+
+describe("the team's new order mail", () => {
+  const paid = { amount: 99900, currency: "INR", amount_refunded: 0 };
+
+  it("goes after the customer's payment mail, without holding up the webhook", async () => {
+    let customerMailDone: () => void = () => {};
+    notifyMock.notifyPaymentReceived.mockReturnValue(
+      new Promise<void>((resolve) => (customerMailDone = resolve))
+    );
+    await capture(paid);
+    expect(teamMock.notifyTeamNewOrder).not.toHaveBeenCalled();
+    customerMailDone();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(teamMock.notifyTeamNewOrder).toHaveBeenCalledWith("ord-1");
+  });
+
+  it("still goes when queueing the pages fails", async () => {
+    sessionMock.enqueuePaidGenerationJobs.mockRejectedValue(new Error("redis"));
+    await expect(capture(paid)).rejects.toThrow("redis");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(teamMock.notifyTeamNewOrder).toHaveBeenCalledTimes(1);
   });
 });

@@ -17,6 +17,7 @@ import {
   notifyPaidAfterDeletion,
   notifyPaymentReceived,
 } from "./notification.service.js";
+import { notifyTeamNewOrder } from "./teamMail.service.js";
 import { assignBillNumber } from "./billOfSupply.service.js";
 import { switchOffUsedUpCouponOfOrder } from "./coupon.service.js";
 import {
@@ -281,6 +282,8 @@ export async function applyCapturedPayment(
   // Automatic data deletion (feature 6): set when this session's files were already deleted.
   let paidAfterDeletion = false;
   let paidAfterDeletionFirst = false;
+  // Set only by the call that flips the order, so the team is told about a new order once.
+  let flippedHere = false;
   await prisma.$transaction(async (tx) => {
     const { count: orderFlipped } = await tx.order.updateMany({
       where: { id: order.id, status: "CREATED", razorpayOrderId },
@@ -303,6 +306,8 @@ export async function applyCapturedPayment(
         return;
       }
     }
+
+    flippedHere = orderFlipped === 1;
 
     // Bill of Supply number - INR orders only, and only by the call that
     // actually flipped the order, so a redelivered webhook never takes a
@@ -368,20 +373,33 @@ export async function applyCapturedPayment(
     "Payment captured, Order + Session flipped to PAID"
   );
 
+  // The team is told after the customer's own mail, so the two do not compete for the mail provider's rate
+  // limit. Called on every way out below: a retry after a failed enqueue no longer flips the order.
+  const tellTeam = (customerMail?: Promise<unknown>) => {
+    if (!flippedHere) return;
+    Promise.resolve(customerMail)
+      .then(() => notifyTeamNewOrder(order.id))
+      .catch((err) => {
+        logger.error({ orderId: order.id, err }, "notifyTeamNewOrder failed (swallowed)");
+      });
+  };
+
   if (paidAfterDeletion) {
     // No generation, no "creating your book" email: the photo is gone. An admin follows up (refund or a new photo).
     logger.error(
       { orderId: order.id, sessionId: order.orderSessionId, razorpayPaymentId },
       "Payment captured after the files of this preview were deleted, no book can be made, admin follow-up needed"
     );
+    let deletionMail: Promise<unknown> | undefined;
     if (paidAfterDeletionFirst) {
-      notifyPaidAfterDeletion(order.orderSessionId).catch((err) => {
+      deletionMail = notifyPaidAfterDeletion(order.orderSessionId).catch((err) => {
         logger.error(
           { orderId: order.id, err },
           "notifyPaidAfterDeletion failed (swallowed)"
         );
       });
     }
+    tellTeam(deletionMail);
     await switchOffUsedUpCouponOfOrder(order.id).catch((err) => {
       logger.warn(
         { orderId: order.id, err },
@@ -396,6 +414,8 @@ export async function applyCapturedPayment(
   const jobsEnqueued = await enqueuePaidGenerationJobs(
     order.orderSessionId
   ).catch(async (error) => {
+    // No customer mail goes out from this call now.
+    tellTeam();
     // The webhook and the customer's own confirmation can reach this point for the same payment at
     // once: the other caller is creating the same page rows (unique constraint) and queueing them.
     // This one stops here; the other one flips the session and sends the email.
@@ -456,8 +476,9 @@ export async function applyCapturedPayment(
   // failed enqueue never reached this line the first time, and any later
   // duplicate finds the session already past PAID (count 0). Fire-and-forget,
   // so a Resend outage can never make Razorpay retry the webhook.
+  let paymentMail: Promise<unknown> | undefined;
   if (generationStarted > 0) {
-    notifyPaymentReceived(order.orderSessionId).catch((err) => {
+    paymentMail = notifyPaymentReceived(order.orderSessionId).catch((err) => {
       logger.error(
         { orderId: order.id, err },
         "notifyPaymentReceived failed (swallowed)"
@@ -483,6 +504,8 @@ export async function applyCapturedPayment(
       );
     }
   }
+
+  tellTeam(paymentMail);
 
   // The paid use may have been the coupon's last: switch it off. One statement,
   // last and best effort, so it never delays the paid-page jobs or the reply and

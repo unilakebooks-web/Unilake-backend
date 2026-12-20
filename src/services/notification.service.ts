@@ -917,3 +917,27 @@ export async function notifyDataErasureRefused(
     <p style="margin:0;">Reason: ${escapeHtml(reason)}</p>`;
   return safeSend(to, "About your data request", renderEmailShell(body));
 }
+
+
+// -- Team alerts -------------------------------------------------------------
+// To the team's own addresses (services/teamMail.service.ts). Callers pass only what the team needs to open
+// the admin screen: never a customer's name, address, phone number or email.
+
+export async function sendTeamEmail(
+  to: string,
+  subject: string,
+  rows: readonly (readonly [label: string, value: string])[],
+  link: { href: string; label: string }
+): Promise<NotifyResult> {
+  const lines = rows
+    .map(
+      ([label, value]) =>
+        `<p style="margin:0 0 8px 0;">${escapeHtml(label)}: <strong>${escapeHtml(value)}</strong></p>`
+    )
+    .join("\n    ");
+  const body = `
+    <p style="margin:0 0 16px 0;">${escapeHtml(subject)}</p>
+    ${lines}
+    ${renderButton(link.href, link.label)}`;
+  return safeSend(to, subject, renderEmailShell(body));
+}

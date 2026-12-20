@@ -11,6 +11,10 @@ const sweeps = vi.hoisted(() => ({
   erasure: vi.fn(),
   reminders: vi.fn(),
   broadcasts: vi.fn(),
+  teamSummary: vi.fn(),
+}));
+vi.mock("../../src/services/teamMail.service.js", () => ({
+  sendDailyTeamSummary: sweeps.teamSummary,
 }));
 vi.mock("../../src/services/session.service.js", () => ({
   sweepExpiredSessions: sweeps.sessions,
@@ -68,10 +72,11 @@ beforeEach(() => {
   settings.dataErasureAutoRunEnabled = false;
   sweeps.reminders.mockReset().mockResolvedValue(4);
   sweeps.broadcasts.mockReset().mockResolvedValue(5);
+  sweeps.teamSummary.mockReset().mockResolvedValue(0);
 });
 
 describe("runScheduledSweeps", () => {
-  it("runs the nine sweeps in order and reports each count", async () => {
+  it("runs the sweeps in order and reports each count", async () => {
     const order: string[] = [];
     sweeps.sessions.mockImplementation(async () => (order.push("sessions"), 2));
     sweeps.pages.mockImplementation(async () => (order.push("pages"), 1));
@@ -91,6 +96,7 @@ describe("runScheduledSweeps", () => {
       ["data deletion", 6, null],
       ["staff activity log", 0, null],
       ["payment messages", 0, null],
+      ["team summary", 0, null],
       ["reminder emails", 4, null],
       ["broadcast emails", 5, null],
       ["data erasure", 0, null],
@@ -115,7 +121,7 @@ describe("runScheduledSweeps", () => {
     expect(sweeps.samples).toHaveBeenCalledTimes(1);
     expect(sweeps.deletion).toHaveBeenCalledTimes(1);
     const before = out.results.filter((r) => r.name !== "reminder emails" && r.name !== "broadcast emails");
-    expect(before).toHaveLength(8);
+    expect(before).toHaveLength(9);
     expect(before.every((r) => r.error === null)).toBe(true);
     expect(out.results.find((r) => r.name === "reminder emails")).toMatchObject({ count: null, error: "failed" });
     expect(JSON.stringify(out)).not.toContain("resend is down");
@@ -194,6 +200,7 @@ describe("runScheduledSweeps", () => {
         ["data deletion", null],
         ["staff activity log", null],
         ["payment messages", null],
+        ["team summary", null],
         ["reminder emails", null],
         ["broadcast emails", null],
       ["data erasure", null],
