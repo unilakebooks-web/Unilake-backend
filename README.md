@@ -237,7 +237,7 @@ route  ──►  validateBody(schema)  ──►  controller  ──►  servic
 
 | Mount | Auth | Purpose |
 |---|---|---|
-| `/api/auth/*` | - | Better Auth (sign-in, sign-up, OAuth callbacks, session) |
+| `/api/auth/*` | - | Better Auth (sign-in, OAuth callbacks, session; password sign-up is switched off) |
 | `/api/public/*` | none | Catalogue, CMS content, and the personalisation flow (sessions, photo upload, generation, checkout, `POST …/confirm-payment`) |
 | `/api/user/*` | logged in | The customer's addresses, orders, tracking, and send-to-print |
 | `/api/admin/*` | `ADMIN` role; `SUB_ADMIN` only the order routes | Comics, pages, speech bubbles, fonts, pricing, CMS, orders and shipping, users, customers, stats (see "Staff roles" below) |
