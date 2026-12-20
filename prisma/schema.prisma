@@ -1110,6 +1110,7 @@ enum SitePageSlug {
   TERMS
   REFUND
   ABOUT
+  SHIPPING
 }
 
 model SitePage {
@@ -1141,6 +1142,7 @@ enum PageSeoSlug {
   TERMS
   REFUND
   REVIEWS
+  SHIPPING
 }
 
 model PageSeo {

@@ -48,6 +48,7 @@ const ALL = [
   "TERMS",
   "REFUND",
   "REVIEWS",
+  "SHIPPING",
 ];
 
 let savedSeo: Awaited<ReturnType<typeof prisma.pageSeo.findMany>> = [];

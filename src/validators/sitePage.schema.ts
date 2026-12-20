@@ -8,8 +8,8 @@ import { z } from "zod";
  * SiteSetting, not a rich-text page, and live under the admin's Settings
  * section rather than Pages.
  */
-export const sitePageSlugParamSchema = z.enum(["PRIVACY", "TERMS", "REFUND", "ABOUT"], {
-  message: "Invalid page. Must be PRIVACY, TERMS, REFUND, or ABOUT.",
+export const sitePageSlugParamSchema = z.enum(["PRIVACY", "TERMS", "REFUND", "ABOUT", "SHIPPING"], {
+  message: "Invalid page. Must be PRIVACY, TERMS, REFUND, ABOUT, or SHIPPING.",
 });
 
 /**
