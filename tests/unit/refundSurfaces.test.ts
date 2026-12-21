@@ -68,7 +68,7 @@ import {
   countRefundAttention,
   listRefundAttention,
   refundAttentionWhere } from "../../src/services/refundAttention.service.js";
-import { getStatsSummary } from "../../src/services/stats.service.js";
+import { getStatsSummary, getStatsTimeseries } from "../../src/services/stats.service.js";
 import { buildCustomerList } from "../../src/services/customer.service.js";
 import { notifyOrderCancelled } from "../../src/services/notification.service.js";
 import {
@@ -405,5 +405,47 @@ describe("request bodies", () => {
       );
     }
     expect(closeRefundBodySchema.safeParse({}).success).toBe(false);
+  });
+});
+
+describe("paid preview fees in the revenue", () => {
+  it("reports the fee money counted in revenue, for the range and all time", async () => {
+    prismaMock.order.groupBy.mockResolvedValue([]);
+    prismaMock.orderRefund.groupBy.mockResolvedValue([]);
+    prismaMock.order.count.mockResolvedValue(0);
+    prismaMock.order.findMany.mockResolvedValue([]);
+    prismaMock.feedback.count.mockResolvedValue(0);
+    prismaMock.contactEnquiry.count.mockResolvedValue(0);
+    prismaMock.$queryRaw.mockResolvedValue([]);
+    prismaMock.paidPreview.groupBy.mockResolvedValue([
+      { status: "PAID", _count: 2, _sum: { fee: D(98) } },
+      { status: "REFUNDED", _count: 1, _sum: { fee: D(49) } },
+    ] as never);
+    prismaMock.paidPreview.aggregate.mockResolvedValue({ _sum: { fee: D(147) }, _count: 0 } as never);
+
+    const summary = await getStatsSummary("30d" as never);
+    // A refunded fee is not counted; orders are not counted for fees.
+    expect(summary.paidPreviews.revenue).toBe("98.00");
+    expect(summary.paidPreviews.lifetimeRevenue).toBe("147.00");
+    expect(summary.revenue).toEqual([
+      { currency: "INR", total: "98.00", orderCount: 0, averageOrderValue: "0.00" },
+    ]);
+    expect(summary.lifetime[0]).toMatchObject({ total: "147.00", orderCount: 0 });
+  });
+
+  it("gives each day its fees apart from its orders", async () => {
+    prismaMock.$queryRaw.mockResolvedValue([
+      { bucket: "2027-01-09", currency: "INR", orders: 1, revenue: D(549), previewFees: D(49) },
+    ]);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2027-01-10T06:00:00Z"));
+    const { points } = await getStatsTimeseries("30d" as never).finally(() => vi.useRealTimers());
+    const day = points.find((point) => point.date === "2027-01-09");
+    expect(day).toMatchObject({ orders: 1, revenue: "549.00", previewFees: "49.00" });
+    expect(points.find((point) => point.date !== "2027-01-09")).toMatchObject({
+      orders: 0,
+      revenue: "0.00",
+      previewFees: "0.00",
+    });
   });
 });
