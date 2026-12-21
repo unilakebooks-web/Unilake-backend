@@ -84,7 +84,10 @@ export const getPublicBlogsHandler = asyncHandler(
 export const getPublicBlogBySlugHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const { slug } = req.params;
-    const blog = await getBlogBySlugPublic(slug as string);
+    // Only a found, published post is kept (a missing one throws), so random addresses cannot fill the cache.
+    const blog = await publicCache.get(`blog:${slug}`, () =>
+      getBlogBySlugPublic(slug as string)
+    );
     sendSuccess(res, 200, blog);
   }
 );

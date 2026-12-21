@@ -11,6 +11,7 @@ import {
   listPageSeoPublic,
   upsertPageSeo,
 } from "../services/pageSeo.service.js";
+import { publicCache } from "../utils/publicCache.js";
 
 // Same stand-in for a param validator as sitePage.controller: an unknown slug
 // fails with a 400 naming the valid pages instead of reaching Prisma as a 500.
@@ -52,7 +53,7 @@ export const upsertPageSeoHandler = asyncHandler(
 
 export const getPublicPageSeoHandler = asyncHandler(
   async (req: Request, res: Response) => {
-    const result = await listPageSeoPublic();
+    const result = await publicCache.get("page-seo", listPageSeoPublic);
     sendSuccess(res, 200, result);
   }
 );

@@ -12,6 +12,7 @@ import {
   toggleSitePageStatus,
   upsertSitePage,
 } from "../services/sitePage.service.js";
+import { publicCache } from "../utils/publicCache.js";
 
 /**
  * There is no validateParams middleware in this codebase - blog.controller's
@@ -69,7 +70,9 @@ export const toggleSitePageStatusHandler = asyncHandler(
 export const getPublicSitePageHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const slug = parseSlugOrThrow(req.params.slug);
-    const page = await getSitePagePublic(slug);
+    const page = await publicCache.get(`site-pages:${slug}`, () =>
+      getSitePagePublic(slug)
+    );
     sendSuccess(res, 200, page);
   }
 );
