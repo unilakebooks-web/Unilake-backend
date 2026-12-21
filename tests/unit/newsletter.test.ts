@@ -13,11 +13,13 @@ const db = vi.hoisted(() => ({
     updateMany: vi.fn(),
     deleteMany: vi.fn(),
   },
-  emailOptOut: { deleteMany: vi.fn() },
+  emailOptOut: { deleteMany: vi.fn(), findUnique: vi.fn() },
   systemConfig: { deleteMany: vi.fn() },
 }));
 const sendEmail = vi.hoisted(() => vi.fn());
 const used = vi.hoisted(() => vi.fn());
+const confirmedToday = vi.hoisted(() => vi.fn());
+const booked = vi.hoisted(() => vi.fn());
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: db }));
 vi.mock("../../src/lib/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -28,6 +30,11 @@ vi.mock("../../src/config/env.js", () => ({
 vi.mock("../../src/lib/email.js", () => ({ sendEmail }));
 vi.mock("../../src/services/reminder.service.js", () => ({
   countBudgetUsed: used,
+  withSendTimeout: <T>(p: Promise<T>) => p,
+}));
+vi.mock("../../src/services/newsletterMailCount.service.js", () => ({
+  countConfirmationMail: confirmedToday,
+  reserveConfirmationMail: booked,
 }));
 vi.mock("../../src/services/reminderSettings.service.js", () => ({
   getReminderSettings: async () => ({ dailyBudget: 30, reminderReserve: 10 }),
@@ -66,6 +73,9 @@ beforeEach(() => {
     fn(db)
   );
   db.$executeRaw.mockResolvedValue(1);
+  db.newsletterSubscriber.updateMany.mockResolvedValue({ count: 1 });
+  db.emailOptOut.findUnique.mockResolvedValue(null);
+  confirmedToday.mockResolvedValue(0);
   used.mockResolvedValue({ reminders: 0, broadcast: 0, team: 0 }); // 20 spare of 30
   sendEmail.mockResolvedValue({ messageId: "m1" });
 });
@@ -96,20 +106,30 @@ describe("subscribeToNewsletter", () => {
     ).toBeUndefined();
     const mail = sendEmail.mock.calls[0]![0];
     expect(mail.to).toBe("maya@example.com");
-    const stored = db.newsletterSubscriber.updateMany.mock.calls[0]![0];
-    expect(stored.data.confirmTokenHash).toBe(hashConfirmToken(sentToken()));
-    expect(stored.data).toMatchObject({
+    // The try is written down first, then the mail goes, then the link is stored.
+    const tried = db.newsletterSubscriber.updateMany.mock.calls[0]![0];
+    expect(tried.data).toEqual({
+      confirmMailDay: TODAY,
+      confirmMailCount: 1,
       confirmSentAt: NOW,
+    });
+    const stored = db.newsletterSubscriber.updateMany.mock.calls[1]![0];
+    expect(stored.data.confirmTokenHash).toBe(hashConfirmToken(sentToken()));
+    expect(stored.where).toMatchObject({
       confirmMailDay: TODAY,
       confirmMailCount: 1,
     });
+    expect(
+      db.newsletterSubscriber.updateMany.mock.invocationCallOrder[0]
+    ).toBeLessThan(sendEmail.mock.invocationCallOrder[0]!);
     expect(JSON.stringify(db.newsletterSubscriber)).not.toContain(sentToken());
   });
 
   it("books the mail in the day's budget under the shared lock", async () => {
     await subscribeToNewsletter(input, NOW);
     expect(db.$transaction).toHaveBeenCalledTimes(1);
-    expect(db.$executeRaw).toHaveBeenCalledTimes(2); // the lock, then the count
+    expect(db.$executeRaw).toHaveBeenCalledTimes(1); // the lock
+    expect(booked).toHaveBeenCalledTimes(1); // then the count
   });
 
   it("with no spare budget the signup is kept pending without a mail, and the answer is the same", async () => {
@@ -118,7 +138,7 @@ describe("subscribeToNewsletter", () => {
     expect(db.newsletterSubscriber.create).toHaveBeenCalledTimes(1);
     expect(sendEmail).not.toHaveBeenCalled();
     expect(db.newsletterSubscriber.updateMany).not.toHaveBeenCalled();
-    expect(db.$executeRaw).toHaveBeenCalledTimes(1); // only the lock: nothing booked
+    expect(booked).not.toHaveBeenCalled(); // nothing booked
   });
 
   it("reminders may use their reserve: spare is budget minus the larger of reserve and reminders used", async () => {
@@ -134,9 +154,97 @@ describe("subscribeToNewsletter", () => {
   it("a failed send keeps the signup without a link, counts as a try, and answers normally", async () => {
     sendEmail.mockRejectedValue(new Error("refused"));
     await expect(subscribeToNewsletter(input, NOW)).resolves.toBeUndefined();
+    expect(db.newsletterSubscriber.updateMany).toHaveBeenCalledTimes(1); // the try only, never a link
     const call = db.newsletterSubscriber.updateMany.mock.calls[0]![0];
-    expect(call.data).toEqual({ confirmMailDay: TODAY, confirmMailCount: 1 });
+    expect(call.data.confirmMailCount).toBe(1);
     expect(call.data.confirmTokenHash).toBeUndefined();
+  });
+
+  it("sends with an idempotency key that names the try", async () => {
+    await subscribeToNewsletter(input, NOW);
+    expect(sendEmail.mock.calls[0]![0].idempotencyKey).toBe(
+      `nl-confirm:s1:${TODAY}:1`
+    );
+  });
+
+  it("when another instance took the try (guarded update matched nothing) nothing is sent and no link is written", async () => {
+    db.newsletterSubscriber.updateMany.mockResolvedValue({ count: 0 });
+    await subscribeToNewsletter(input, NOW);
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(db.newsletterSubscriber.updateMany).toHaveBeenCalledTimes(1);
+    expect(
+      db.newsletterSubscriber.updateMany.mock.calls[0]![0].where
+    ).toMatchObject({
+      id: "s1",
+      confirmMailDay: null,
+      confirmMailCount: 0,
+    });
+  });
+
+  it("a database error after the send is swallowed: the try was already recorded, so nothing is sent again", async () => {
+    db.newsletterSubscriber.updateMany
+      .mockResolvedValueOnce({ count: 1 })
+      .mockRejectedValueOnce(new Error("blip"));
+    await expect(subscribeToNewsletter(input, NOW)).resolves.toBeUndefined();
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+  });
+
+  it("limits confirmation mails to a share of what is left after the reminder reserve", async () => {
+    // budget 30, reserve 10: pool 20, 30 percent = 6 a day
+    confirmedToday.mockResolvedValue(5);
+    await subscribeToNewsletter(input, NOW);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    sendEmail.mockClear();
+    confirmedToday.mockResolvedValue(6);
+    await subscribeToNewsletter(input, NOW);
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(db.newsletterSubscriber.create).toHaveBeenCalled(); // still stored
+  });
+
+  it("never mails a confirmation to a hard-bounced or complaining address, and stores nothing new", async () => {
+    db.newsletterSubscriber.findUnique.mockResolvedValue(
+      created({ status: "SUPPRESSED" })
+    );
+    await expect(subscribeToNewsletter(input, NOW)).resolves.toBeUndefined();
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(db.newsletterSubscriber.update).not.toHaveBeenCalled();
+    db.newsletterSubscriber.findUnique.mockResolvedValue(null);
+    db.emailOptOut.findUnique.mockResolvedValue({ reason: "HARD_BOUNCE" });
+    await expect(subscribeToNewsletter(input, NOW)).resolves.toBeUndefined();
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(db.newsletterSubscriber.create).not.toHaveBeenCalled();
+  });
+
+  it("lets an address that unsubscribed sign up again, still rate limited", async () => {
+    db.emailOptOut.findUnique.mockResolvedValue({ reason: null });
+    db.newsletterSubscriber.findUnique.mockResolvedValue(
+      created({ status: "UNSUBSCRIBED" })
+    );
+    await subscribeToNewsletter(input, NOW);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    sendEmail.mockClear();
+    db.newsletterSubscriber.update.mockResolvedValue(
+      created({
+        status: "UNSUBSCRIBED",
+        confirmMailDay: TODAY,
+        confirmMailCount: 3,
+      })
+    );
+    await subscribeToNewsletter(input, NOW);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("drops an expired link that was not swept yet, so it cannot be used again", async () => {
+    db.newsletterSubscriber.findUnique.mockResolvedValue(
+      created({
+        confirmTokenHash: "old",
+        confirmExpiresAt: new Date(NOW.getTime() - 1000),
+      })
+    );
+    await subscribeToNewsletter(input, NOW);
+    expect(
+      db.newsletterSubscriber.update.mock.calls[0]![0].data.confirmTokenHash
+    ).toBeNull();
   });
 
   it("does nothing for a confirmed address or a made-up local address", async () => {
@@ -267,7 +375,7 @@ describe("sendMissingConfirmations", () => {
     expect(await sendMissingConfirmations(NOW)).toBe(2);
     const q = db.newsletterSubscriber.findMany.mock.calls[0]![0];
     expect(q.where).toEqual({
-      status: { not: "CONFIRMED" },
+      status: { notIn: ["CONFIRMED", "SUPPRESSED"] },
       confirmTokenHash: null,
       confirmExpiresAt: { gt: NOW },
     });
@@ -286,6 +394,30 @@ describe("sendMissingConfirmations", () => {
     ]);
     expect(await sendMissingConfirmations(NOW)).toBe(0);
     expect(db.$transaction).toHaveBeenCalledTimes(1);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("never asks for a suppressed address, and refuses one handed to it", async () => {
+    db.newsletterSubscriber.findMany.mockResolvedValue([]);
+    await sendMissingConfirmations(NOW);
+    expect(
+      db.newsletterSubscriber.findMany.mock.calls[0]![0].where.status
+    ).toEqual({
+      notIn: ["CONFIRMED", "SUPPRESSED"],
+    });
+    db.newsletterSubscriber.findMany.mockResolvedValue([
+      created({ status: "SUPPRESSED" }),
+    ]);
+    await sendMissingConfirmations(NOW);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("stops starting new sends when its own time budget is used up", async () => {
+    db.newsletterSubscriber.findMany.mockResolvedValue([
+      created({ id: "a" }),
+      created({ id: "b" }),
+    ]);
+    expect(await sendMissingConfirmations(NOW, -1)).toBe(0);
     expect(sendEmail).not.toHaveBeenCalled();
   });
 

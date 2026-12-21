@@ -328,15 +328,30 @@ describe("newsletter signup", () => {
     ).toBe("SUPPRESSED");
     expect(mine(await resolveAudience("OPTED_IN_ONLY"))).not.toContain(email);
 
+    // A hard bounce is final for the signup form: no mail, nothing new stored, the same answer.
     await subscribeToNewsletter({ email, sourcePage: "blog" } as never, NOW);
+    expect(fakes.send).not.toHaveBeenCalled();
+    expect(mine(await resolveAudience("OPTED_IN_ONLY"))).not.toContain(email);
+
+    // Someone who unsubscribed may come back by confirming again.
+    const back = await subscriber("CONFIRMED");
+    await prisma.emailOptOut.create({ data: { email: back } });
+    await prisma.newsletterSubscriber.update({
+      where: { email: back },
+      data: { status: "UNSUBSCRIBED" },
+    });
+    await subscribeToNewsletter(
+      { email: back, sourcePage: "blog" } as never,
+      NOW
+    );
     const token = decodeURIComponent(
       /t=([^\s"&]+)/.exec(fakes.send.mock.calls[0]![0].text)![1]!
     );
     await confirmSubscription(token, NOW);
     expect(
-      await prisma.emailOptOut.findUnique({ where: { email } })
+      await prisma.emailOptOut.findUnique({ where: { email: back } })
     ).toBeNull();
-    expect(mine(await resolveAudience("OPTED_IN_ONLY"))).toContain(email);
+    expect(mine(await resolveAudience("OPTED_IN_ONLY"))).toContain(back);
   });
 
   it("a suppression keeps an earlier unsubscribe record and withdraws the checkout consent", async () => {
@@ -570,6 +585,7 @@ describe("sending a campaign", () => {
       data: {
         email: u.email,
         status: "CONFIRMED",
+        consentedAt: NOW,
         sourcePage: "t",
         wordingVersion: "newsletter-v1",
       },
@@ -957,5 +973,76 @@ describe("counts, snapshot and waiting reason", () => {
       "1 of 1 recipients got another promotion"
     );
     expect(await getWaitingReason(first.id, NOW)).toBeNull();
+  });
+});
+
+describe("withdrawal after confirmation, and clearing a segment", () => {
+  async function confirmedWithUser(consentWithdrawnHoursFromConfirm: number) {
+    const u = await makeUser({ consent: true });
+    const confirmedAt = ago(10);
+    await prisma.newsletterSubscriber.create({
+      data: {
+        email: u.email,
+        status: "CONFIRMED",
+        consentedAt: confirmedAt,
+        sourcePage: "t",
+        wordingVersion: "newsletter-v1",
+      },
+    });
+    await prisma.marketingConsent.update({
+      where: { userId: u.id },
+      data: {
+        withdrawnAt: new Date(
+          confirmedAt.getTime() + consentWithdrawnHoursFromConfirm * H
+        ),
+      },
+    });
+    return u;
+  }
+
+  it("a withdrawal newer than the confirmation keeps the signup out of the audience and the claim", async () => {
+    const u = await confirmedWithUser(2);
+    expect(mine(await resolveAudience("OPTED_IN_ONLY"))).not.toContain(u.email);
+    expect(
+      mine(await resolveSegment("CONFIRMED_SUBSCRIBERS", null))
+    ).not.toContain(u.email);
+    // a snapshot taken before the withdrawal is still dropped at the claim
+    const b = await campaign();
+    await prisma.broadcast.update({
+      where: { id: b.id },
+      data: { status: "SENDING", sendStartedAt: NOW, recipientCount: 1 },
+    });
+    await prisma.broadcastRecipient.create({
+      data: { broadcastId: b.id, email: u.email },
+    });
+    const claims = await claimBroadcastBatch(await getReminderSettings(), NOW);
+    expect(mine(claims.map((c) => c.email))).not.toContain(u.email);
+    expect(
+      await prisma.broadcastRecipient.count({
+        where: { broadcastId: b.id, email: u.email },
+      })
+    ).toBe(0);
+  });
+
+  it("a withdrawal older than the confirmation is overridden by it", async () => {
+    const u = await confirmedWithUser(-2);
+    expect(mine(await resolveAudience("OPTED_IN_ONLY"))).toContain(u.email);
+    const b = await campaign();
+    await prisma.broadcast.update({
+      where: { id: b.id },
+      data: { status: "SENDING", sendStartedAt: NOW, recipientCount: 1 },
+    });
+    await prisma.broadcastRecipient.create({
+      data: { broadcastId: b.id, email: u.email },
+    });
+    const claims = await claimBroadcastBatch(await getReminderSettings(), NOW);
+    expect(mine(claims.map((c) => c.email))).toContain(u.email);
+  });
+
+  it("clearing the segment of a draft goes back to opted in people only", async () => {
+    const b = await campaign({ segment: "CUSTOMERS" });
+    expect(b.audience).toBe("OPTED_IN_AND_CUSTOMERS");
+    const cleared = await updateCampaign(b.id, { segment: null } as never);
+    expect(cleared).toMatchObject({ segment: null, audience: "OPTED_IN_ONLY" });
   });
 });

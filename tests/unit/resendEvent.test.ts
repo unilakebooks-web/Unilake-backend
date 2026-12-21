@@ -241,7 +241,7 @@ describe("handleResendWebhook", () => {
     );
     await expect(handleResendWebhook(raw, headers)).rejects.toThrow("db down");
     expect(db.webhookEvent.deleteMany).toHaveBeenCalledWith({
-      where: { eventId: "msg_1" },
+      where: { source: "resend", eventId: "msg_1" },
     });
   });
 

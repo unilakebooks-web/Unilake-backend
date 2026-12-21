@@ -5,9 +5,12 @@ import { config } from "../config/env.js";
 import { sendEmail } from "../lib/email.js";
 import {
   NEWSLETTER_CONFIRM_EXPIRY_MS,
+  NEWSLETTER_CONFIRM_DAILY_CEILING,
   NEWSLETTER_CONFIRM_KEY_PREFIX,
   NEWSLETTER_CONFIRM_PER_ADDRESS_DAILY,
   NEWSLETTER_CONFIRM_RESEND_GAP_MS,
+  NEWSLETTER_CONFIRM_RUN_BUDGET_MS,
+  NEWSLETTER_CONFIRM_SPARE_SHARE,
   NEWSLETTER_CONFIRM_SWEEP_BATCH,
   NEWSLETTER_WORDING_VERSION,
 } from "../config/newsletter.js";
@@ -20,8 +23,11 @@ import { NotFoundError } from "../utils/errors.js";
 import { isPlaceholderAddress } from "../utils/emailAddress.js";
 import { istDayStart } from "../utils/reminderTime.js";
 import { renderNewsletterConfirmEmail } from "./campaignEmail.service.js";
-import { reserveConfirmationMail } from "./newsletterMailCount.service.js";
-import { countBudgetUsed } from "./reminder.service.js";
+import {
+  countConfirmationMail,
+  reserveConfirmationMail,
+} from "./newsletterMailCount.service.js";
+import { countBudgetUsed, withSendTimeout } from "./reminder.service.js";
 import { getReminderSettings } from "./reminderSettings.service.js";
 import { indiaDate } from "./teamMailCount.service.js";
 import type { SubscribeInput } from "../validators/newsletter.schema.js";
@@ -68,7 +74,8 @@ const SIGNUP_SELECT = {
 /**
  * Books one confirmation mail from what the day's budget has left after the reminder reserve, under the lock the
  * reminder and broadcast claims use, so reminders and broadcasts are never starved (same rule as the team's
- * mails, teamMail.service.ts). False means no room: nothing is booked.
+ * mails, teamMail.service.ts). Confirmation mails also have a fixed share of that spare (a public form must not be
+ * able to drain it) and a daily ceiling. False means no room: nothing is booked.
  */
 async function reserveFromSpareBudget(now: Date): Promise<boolean> {
   const settings = await getReminderSettings();
@@ -82,6 +89,13 @@ async function reserveFromSpareBudget(now: Date): Promise<boolean> {
       used.broadcast -
       used.team;
     if (spare < 1) return false;
+    const pool =
+      settings.dailyBudget - Math.max(settings.reminderReserve, used.reminders);
+    const share = Math.min(
+      NEWSLETTER_CONFIRM_DAILY_CEILING,
+      Math.floor(pool * NEWSLETTER_CONFIRM_SPARE_SHARE)
+    );
+    if ((await countConfirmationMail(tx, dayStart)) >= share) return false;
     await reserveConfirmationMail(tx, dayStart);
     return true;
   }, CLAIM_TRANSACTION_OPTIONS);
@@ -91,14 +105,18 @@ export type ConfirmationOutcome = "sent" | "skipped" | "no_budget" | "failed";
 
 /**
  * Sends the confirmation mail of one signup if the address is within its limits (10 minutes apart, 3 tries a day)
- * and the budget has room. The new link replaces the old one only after the mail was sent, so a failed or refused
- * attempt never breaks a link the person already holds. A failed send counts as a try, so an address that cannot
- * be mailed does not use the budget again and again.
+ * and the budget has room. The try is written down BEFORE the send, guarded on what the row held (so two
+ * instances cannot both send, and a failed update after the send cannot make every sweep send again), and the send
+ * carries an idempotency key naming that try. The new link replaces the old one only after the mail was sent, so a
+ * failed or refused attempt never breaks a link the person already holds. A failed send counts as a try, so an
+ * address that cannot be mailed does not use the budget again and again.
  */
 async function sendConfirmation(
   row: SignupRow,
   now: Date
 ): Promise<ConfirmationOutcome> {
+  // A hard bounce or a complaint is final: such an address is never mailed again by the signup form.
+  if (row.status === "SUPPRESSED") return "skipped";
   const today = indiaDate(istDayStart(now));
   if (
     row.confirmSentAt &&
@@ -113,41 +131,71 @@ async function sendConfirmation(
     logger.info("[Newsletter] No spare email budget: confirmation mail waits");
     return "no_budget";
   }
+  const attempt = triesToday + 1;
+  const { count } = await prisma.newsletterSubscriber.updateMany({
+    where: {
+      id: row.id,
+      status: { notIn: ["CONFIRMED", "SUPPRESSED"] },
+      confirmMailDay: row.confirmMailDay,
+      confirmMailCount: row.confirmMailCount,
+    },
+    data: {
+      confirmMailDay: today,
+      confirmMailCount: attempt,
+      confirmSentAt: now,
+    },
+  });
+  // Another instance took this try, or the row changed: that one sends, this one does not.
+  if (count !== 1) return "skipped";
+
   const token = randomBytes(24).toString("base64url");
-  const tried = { confirmMailDay: today, confirmMailCount: triesToday + 1 };
   try {
     const mail = renderNewsletterConfirmEmail({
       confirmUrl: `${config.frontendUrl}/newsletter/confirm?t=${encodeURIComponent(token)}`,
       firstName: row.firstName,
     });
-    await sendEmail({ to: row.email, ...mail });
+    await withSendTimeout(
+      sendEmail({
+        to: row.email,
+        ...mail,
+        idempotencyKey: `nl-confirm:${row.id}:${today}:${attempt}`,
+      })
+    );
   } catch (err) {
     // The signup stays pending without a sent mail; the sweep tries again later. Nothing is told to the visitor.
     logger.error({ err }, "[Newsletter] Confirmation mail was not sent");
-    await prisma.newsletterSubscriber.updateMany({
-      where: { id: row.id },
-      data: tried,
-    });
     return "failed";
   }
-  await prisma.newsletterSubscriber.updateMany({
-    where: { id: row.id, status: { not: "CONFIRMED" } },
-    data: {
-      ...tried,
-      confirmTokenHash: hashConfirmToken(token),
-      confirmExpiresAt: new Date(now.getTime() + NEWSLETTER_CONFIRM_EXPIRY_MS),
-      confirmSentAt: now,
-    },
-  });
+  try {
+    await prisma.newsletterSubscriber.updateMany({
+      where: {
+        id: row.id,
+        status: { notIn: ["CONFIRMED", "SUPPRESSED"] },
+        confirmMailDay: today,
+        confirmMailCount: attempt,
+      },
+      data: {
+        confirmTokenHash: hashConfirmToken(token),
+        confirmExpiresAt: new Date(
+          now.getTime() + NEWSLETTER_CONFIRM_EXPIRY_MS
+        ),
+      },
+    });
+  } catch (err) {
+    // The try is already recorded, so this cannot cause another send; the link of this mail is lost and the
+    // sweep issues a new one within the limits.
+    logger.error({ err }, "[Newsletter] Could not store the confirmation link");
+  }
   return "sent";
 }
 
 /**
  * Records a signup and tries to send the confirmation mail. The signup is always stored. Never says whether the
- * address was known: a made-up local address, a confirmed one, one asked about a moment ago and a new one all
- * return normally. A row that already holds a valid pending link keeps its details and its link until a new mail
- * has really gone out; one without (a new signup, an expired one, or one that could not be mailed yet) takes the
- * new details and waits for the mail, which the broadcast sweep sends later if there is no budget now.
+ * address was known: a made-up local address, a confirmed one, one that bounced or complained, one asked about a
+ * moment ago and a new one all return normally. A row that already holds a valid pending link keeps its details and
+ * its link until a new mail has really gone out; one without (a new signup, an expired one, or one that could not be
+ * mailed yet) takes the new details, loses any old link, and waits for the mail, which the broadcast sweep sends
+ * later if there is no budget now. An address that unsubscribed may sign up again (it chose to come back).
  */
 export async function subscribeToNewsletter(
   input: SubscribeInput,
@@ -165,6 +213,14 @@ export async function subscribeToNewsletter(
     },
   });
   if (existing?.status === "CONFIRMED") return;
+  if (existing?.status === "SUPPRESSED") return; // a bounce or a complaint is final: nothing is stored or sent
+  if (!existing) {
+    const stopped = await prisma.emailOptOut.findUnique({
+      where: { email },
+      select: { reason: true },
+    });
+    if (stopped?.reason) return; // the same, for an address the provider reported without a signup row
+  }
 
   const details = {
     firstName: input.firstName ?? null,
@@ -192,11 +248,11 @@ export async function subscribeToNewsletter(
   } else if (holdsValidLink) {
     row = existing;
   } else {
-    // A second signup keeps the status the row has (an unsubscribed or suppressed address stays out until the
-    // confirmation).
+    // A second signup keeps the status the row has (an unsubscribed address stays out until the confirmation).
+    // A link that has run out but was not swept yet is dropped now, so it cannot be used again.
     row = await prisma.newsletterSubscriber.update({
       where: { email },
-      data: details,
+      data: { ...details, confirmTokenHash: null },
       select: SIGNUP_SELECT,
     });
   }
@@ -205,14 +261,17 @@ export async function subscribeToNewsletter(
 
 /**
  * Mails the confirmation to signups that have none yet (no budget at the time, or the send failed), oldest first,
- * while their link could still be used. Stops at the first run without spare budget. Returns how many were sent.
+ * while their link could still be used. Stops at the first run without spare budget, and when the run's own time
+ * budget is used up. Returns how many were sent.
  */
 export async function sendMissingConfirmations(
-  now: Date = new Date()
+  now: Date = new Date(),
+  runBudgetMs: number = NEWSLETTER_CONFIRM_RUN_BUDGET_MS
 ): Promise<number> {
+  const startedAt = Date.now();
   const rows = await prisma.newsletterSubscriber.findMany({
     where: {
-      status: { not: "CONFIRMED" },
+      status: { notIn: ["CONFIRMED", "SUPPRESSED"] },
       confirmTokenHash: null,
       confirmExpiresAt: { gt: now },
     },
@@ -222,6 +281,7 @@ export async function sendMissingConfirmations(
   });
   let sent = 0;
   for (const row of rows) {
+    if (Date.now() - startedAt > runBudgetMs) break;
     const outcome = await sendConfirmation(row, now);
     if (outcome === "sent") sent += 1;
     if (outcome === "no_budget") break;

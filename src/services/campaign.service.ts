@@ -138,11 +138,14 @@ export async function updateCampaign(id: string, data: UpdateCampaignInput) {
     ...(data.preheader !== undefined ? { preheader: data.preheader } : {}),
     segment,
     segmentComicId,
+    // Clearing a segment goes back to the safe default (opted in people only), never to a customer audience.
     ...(segment
       ? { audience: audienceForSegment(segment) }
       : data.audience
         ? { audience: data.audience }
-        : {}),
+        : data.segment === null
+          ? { audience: "OPTED_IN_ONLY" as const }
+          : {}),
   };
   if (data.blocks) {
     Object.assign(update, {

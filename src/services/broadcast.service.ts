@@ -61,7 +61,10 @@ import {
 } from "./newsletter.service.js";
 import { getWaitingReason } from "./broadcastWaiting.service.js";
 import { campaignBlocksSchema } from "../validators/campaign.schema.js";
-import { SCHEDULE_MAX_GROWTH } from "../config/newsletter.js";
+import {
+  NEWSLETTER_CONFIRM_RUN_BUDGET_MS,
+  SCHEDULE_MAX_GROWTH,
+} from "../config/newsletter.js";
 import { currentBirthMonthName } from "../utils/birthMonth.js";
 import type {
   CreateBroadcastInput,
@@ -157,10 +160,27 @@ async function consentedEmails(): Promise<Map<string, string>> {
 async function confirmedSubscriberEmails(): Promise<Map<string, string>> {
   const rows = await prisma.newsletterSubscriber.findMany({
     where: { status: "CONFIRMED" },
-    select: { id: true, email: true },
+    select: { id: true, email: true, consentedAt: true },
   });
+  // Someone who withdrew the marketing consent after confirming (account page or checkout box) is out again.
+  const withdrawn =
+    rows.length === 0
+      ? []
+      : await prisma.marketingConsent.findMany({
+          where: {
+            withdrawnAt: { not: null },
+            email: { in: rows.map((r) => r.email) },
+          },
+          select: { email: true, withdrawnAt: true },
+        });
+  const withdrawnAt = new Map(withdrawn.map((w) => [w.email, w.withdrawnAt!] as const));
+  const withdrewAfter = (r: { email: string; consentedAt: Date | null }) => {
+    const at = withdrawnAt.get(r.email);
+    return at !== undefined && !(r.consentedAt && at <= r.consentedAt);
+  };
   return new Map(
     rows
+      .filter((r) => !withdrewAfter(r))
       .filter((r) => !isPlaceholderAddress(r.email))
       .map((r) => [clean(r.email), `newsletter:${r.id}`] as [string, string])
   );
@@ -868,25 +888,39 @@ export async function claimBroadcastBatch(
       consents.filter((c) => c.withdrawnAt !== null).map((c) => c.userId)
     );
     // A confirmed newsletter signup is a consent of its own: it needs no account and outlasts an earlier unticking.
-    const confirmedSignups = new Set(
+    const confirmedSignups = new Map(
       (
         await tx.newsletterSubscriber.findMany({
           where: { email: { in: emails }, status: "CONFIRMED" },
-          select: { email: true },
+          select: { email: true, consentedAt: true },
         })
-      ).map((r) => r.email)
+      ).map((r) => [r.email, r.consentedAt] as const)
     );
     const consentedEmailSet = new Set(
       users
         .filter((u) => isTrustedAddressUser(u) && consentedUserIds.has(u.id))
         .map((u) => clean(u.email))
     );
-    for (const e of confirmedSignups) consentedEmailSet.add(e);
+    for (const e of confirmedSignups.keys()) consentedEmailSet.add(e);
     const withdrawnEmailSet = new Set(
       users
         .filter((u) => withdrawnUserIdSet.has(u.id))
         .map((u) => clean(u.email))
     );
+    // A signup outlasts an earlier unticking, but not a withdrawal made after the confirmation (the account
+    // page or the checkout box): the newer of the two actions wins.
+    const withdrawnAtByUser = new Map(
+      consents
+        .filter((c) => c.withdrawnAt !== null)
+        .map((c) => [c.userId, c.withdrawnAt!] as const)
+    );
+    const signupKept = (email: string): boolean => {
+      if (!confirmedSignups.has(email)) return false;
+      const confirmedAt = confirmedSignups.get(email);
+      return users
+        .filter((u) => clean(u.email) === email && withdrawnAtByUser.has(u.id))
+        .every((u) => confirmedAt != null && withdrawnAtByUser.get(u.id)! <= confirmedAt);
+    };
     // A customer with a global opt-out on any other known address (account, session or order) is dropped
     // too (D-122): one read of those addresses, one of the opt-outs among them.
     const known = await knownAddressesByUser(
@@ -924,7 +958,7 @@ export async function claimBroadcastBatch(
       if (
         optedOutSet.has(c.email) ||
         silencedEmailSet.has(c.email) ||
-        (withdrawnEmailSet.has(c.email) && !confirmedSignups.has(c.email)) ||
+        (withdrawnEmailSet.has(c.email) && !signupKept(c.email)) ||
         (c.broadcast.audience === "OPTED_IN_ONLY" && !consented)
       ) {
         dropIds.push(c.id);
@@ -1311,9 +1345,9 @@ async function startOneScheduled(
 }
 
 /** One run for the sweep. Returns how many were sent. Counts and housekeeping always run; sending needs the window. */
-export async function sweepBroadcasts(
-  now: Date = new Date(),
-  runBudgetMs: number = REMINDER_RUN_BUDGET_MS
+async function sweepBroadcastSends(
+  now: Date,
+  runBudgetMs: number
 ): Promise<number> {
   const startedAt = Date.now();
   await finalizeBroadcasts(now);
@@ -1321,10 +1355,6 @@ export async function sweepBroadcasts(
   // Housekeeping of the newsletter signups; a failure here must never stop the sending.
   await sweepNewsletterSignups(now).catch((err) =>
     logger.error({ err }, "[Newsletter] Signup housekeeping failed")
-  );
-  // Confirmation mails that had no budget (or failed) when the person signed up: sent from what the budget has left.
-  await sendMissingConfirmations(now).catch((err) =>
-    logger.error({ err }, "[Newsletter] Missing confirmation mails failed")
   );
 
   const settings = await getReminderSettings();
@@ -1362,4 +1392,24 @@ export async function sweepBroadcasts(
   if (claims.length > 0)
     logger.info({ claimed: claims.length, sent }, "[Broadcast] Run finished");
   return sent;
+}
+
+/**
+ * The sweep step of the broadcast emails: the broadcasts first, then, whatever happened there (even outside the
+ * send window), the newsletter confirmation mails that had no budget when the person signed up. They run last on
+ * purpose, so a campaign always has first call on the day's spare allowance, and with a budget of their own so
+ * slow sends can never use up the time of the whole sweep.
+ */
+export async function sweepBroadcasts(
+  now: Date = new Date(),
+  runBudgetMs: number = REMINDER_RUN_BUDGET_MS
+): Promise<number> {
+  try {
+    return await sweepBroadcastSends(now, runBudgetMs);
+  } finally {
+    await sendMissingConfirmations(now, NEWSLETTER_CONFIRM_RUN_BUDGET_MS).catch(
+      (err) =>
+        logger.error({ err }, "[Newsletter] Missing confirmation mails failed")
+    );
+  }
 }

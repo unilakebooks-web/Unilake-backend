@@ -216,7 +216,7 @@ export async function handleResendWebhook(
   } catch (error) {
     // Let the provider's retry run it again: the event row is removed so it is not taken for a duplicate.
     await prisma.webhookEvent
-      .deleteMany({ where: { eventId } })
+      .deleteMany({ where: { source: "resend", eventId } })
       .catch((err) => {
         logger.error(
           { err, eventId },
