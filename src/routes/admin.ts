@@ -340,6 +340,7 @@ import {
 
 import {
   getAdminPaidPreviewSettingsHandler,
+  exportPreviewTaxReportHandler,
   listPaidPreviewsHandler,
   refundPaidPreviewHandler,
   updatePaidPreviewSettingsHandler,
@@ -866,6 +867,7 @@ router.put(
   updatePaidPreviewSettingsHandler
 );
 router.get("/paid-preview", listPaidPreviewsHandler);
+router.get("/paid-preview/tax-report", exportPreviewTaxReportHandler);
 router.post("/paid-preview/:paidPreviewId/refund", refundPaidPreviewHandler);
 
 // coupons

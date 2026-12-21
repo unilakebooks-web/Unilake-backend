@@ -7,7 +7,8 @@ const prismaMock = vi.hoisted(() => ({
   paidPreview: {
     findUnique: vi.fn(async () => null),
     groupBy: vi.fn(async () => []),
-    aggregate: vi.fn(async () => ({ _sum: { fee: null } })),
+    aggregate: vi.fn(async () => ({ _sum: { fee: null }, _min: { expiresAt: null } })),
+    findMany: vi.fn(async () => []),
   },
   order: {
     findUnique: vi.fn(),
@@ -408,8 +409,8 @@ describe("request bodies", () => {
   });
 });
 
-describe("paid preview fees in the revenue", () => {
-  it("reports the fee money counted in revenue, for the range and all time", async () => {
+describe("paid preview fees and the book sales", () => {
+  it("keeps the fees out of the book sales", async () => {
     prismaMock.order.groupBy.mockResolvedValue([]);
     prismaMock.orderRefund.groupBy.mockResolvedValue([]);
     prismaMock.order.count.mockResolvedValue(0);
@@ -421,16 +422,14 @@ describe("paid preview fees in the revenue", () => {
       { status: "PAID", _count: 2, _sum: { fee: D(98) } },
       { status: "REFUNDED", _count: 1, _sum: { fee: D(49) } },
     ] as never);
-    prismaMock.paidPreview.aggregate.mockResolvedValue({ _sum: { fee: D(147) }, _count: 0 } as never);
+    prismaMock.paidPreview.aggregate.mockResolvedValue({ _sum: { fee: D(147) }, _count: 0, _min: { expiresAt: null } } as never);
 
     const summary = await getStatsSummary("30d" as never);
-    // A refunded fee is not counted; orders are not counted for fees.
+    // The older fee figures stay; the book sales carry no fee money.
     expect(summary.paidPreviews.revenue).toBe("98.00");
     expect(summary.paidPreviews.lifetimeRevenue).toBe("147.00");
-    expect(summary.revenue).toEqual([
-      { currency: "INR", total: "98.00", orderCount: 0, averageOrderValue: "0.00" },
-    ]);
-    expect(summary.lifetime[0]).toMatchObject({ total: "147.00", orderCount: 0 });
+    expect(summary.revenue).toEqual([]);
+    expect(summary.lifetime).toEqual([]);
   });
 
   it("gives each day its fees apart from its orders", async () => {

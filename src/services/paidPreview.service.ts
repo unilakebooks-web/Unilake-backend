@@ -58,6 +58,11 @@ import {
   notifyTeamPreviewPagesFailed,
 } from "./notification.service.js";
 import type { PaidPreviewSettingsInput } from "../validators/paidPreview.schema.js";
+import {
+  getPaidPreviewMoney,
+  moneyPartOut,
+  taxOfLapsedFee,
+} from "./paidPreviewFinance.service.js";
 
 /** Longest wait for Razorpay; the customer's page simply asks again. */
 const RAZORPAY_TIMEOUT_MS = 8_000;
@@ -791,7 +796,19 @@ export async function listPaidPreviews({
   });
   const userById = new Map(users.map((u) => [u.id, u]));
   const heldAfter = reservationCutoff(new Date());
+  const money = await getPaidPreviewMoney(null);
   return {
+    // All time, same buckets as the overview.
+    summary: {
+      held: moneyPartOut(money.lifetime.held),
+      used: moneyPartOut(money.lifetime.used),
+      taxable: {
+        ...moneyPartOut(money.lifetime.taxable),
+        gst: money.lifetime.taxable.gst.toFixed(2),
+      },
+      refunded: moneyPartOut(money.lifetime.refunded),
+      nextHeldUntil: money.nextHeldUntil,
+    },
     entries: rows.map((row) => ({
       id: row.id,
       customerName: userById.get(row.userId)?.name ?? null,
@@ -803,6 +820,11 @@ export async function listPaidPreviews({
       status: row.status,
       paidAt: row.paidAt,
       expiresAt: row.expiresAt,
+      refundedAt: row.refundedAt,
+      invoiceNumber: row.invoiceNumber,
+      // The tax inside a lapsed fee, as on its invoice.
+      invoiceGst:
+        row.status === "LAPSED" ? taxOfLapsedFee(row).gst.toFixed(2) : null,
       // The order that used the credit, otherwise the book's own order if it has one.
       orderId:
         (row.status === "APPLIED" ? row.heldOrderId : null) ??

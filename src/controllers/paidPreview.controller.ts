@@ -15,6 +15,7 @@ import {
   refundUnusedPreview,
   updatePaidPreviewSettings,
 } from "../services/paidPreview.service.js";
+import { exportPreviewTaxReportCsv } from "../services/paidPreviewFinance.service.js";
 import {
   loadPreviewInvoice,
   renderPreviewInvoicePdf,
@@ -87,6 +88,40 @@ export const listPaidPreviewsHandler = asyncHandler(
     }
     res.setHeader("Cache-Control", "no-store");
     sendSuccess(res, 200, await listPaidPreviews(parsed.data));
+  }
+);
+
+const taxReportQuerySchema = z
+  .object({
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "from must be YYYY-MM-DD"),
+    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "to must be YYYY-MM-DD"),
+  })
+  .refine(({ from, to }) => from <= to, "from must not be after to")
+  .refine(
+    ({ from, to }) =>
+      !Number.isNaN(Date.parse(from)) && !Number.isNaN(Date.parse(to)),
+    "Invalid date"
+  );
+
+// GET /api/admin/paid-preview/tax-report?from=&to=
+// The invoices of lapsed fees issued in the range, as CSV for the accountant. A raw file response.
+export const exportPreviewTaxReportHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const parsed = taxReportQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      throw new ValidationError(
+        parsed.error.issues[0]?.message ?? "Invalid dates"
+      );
+    }
+    const { from, to } = parsed.data;
+    const csv = await exportPreviewTaxReportCsv(from, to);
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="unilake-preview-tax-report-${from}-to-${to}.csv"`
+    );
+    res.setHeader("Cache-Control", "no-store");
+    res.status(200).send(csv);
   }
 );
 
