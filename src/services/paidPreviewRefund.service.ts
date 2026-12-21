@@ -11,6 +11,13 @@ import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { ConflictError, NotFoundError } from "../utils/errors.js";
 import {
+  isRetryNote,
+  isRetryRow,
+  refundStartedAt,
+  retryNote,
+  retryNoteOf,
+} from "../utils/paidPreview.js";
+import {
   createRazorpayRefund,
   listPaymentRefunds,
   type RazorpayRefund,
@@ -163,18 +170,25 @@ export async function retryFailedFeeRefund(paidPreviewId: string) {
         : "Only a failed refund can be retried."
     );
   }
+  // The retry is written on the row, so a later look (the sweep) knows it must send again with
+  // retry rules, and staff can see which refund it replaces.
+  const note = retryNote(new Date(), row.razorpayRefundId);
   const { count } = await prisma.paidPreviewRefund.updateMany({
     where: { id: row.id, status: "FAILED" },
-    data: { status: "REQUESTED", failureReason: null },
+    data: { status: "REQUESTED", failureReason: note },
   });
   if (count !== 1) {
     throw new ConflictError("This refund changed. Reload the page.");
   }
-  await sendPreviewRefund({ ...row, status: "REQUESTED", failureReason: null }, true).catch(
+  logger.warn(
+    { paidPreviewId, razorpayPaymentId: row.razorpayPaymentId, previousRefundId: row.razorpayRefundId },
+    "Staff retried the refund of a preview fee"
+  );
+  await sendPreviewRefund({ ...row, status: "REQUESTED", failureReason: note }, true).catch(
     (err) => {
       logger.error(
         { err, paidPreviewId },
-        "Retrying a preview refund failed, the sweep will try again"
+        "Retrying a preview refund failed, the sweep sends it again"
       );
     }
   );
@@ -204,12 +218,15 @@ async function applyRazorpayRefund(
 ): Promise<void> {
   const data = refundMove(row, status, refundId);
   if (!data) return;
-  await prisma.paidPreviewRefund.updateMany({
+  const { count: moved } = await prisma.paidPreviewRefund.updateMany({
     where: { id: row.id, status: row.status },
     data: {
       status: data.status as RefundStatus | undefined,
       razorpayRefundId: refundId,
-      ...(status !== "FAILED" && { failureReason: null }),
+      // A retry note stays, so the real start of the refund is still known.
+      ...(status !== "FAILED" && {
+        failureReason: isRetryNote(row.failureReason) ? row.failureReason : null,
+      }),
     },
   });
   if (status === "FAILED") {
@@ -220,7 +237,8 @@ async function applyRazorpayRefund(
       },
       "A preview refund failed at Razorpay, admin follow-up needed"
     );
-    await tellTeam(row);
+    // Once per failure: the call that moved the row to FAILED tells the team, a repeat does not.
+    if (moved === 1) await tellTeam(row);
     return;
   }
   const { count } = await prisma.paidPreviewRefund.updateMany({
@@ -251,21 +269,39 @@ async function tellTeam(row: PaidPreviewRefund): Promise<void> {
 
 async function keepWaiting(
   row: PaidPreviewRefund,
-  reason: string
+  reason: string,
+  retry = false
 ): Promise<void> {
   logger.error(
     { razorpayPaymentId: row.razorpayPaymentId, reason },
-    "A preview refund has not gone through, it will be tried again"
+    "A preview refund has not gone through, the sweep sends it again"
   );
-  const giveUp = Date.now() - row.createdAt.getTime() > REFUND_GIVE_UP_AFTER_MS;
+  // A retry is given up three days after it was asked for, not after the first request.
+  const since = retry ? refundStartedAt(row) : row.createdAt;
+  const giveUp = Date.now() - since.getTime() > REFUND_GIVE_UP_AFTER_MS;
+  const header = retry ? retryNoteOf(row.failureReason) : null;
   const { count } = await prisma.paidPreviewRefund.updateMany({
     where: { id: row.id, status: "REQUESTED" },
     data: {
-      failureReason: reason.slice(0, 500),
+      failureReason: (header ? `${header} Last answer: ${reason}` : reason).slice(0, 500),
       ...(giveUp && { status: "FAILED" }),
     },
   });
   if (giveUp && count === 1) await tellTeam(row);
+}
+
+/** Razorpay refused a retry: it ends as failed at once, with the reason kept for staff. */
+async function failRetry(row: PaidPreviewRefund, reason: string): Promise<void> {
+  const header = retryNoteOf(row.failureReason) ?? retryNote(row.updatedAt, row.razorpayRefundId);
+  logger.error(
+    { paidPreviewId: row.paidPreviewId, razorpayPaymentId: row.razorpayPaymentId, reason },
+    "Razorpay refused the retry of a preview refund"
+  );
+  const { count } = await prisma.paidPreviewRefund.updateMany({
+    where: { id: row.id, status: "REQUESTED" },
+    data: { status: "FAILED", failureReason: `${header} Razorpay refused it: ${reason}`.slice(0, 500) },
+  });
+  if (count === 1) await tellTeam(row);
 }
 
 /** Our refunds of this row at Razorpay: the first has the row id as receipt, a retry has a suffix. */
@@ -285,7 +321,7 @@ async function sendPreviewRefund(
   try {
     listed = await listPaymentRefunds(row.razorpayPaymentId);
   } catch (err) {
-    return keepWaiting(row, err instanceof Error ? err.message : String(err));
+    return keepWaiting(row, err instanceof Error ? err.message : String(err), retry);
   }
   const mine = listed.filter((r) => isOwnReceipt(r.receipt, row.id));
   const own = mine.find((r) => r.status !== "failed") ?? (retry ? undefined : mine[0]);
@@ -318,7 +354,8 @@ async function sendPreviewRefund(
       refundStatusOf(result.refund.status)
     );
   }
-  return keepWaiting(row, result.reason);
+  if (result.kind === "rejected" && retry) return failRetry(row, result.reason);
+  return keepWaiting(row, result.reason, retry);
 }
 
 /**
@@ -335,6 +372,19 @@ export async function recordPreviewRefundEvent(
   });
   if (row) {
     if (isOwnReceipt(refund.receipt, row.id) || refund.id === row.razorpayRefundId) {
+      // A late word that the first refund failed must not undo a retry that is on its way.
+      if (
+        status === "FAILED" &&
+        row.status !== "FAILED" &&
+        row.razorpayRefundId &&
+        (refund.id !== row.razorpayRefundId || row.status === "REQUESTED")
+      ) {
+        logger.warn(
+          { paidPreviewId: row.paidPreviewId, refundId: refund.id, currentRefundId: row.razorpayRefundId },
+          "Ignored a failed message about an earlier preview refund, a retry is under way"
+        );
+        return true;
+      }
       await applyRazorpayRefund(row, refund.id, status);
     }
     return true;
@@ -473,7 +523,8 @@ export async function sweepPreviewRefunds(now = new Date()): Promise<number> {
   for (const row of rows) {
     try {
       if (row.status === "REQUESTED") {
-        await sendPreviewRefund(row);
+        // A refund staff sent again is sent with retry rules, not taken for the failed first one.
+        await sendPreviewRefund(row, isRetryRow(row));
       } else {
         const found = (await listPaymentRefunds(row.razorpayPaymentId)).find(
           (r) => r.id === row.razorpayRefundId
@@ -487,7 +538,7 @@ export async function sweepPreviewRefunds(now = new Date()): Promise<number> {
         // Moves updatedAt, so the next run takes others first.
         await prisma.paidPreviewRefund.updateMany({
           where: { id: row.id, status: "PENDING" },
-          data: { failureReason: null },
+          data: { updatedAt: new Date() },
         });
       }
       count += 1;

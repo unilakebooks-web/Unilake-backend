@@ -31,6 +31,7 @@ import {
   lowestPaidPages,
   pickPreviewPages,
   rebuyGuard,
+  refundStartedAt,
 } from "../utils/paidPreview.js";
 
 export { feeRefundState };
@@ -867,7 +868,7 @@ export async function listPaidPreviews({
       skip: (page - 1) * pageSize,
       take: pageSize,
       include: {
-        refunds: { select: { status: true, razorpayPaymentId: true, createdAt: true } },
+        refunds: { select: { status: true, razorpayPaymentId: true, createdAt: true, failureReason: true } },
         orderSession: {
           select: {
             childName: true,
@@ -918,7 +919,10 @@ export async function listPaidPreviews({
       // When the refund of this fee was asked for, for a "pending since" label.
       feeRefundAt:
         row.status === "REFUNDED"
-          ? (row.refunds.find((r) => r.razorpayPaymentId === row.razorpayPaymentId)?.createdAt ?? row.refundedAt)
+          ? (() => {
+              const own = row.refunds.find((r) => r.razorpayPaymentId === row.razorpayPaymentId);
+              return own ? refundStartedAt(own) : row.refundedAt;
+            })()
           : null,
       invoiceNumber: row.invoiceNumber,
       // The tax inside a lapsed fee, as on its invoice.

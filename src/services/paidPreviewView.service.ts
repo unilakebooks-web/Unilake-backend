@@ -10,6 +10,7 @@ import {
   canReceivePreview,
   feeRefundState,
   rebuyGuard,
+  refundStartedAt,
 } from "../utils/paidPreview.js";
 import {
   findMovableCredit,
@@ -94,23 +95,26 @@ async function refundedPurchaseView(preview: PaidPreview) {
       .then((count) => count === 1),
     prisma.paidPreviewRefund.findMany({
       where: { paidPreviewId: preview.id },
-      select: { razorpayPaymentId: true, status: true, createdAt: true },
+      select: { razorpayPaymentId: true, status: true, createdAt: true, failureReason: true },
     }),
   ]);
   const state = feeRefundState({ ...preview, refunds });
+  const own = refunds.find((r) => r.razorpayPaymentId === preview.razorpayPaymentId);
   return {
     canBuyAgain,
     refund: {
-      // PAID_OUT, ON_ITS_WAY (asked for, accepted, requested or failed: staff follow it) or LOST.
+      // PAID_OUT, ON_ITS_WAY (asked for or accepted), LOOKING_INTO (failed: staff follow it, no
+      // date is promised) or LOST.
       state:
         state === "DONE"
           ? ("PAID_OUT" as const)
           : state === "LOST_DISPUTE"
             ? ("LOST" as const)
-            : ("ON_ITS_WAY" as const),
-      startedAt:
-        refunds.find((r) => r.razorpayPaymentId === preview.razorpayPaymentId)?.createdAt ??
-        preview.refundedAt,
+            : state === "FAILED"
+              ? ("LOOKING_INTO" as const)
+              : ("ON_ITS_WAY" as const),
+      // After a retry the time of the retry, so the days to wait count from the real start.
+      startedAt: own ? refundStartedAt(own) : preview.refundedAt,
     },
   };
 }

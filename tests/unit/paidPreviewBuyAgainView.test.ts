@@ -45,7 +45,7 @@ const purchase = (over: Record<string, unknown> = {}) =>
 const view = async (
   p: unknown,
   count: number,
-  refunds: { razorpayPaymentId: string; status: string; createdAt: Date }[]
+  refunds: { razorpayPaymentId: string; status: string; createdAt: Date; failureReason?: string | null }[]
 ) => {
   db.paidPreview.count.mockResolvedValue(count);
   db.paidPreviewRefund.findMany.mockResolvedValue(refunds);
@@ -63,11 +63,24 @@ describe("a refunded fee on the preview page", () => {
     expect(db.paidPreview.count.mock.calls[0]![0].where).toEqual({ id: "pp1", ...rebuyGuard });
   });
 
-  it("cannot while the refund is on its way, failed or only requested, and says when it started", async () => {
-    for (const status of ["PENDING", "REQUESTED", "FAILED"]) {
+  it("cannot while the refund is on its way or only requested, and says when it started", async () => {
+    for (const status of ["PENDING", "REQUESTED"]) {
       const block = await view(purchase(), 0, [{ razorpayPaymentId: "pay_1", status, createdAt: day }]);
       expect(block).toMatchObject({ canBuyAgain: false, refund: { state: "ON_ITS_WAY", startedAt: day } });
     }
+  });
+
+  it("promises no date for a failed refund", async () => {
+    const block = await view(purchase(), 0, [{ razorpayPaymentId: "pay_1", status: "FAILED", createdAt: day }]);
+    expect(block).toMatchObject({ canBuyAgain: false, refund: { state: "LOOKING_INTO" } });
+  });
+
+  it("counts the days from the retry, not from the first request", async () => {
+    const retried = "Retry asked for on 2027-01-12T10:00:00.000Z (earlier refund rfnd_old).";
+    const block = await view(purchase(), 0, [
+      { razorpayPaymentId: "pay_1", status: "PENDING", createdAt: day, failureReason: retried },
+    ]);
+    expect(block.refund).toMatchObject({ state: "ON_ITS_WAY", startedAt: new Date("2027-01-12T10:00:00.000Z") });
   });
 
   it("cannot after a lost dispute", async () => {
