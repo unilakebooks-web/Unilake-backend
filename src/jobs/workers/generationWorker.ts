@@ -10,6 +10,8 @@ import { Worker, type Job } from "bullmq";
 import { randomUUID } from "crypto";
 import { redisClient } from "../../lib/redis.js";
 import { logger } from "../../lib/logger.js";
+import { config } from "../../config/env.js";
+import { createConcurrencyLimit } from "../../utils/concurrencyLimit.js";
 import { prisma } from "../../lib/prisma.js";
 import { maybeMarkPaidReady } from "../../services/session.service.js";
 import {
@@ -46,6 +48,11 @@ type GeneratePageJobData = {
 };
 
 const MAX_ERROR_MESSAGE_LENGTH = 500;
+
+// The stretches of a job that burn CPU (text stamping, JPEG conversion, the browser copy) take a turn here, so a
+// burst of pages cannot starve the visitors this same process is answering. Waiting on the image service is not
+// limited.
+const heavyStage = createConcurrencyLimit(config.generationHeavyStageLimit);
 
 /**
  * Best-effort cleanup on failure. Failures inside this function are logged,
@@ -176,7 +183,7 @@ async function buildAndUploadDisplayImage(
   fileName = pageVersionId
 ): Promise<string | null> {
   try {
-    const displayBuffer = await buildDisplayImage(sourceBuffer);
+    const displayBuffer = await heavyStage(() => buildDisplayImage(sourceBuffer));
     const displayKey = `sessions/${sessionId}/final/${fileName}.webp`;
 
     await uploadFile("public", displayKey, displayBuffer, "image/webp");
@@ -481,12 +488,14 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
         data: { status: "TEXT_STAMPING" },
       });
 
-      const stampedBuffer = await stampTextOnPage({
-        page,
-        bubbles: page.bubbles,
-        childName: orderSession.childName,
-        pronounKey: orderSession.pronounKey,
-      });
+      const stampedBuffer = await heavyStage(() =>
+        stampTextOnPage({
+          page,
+          bubbles: page.bubbles,
+          childName: orderSession.childName!, // guarded above
+          pronounKey: orderSession.pronounKey!, // guarded above
+        })
+      );
 
       const stampedKey = `sessions/${sessionId}/stamped/${fileName}.png`;
       await uploadFile("public", stampedKey, stampedBuffer, "image/png");
@@ -603,17 +612,12 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       // WATCH: masks are strict black/white with sharp edges. JPEG can
       // slightly blur those edges. If face-swap boundaries look soft in
       // testing, revert the mask to PNG (see loose ends in CURRENT_STATE).
-      const stampedJpegBuffer = await sharp(stampedBufferForComfy)
-        .jpeg({ quality: 88 })
-        .toBuffer();
-
-      const maskJpegBuffer = await sharp(maskBuffer)
-        .jpeg({ quality: 88 })
-        .toBuffer();
-
-      const childPhotoJpegBuffer = await decodeChildPhoto(childPhotoBuffer)
-        .jpeg({ quality: 88 })
-        .toBuffer();
+      const [stampedJpegBuffer, maskJpegBuffer, childPhotoJpegBuffer] =
+        await heavyStage(async () => [
+          await sharp(stampedBufferForComfy).jpeg({ quality: 88 }).toBuffer(),
+          await sharp(maskBuffer).jpeg({ quality: 88 }).toBuffer(),
+          await decodeChildPhoto(childPhotoBuffer).jpeg({ quality: 88 }).toBuffer(),
+        ]);
 
       logger.debug(
         {
@@ -816,7 +820,7 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
 export const generationWorker = new Worker<GeneratePageJobData>(
   "sd-generation",
   processJob,
-  { connection: redisClient, concurrency: 16}
+  { connection: redisClient, concurrency: config.generationConcurrency }
 );
 
 /**
