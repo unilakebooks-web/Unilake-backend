@@ -311,7 +311,15 @@ async function startCheckout(sessionId: string, userId: string) {
         data: {
           ...values,
           status: "PENDING",
-          supersededRazorpayOrderIds: { push: existing.razorpayOrderId },
+          // The old payment is written down too, so its refund is still known as a fee refund.
+          supersededRazorpayOrderIds: {
+            push: [
+              existing.razorpayOrderId,
+              ...(existing.razorpayPaymentId
+                ? [`pay:${existing.razorpayPaymentId}`]
+                : []),
+            ],
+          },
           paidAt: null,
           expiresAt: null,
           refundedAt: null,
@@ -373,7 +381,8 @@ async function startCheckout(sessionId: string, userId: string) {
 /** A purchase refunded in full and paid out: not lost in a dispute, no refund still open or failed. */
 const rebuyGuard: Prisma.PaidPreviewWhereInput = {
   status: "REFUNDED",
-  OR: [{ disputeStatus: null }, { disputeStatus: { not: "lost" } }],
+  // No dispute, or one that is over without being lost: reopening never wipes an open dispute.
+  OR: [{ disputeStatus: null }, { disputeStatus: { in: ["won", "closed"] } }],
   refunds: { some: {}, none: { status: { not: "PROCESSED" } } },
 };
 
@@ -839,26 +848,20 @@ export async function listPaidPreviews({
     status: status ?? { not: "PENDING" },
   };
   if (search) {
-    // The account holder by name or email, or the address the book's mail goes to.
-    const people = await prisma.user.findMany({
-      where: {
-        OR: [
-          { name: { contains: search, mode: "insensitive" } },
-          { email: { contains: search, mode: "insensitive" } },
-        ],
-      },
-      select: { id: true },
-      take: 100,
-    });
-    where.OR = [
-      { userId: { in: people.map((u) => u.id) } },
-      { notificationEmail: { contains: search, mode: "insensitive" } },
-      {
-        orderSession: {
-          notificationEmail: { contains: search, mode: "insensitive" },
-        },
-      },
-    ];
+    // The account holder by name or email, or the address the book's mail goes to. Matched in the
+    // database over all purchases, with % and _ in the text taken literally.
+    const pattern = `%${search.replace(/[\\%_]/g, "\\$&")}%`;
+    const matches = await prisma.$queryRaw<{ id: string }[]>(Prisma.sql`
+      SELECT p.id
+      FROM paid_previews p
+      LEFT JOIN "user" u ON u.id = p."userId"
+      LEFT JOIN order_sessions s ON s.id = p."orderSessionId"
+      WHERE u.name ILIKE ${pattern} ESCAPE '\\'
+        OR u.email ILIKE ${pattern} ESCAPE '\\'
+        OR p."notificationEmail" ILIKE ${pattern} ESCAPE '\\'
+        OR s."notificationEmail" ILIKE ${pattern} ESCAPE '\\'
+    `);
+    where.id = { in: matches.map((m) => m.id) };
   }
   const [total, rows] = await Promise.all([
     prisma.paidPreview.count({ where }),
@@ -868,7 +871,7 @@ export async function listPaidPreviews({
       skip: (page - 1) * pageSize,
       take: pageSize,
       include: {
-        refunds: { select: { status: true } },
+        refunds: { select: { status: true, razorpayPaymentId: true } },
         orderSession: {
           select: {
             childName: true,
@@ -915,16 +918,7 @@ export async function listPaidPreviews({
       refundedAt: row.refundedAt,
       // For a refunded fee: DONE (accepted by Razorpay), LOST_DISPUTE (taken back by the bank),
       // FAILED, or WAITING (asked for, not sent yet).
-      feeRefund:
-        row.status !== "REFUNDED"
-          ? null
-          : row.refunds.some((r) => r.status === "PENDING" || r.status === "PROCESSED")
-            ? "DONE"
-            : row.disputeStatus === "lost"
-              ? "LOST_DISPUTE"
-              : row.refunds.some((r) => r.status === "FAILED")
-                ? "FAILED"
-                : "WAITING",
+      feeRefund: row.status !== "REFUNDED" ? null : feeRefundState(row),
       invoiceNumber: row.invoiceNumber,
       // The tax inside a lapsed fee, as on its invoice.
       invoiceGst:
@@ -948,6 +942,22 @@ export async function listPaidPreviews({
       totalPages: Math.ceil(total / pageSize),
     },
   };
+}
+
+/**
+ * The state of the refund of the fee payment of a refunded purchase. Only the refund of that
+ * payment counts: an earlier refund (before the purchase was bought again) or a refund of an
+ * extra payment says nothing about it.
+ */
+export function feeRefundState(row: {
+  razorpayPaymentId: string | null;
+  disputeStatus: string | null;
+  refunds: { razorpayPaymentId: string; status: string }[];
+}): "DONE" | "LOST_DISPUTE" | "FAILED" | "WAITING" {
+  const own = row.refunds.filter((r) => r.razorpayPaymentId === row.razorpayPaymentId);
+  if (own.some((r) => r.status === "PENDING" || r.status === "PROCESSED")) return "DONE";
+  if (row.disputeStatus === "lost") return "LOST_DISPUTE";
+  return own.some((r) => r.status === "FAILED") ? "FAILED" : "WAITING";
 }
 
 export async function refundUnusedPreview(paidPreviewId: string) {

@@ -174,3 +174,13 @@ describe("paid preview emails", () => {
     }
   });
 });
+
+describe("a row deleted while its job ran", () => {
+  it("is told apart from other database errors", async () => {
+    const { isRecordGone } = await import("../../src/utils/prismaErrors.js");
+    expect(isRecordGone({ code: "P2025" })).toBe(true);
+    expect(isRecordGone({ code: "P2002" })).toBe(false);
+    expect(isRecordGone(new Error("boom"))).toBe(false);
+    expect(isRecordGone(null)).toBe(false);
+  });
+});

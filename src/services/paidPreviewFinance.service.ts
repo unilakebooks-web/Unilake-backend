@@ -8,7 +8,8 @@
 //   refunded      given back to the customer: the refund was accepted by the payment provider
 //   refundPending a refund that was asked for but is only requested or failed
 //   lostDispute   taken back by the bank after a lost dispute
-// The last three are dated by the day the fee was marked refunded.
+// Refunds are counted from the refund rows of the fee payments, each on the day it was asked
+// for, so a purchase refunded, bought again and refunded again has two refunds.
 
 import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
@@ -91,7 +92,8 @@ const emptyBuckets = (): PreviewMoneyBuckets => ({
 
 /**
  * The buckets for the range (`since` to now) and for all time, and the next hold to end. One
- * grouped query: fees are grouped by value (and, for taxable ones, by state and rate) so that the
+ * grouped query over the purchases and over the refunds of their fee payments (a refund keeps
+ * counting after the purchase was bought again): fees are grouped by value (and, for taxable ones, by state and rate) so that the
  * tax of each purchase is worked out once per group exactly as the invoice does it.
  */
 export async function getPaidPreviewMoney(since: Date | null) {
@@ -115,15 +117,7 @@ export async function getPaidPreviewMoney(since: Date | null) {
                 AND o."refundedAmount" < o.amount
               THEN 'used' ELSE 'held' END
             WHEN 'LAPSED' THEN 'taxable'
-            ELSE
-              CASE
-                WHEN EXISTS (
-                  SELECT 1 FROM paid_preview_refunds r
-                  WHERE r."paidPreviewId" = p.id AND r.status::text IN ('PENDING', 'PROCESSED')
-                ) THEN 'refunded'
-                WHEN p."disputeStatus" = 'lost' THEN 'lostDispute'
-                ELSE 'refundPending'
-              END
+            ELSE CASE WHEN p."disputeStatus" = 'lost' THEN 'lostDispute' ELSE 'refundPending' END
           END AS bucket,
           CASE p.status::text
             WHEN 'LAPSED' THEN p."lapsedAt"
@@ -133,6 +127,28 @@ export async function getPaidPreviewMoney(since: Date | null) {
         FROM paid_previews p
         LEFT JOIN orders o ON o.id = p."heldOrderId" AND p.status::text = 'APPLIED'
         WHERE p.status::text IN ('PAID', 'APPLIED', 'LAPSED', 'REFUNDED')
+          AND NOT (
+            p.status::text = 'REFUNDED'
+            AND EXISTS (
+              SELECT 1 FROM paid_preview_refunds r
+              WHERE r."paidPreviewId" = p.id AND r."razorpayPaymentId" = p."razorpayPaymentId"
+            )
+          )
+        UNION ALL
+        -- A refund of a fee payment, whatever the purchase is now: a purchase bought again keeps
+        -- its earlier refund here. A refund of any other payment (one that bought nothing) is
+        -- not a fee refund and is left out.
+        SELECT
+          (r.amount::numeric / 100) AS fee,
+          FALSE AS "hasGstin",
+          NULL::numeric AS rate,
+          NULL::text AS state,
+          CASE WHEN r.status::text IN ('PENDING', 'PROCESSED') THEN 'refunded' ELSE 'refundPending' END AS bucket,
+          r."createdAt" AS d
+        FROM paid_preview_refunds r
+        JOIN paid_previews p ON p.id = r."paidPreviewId"
+        WHERE r."razorpayPaymentId" = p."razorpayPaymentId"
+          OR ('pay:' || r."razorpayPaymentId") = ANY(p."supersededRazorpayOrderIds")
       ) x
       WHERE d IS NOT NULL
       GROUP BY bucket, fee, "hasGstin", rate, state

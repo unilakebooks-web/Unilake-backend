@@ -320,6 +320,25 @@ export async function recordPreviewDispute(
   disputeId: string,
   status: string
 ): Promise<boolean> {
+  // A dispute of a payment that was refunded and bought again must not touch the reopened
+  // purchase, whose own payment is another one. Staff are told; Razorpay needs no retry.
+  const refunded = await prisma.paidPreviewRefund.findUnique({
+    where: { razorpayPaymentId: paymentId },
+    select: {
+      paidPreview: { select: { id: true, status: true, razorpayPaymentId: true } },
+    },
+  });
+  if (
+    refunded &&
+    (refunded.paidPreview.status === "PENDING" ||
+      refunded.paidPreview.razorpayPaymentId !== paymentId)
+  ) {
+    logger.error(
+      { paidPreviewId: refunded.paidPreview.id, paymentId, disputeId, status },
+      "Dispute on an earlier, refunded payment of a preview bought again, not recorded: check it in Razorpay"
+    );
+    return true;
+  }
   const preview = await prisma.paidPreview.findFirst({
     where: {
       OR: [

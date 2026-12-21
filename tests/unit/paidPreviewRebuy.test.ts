@@ -66,6 +66,7 @@ vi.mock("../../src/services/notification.service.js", () => ({
 import {
   applyPreviewPayment,
   checkoutPaidPreview,
+  feeRefundState,
   listPaidPreviews,
 } from "../../src/services/paidPreview.service.js";
 
@@ -142,12 +143,15 @@ describe("buying the preview of a book again", () => {
       id: "pp1",
       status: "REFUNDED",
       refunds: { some: {}, none: { status: { not: "PROCESSED" } } },
+      // Only no dispute, or one that is over without being lost.
+      OR: [{ disputeStatus: null }, { disputeStatus: { in: ["won", "closed"] } }],
     });
     expect(write.data).toMatchObject({
       status: "PENDING",
       razorpayOrderId: "rzp_new",
       fee: D(49),
-      supersededRazorpayOrderIds: { push: "rzp_old" },
+      // The old order, and the old payment written down as a fee payment.
+      supersededRazorpayOrderIds: { push: ["rzp_old", "pay:pay_old"] },
       paidAt: null,
       expiresAt: null,
       refundedAt: null,
@@ -286,33 +290,50 @@ describe("the admin purchases list", () => {
     expect(db.paidPreview.count.mock.calls[0]![0].where).toEqual({ status: "LAPSED" });
   });
 
-  it("searches the account name and email and the book's own address, any case", async () => {
+  it("searches all purchases in the database, with % and _ taken literally", async () => {
     arrangeList();
-    await listPaidPreviews({ page: 1, pageSize: 20, search: "asha" });
-    expect(db.user.findMany.mock.calls[0]![0]).toMatchObject({
-      where: {
-        OR: [
-          { name: { contains: "asha", mode: "insensitive" } },
-          { email: { contains: "asha", mode: "insensitive" } },
-        ],
-      },
-      take: 100,
-    });
-    const where = db.paidPreview.findMany.mock.calls[0]![0].where;
-    expect(where.status).toEqual({ not: "PENDING" });
-    expect(where.OR[0]).toEqual({ userId: { in: ["u1"] } });
-    expect(where.OR).toHaveLength(3);
+    db.$queryRaw.mockResolvedValueOnce([{ id: "pp9" }]);
+    await listPaidPreviews({ page: 2, pageSize: 20, search: "50%_off\\x" });
+    const query = db.$queryRaw.mock.calls[0]![0] as Prisma.Sql;
+    expect(query.values).toEqual(Array(4).fill("%50\\%\\_off\\\\x%"));
+    expect(query.sql).toContain("ILIKE ? ESCAPE");
+    expect(query.sql).toContain('JOIN "user" u');
+    // No cap on how many accounts match; the page still comes from the database.
+    const call = db.paidPreview.findMany.mock.calls[0]![0];
+    expect(call.where).toEqual({ status: { not: "PENDING" }, id: { in: ["pp9"] } });
+    expect(call.skip).toBe(20);
+    expect(call.take).toBe(20);
   });
 
   it("tells a refund that went through from one that failed, is waiting or was a lost dispute", async () => {
+    const own = (status: string) => [{ razorpayPaymentId: "pay_1", status }];
     arrangeList([
-      listed({ id: "a", refunds: [{ status: "PROCESSED" }] }),
-      listed({ id: "b", refunds: [{ status: "FAILED" }] }),
-      listed({ id: "c", refunds: [{ status: "REQUESTED" }] }),
-      listed({ id: "d", disputeStatus: "lost" }),
+      listed({ id: "a", razorpayPaymentId: "pay_1", refunds: own("PROCESSED") }),
+      listed({ id: "b", razorpayPaymentId: "pay_1", refunds: own("FAILED") }),
+      listed({ id: "c", razorpayPaymentId: "pay_1", refunds: own("REQUESTED") }),
+      listed({ id: "d", razorpayPaymentId: "pay_1", disputeStatus: "lost" }),
       listed({ id: "e", status: "PAID" }),
     ]);
     const { entries } = await listPaidPreviews({ page: 1, pageSize: 20 });
     expect(entries.map((e) => e.feeRefund)).toEqual(["DONE", "FAILED", "WAITING", "LOST_DISPUTE", null]);
+  });
+
+  it("is not told 'done' by an earlier refund or a refund of an extra payment", () => {
+    const refunds = [
+      { razorpayPaymentId: "pay_old", status: "PROCESSED" },
+      { razorpayPaymentId: "pay_extra", status: "PROCESSED" },
+      { razorpayPaymentId: "pay_new", status: "FAILED" },
+    ];
+    expect(feeRefundState({ razorpayPaymentId: "pay_new", disputeStatus: null, refunds })).toBe("FAILED");
+    expect(
+      feeRefundState({
+        razorpayPaymentId: "pay_new",
+        disputeStatus: null,
+        refunds: refunds.slice(0, 2),
+      })
+    ).toBe("WAITING");
+    expect(
+      feeRefundState({ razorpayPaymentId: "pay_old", disputeStatus: null, refunds })
+    ).toBe("DONE");
   });
 });

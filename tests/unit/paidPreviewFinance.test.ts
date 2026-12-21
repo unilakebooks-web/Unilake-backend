@@ -104,11 +104,42 @@ describe("the buckets", () => {
     expect(sql).toContain("LEFT JOIN orders o ON o.id = p.\"heldOrderId\" AND p.status::text = 'APPLIED'");
   });
 
-  it("counts a fee as refunded only once the provider accepted the refund", async () => {
+  it("counts a fee as refunded only once the provider accepted the refund of that fee payment", async () => {
     const sql = await moneySql();
     expect(sql).toContain(
-      `r."paidPreviewId" = p.id AND r.status::text IN ('PENDING', 'PROCESSED') ) THEN 'refunded' WHEN p."disputeStatus" = 'lost' THEN 'lostDispute' ELSE 'refundPending'`
+      `CASE WHEN r.status::text IN ('PENDING', 'PROCESSED') THEN 'refunded' ELSE 'refundPending' END AS bucket`
     );
+    // The refund rows are matched to the fee payments of the purchase: its current payment, or an
+    // earlier one written down when it was bought again. A refund of any other payment is left out.
+    expect(sql).toContain(
+      `WHERE r."razorpayPaymentId" = p."razorpayPaymentId" OR ('pay:' || r."razorpayPaymentId") = ANY(p."supersededRazorpayOrderIds")`
+    );
+    // A refunded purchase counts from its refund rows; it is on its own row only without one.
+    expect(sql).toContain(`NOT ( p.status::text = 'REFUNDED' AND EXISTS ( SELECT 1 FROM paid_preview_refunds r WHERE r."paidPreviewId" = p.id AND r."razorpayPaymentId" = p."razorpayPaymentId" ) )`);
+    expect(sql).toContain("UNION ALL");
+  });
+
+  it("shows a second refund that is only requested next to an earlier one that was paid out", async () => {
+    // Bought, refunded (paid out), bought again, refunded again (requested): two fee payments, two
+    // refunds, each once, and the open one is not hidden by the earlier one.
+    prismaMock.$queryRaw.mockResolvedValue([
+      group("refunded", 1),
+      group("refundPending", 1),
+    ]);
+    const { lifetime } = await getPaidPreviewMoney(null);
+    expect(lifetime.refunded.count).toBe(1);
+    expect(lifetime.refundPending).toEqual({ count: 1, amount: D(49) });
+    const rec = buildReconciliation({
+      orderCash: D(0),
+      orderRefunds: D(0),
+      bookSales: D(0),
+      lifetime,
+    });
+    // Both fees were received, one was given back: Rs 49 is still held and is reported as owed.
+    expect(rec.received.toFixed(2)).toBe("98.00");
+    expect(rec.refunds.toFixed(2)).toBe("49.00");
+    expect(rec.feesKept.toFixed(2)).toBe("49.00");
+    expect(lifetime.refundPending.count).toBeGreaterThan(0);
   });
 
   it("keeps a fee used on a book that is out of the book sales in held, so the line ties", async () => {
