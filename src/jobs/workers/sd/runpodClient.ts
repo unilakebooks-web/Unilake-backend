@@ -53,6 +53,13 @@ export type SubmitParams = {
   }>;
 };
 
+export type SubmitOptions = {
+  // A RunPod job this page already has (its run was started again). It is waited for instead of paying for a second one.
+  resumeJobId?: string | null;
+  // Called with the id of a newly submitted job, before waiting for it, so the id can be kept.
+  onSubmitted?: (jobId: string) => Promise<void>;
+};
+
 export type JobResult = {
   imageBuffer: Buffer; // the face-swapped result
   jobId: string; // for logging/traceability
@@ -311,17 +318,48 @@ function decodeResultImage(response: RunPodStatusResponse): Buffer {
 }
 
 /**
+ * A job that will never give an image: RunPod says it failed, or no longer knows it. Waiting for such a job again
+ * is pointless, so a new one is submitted. Any other error (an outage, our own polling limit) leaves it unknown,
+ * so the job is not replaced and the error is passed on.
+ */
+function isDeadJob(err: unknown): boolean {
+  if (!(err instanceof AppError)) return false;
+  return err.code === "RUNPOD_JOB_FAILED" || /HTTP 404/.test(err.message);
+}
+
+/**
  * Submit a job to RunPod, poll until it finishes, and return the result image.
  * This is the ONLY function Part E should import from this file.
+ *
+ * With `resumeJobId` the job of an earlier run is waited for instead of submitting another one.
  */
-export async function submitAndAwaitResult(params: SubmitParams): Promise<JobResult> {
-  const jobId = await submit(params);
-  const finalResponse = await pollUntilDone(jobId);
+export async function submitAndAwaitResult(
+  params: SubmitParams,
+  options: SubmitOptions = {}
+): Promise<JobResult> {
+  let jobId = options.resumeJobId ?? null;
+  let finalResponse: RunPodStatusResponse | undefined;
+
+  if (jobId) {
+    logger.info({ jobId }, "[RunPod] Waiting for the job an earlier run submitted");
+    try {
+      finalResponse = await pollUntilDone(jobId);
+    } catch (err) {
+      if (!isDeadJob(err)) throw err;
+      logger.warn({ jobId, err }, "[RunPod] The earlier job is gone, submitting a new one");
+    }
+  }
+
+  if (!finalResponse) {
+    jobId = await submit(params);
+    await options.onSubmitted?.(jobId);
+    finalResponse = await pollUntilDone(jobId);
+  }
   const imageBuffer = decodeResultImage(finalResponse);
 
   return {
     imageBuffer,
-    jobId,
+    jobId: jobId!,
     delayTimeMs: finalResponse.delayTime ?? 0,
     executionTimeMs: finalResponse.executionTime ?? 0,
   };

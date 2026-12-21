@@ -83,3 +83,79 @@ describe("submitAndAwaitResult and RunPod job states", () => {
     expect(calls).toHaveLength(4); // /run + three status checks
   });
 });
+
+// A second run of a page (its job lost its place in the queue, or the process restarted) must wait
+// for the RunPod job that is already paid for instead of submitting another.
+describe("submitAndAwaitResult with a job an earlier run submitted", () => {
+  const COMPLETED = {
+    id: "job-old",
+    status: "COMPLETED",
+    output: { images: [{ data: Buffer.from("png").toString("base64") }] },
+  };
+
+  /** fetch answering by url: the old job's status, and /run with a new id. */
+  function stubByJob(oldJob: () => Response) {
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        if (url.endsWith("/run")) return json({ id: "job-new", status: "IN_QUEUE" });
+        if (url.endsWith("/status/job-old")) return oldJob();
+        return json({ ...COMPLETED, id: "job-new" });
+      })
+    );
+    return calls;
+  }
+
+  it("waits for that job and submits nothing", async () => {
+    const calls = stubByJob(() => json(COMPLETED));
+    const onSubmitted = vi.fn();
+    const result = await submitAndAwaitResult(PARAMS, { resumeJobId: "job-old", onSubmitted });
+    expect(result.jobId).toBe("job-old");
+    expect(calls.some((url) => url.endsWith("/run"))).toBe(false);
+    expect(onSubmitted).not.toHaveBeenCalled();
+  });
+
+  it("submits a new job when the old one failed, and reports the new id", async () => {
+    const calls = stubByJob(() => json({ id: "job-old", status: "FAILED", error: "gone" }));
+    const onSubmitted = vi.fn(async () => {});
+    const result = await submitAndAwaitResult(PARAMS, { resumeJobId: "job-old", onSubmitted });
+    expect(result.jobId).toBe("job-new");
+    expect(calls.filter((url) => url.endsWith("/run"))).toHaveLength(1);
+    expect(onSubmitted).toHaveBeenCalledExactlyOnceWith("job-new");
+  });
+
+  it("submits a new job when RunPod no longer knows the old one", async () => {
+    stubByJob(() => new Response("not found", { status: 404 }));
+    const result = await submitAndAwaitResult(PARAMS, { resumeJobId: "job-old" });
+    expect(result.jobId).toBe("job-new");
+  });
+
+  it("does not pay again when the old job's state is unknown (RunPod unreachable)", async () => {
+    const calls = stubByJob(() => new Response("down", { status: 503 }));
+    const pending = submitAndAwaitResult(PARAMS, { resumeJobId: "job-old" });
+    const failure = expect(pending).rejects.toMatchObject({ code: "RUNPOD_STATUS_FAILED" });
+    await vi.advanceTimersByTimeAsync(5000);
+    await failure;
+    expect(calls.some((url) => url.endsWith("/run"))).toBe(false);
+  });
+
+  it("keeps the id of a new job before waiting for it", async () => {
+    const order: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.endsWith("/run")) return json({ id: "job-new", status: "IN_QUEUE" });
+        order.push("status");
+        return json({ ...COMPLETED, id: "job-new" });
+      })
+    );
+    await submitAndAwaitResult(PARAMS, {
+      onSubmitted: async (jobId) => {
+        order.push(`kept ${jobId}`);
+      },
+    });
+    expect(order).toEqual(["kept job-new", "status"]);
+  });
+});

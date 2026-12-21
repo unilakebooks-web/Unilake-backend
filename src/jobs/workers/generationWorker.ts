@@ -11,6 +11,12 @@ import { randomUUID } from "crypto";
 import { redisClient } from "../../lib/redis.js";
 import { logger } from "../../lib/logger.js";
 import { config } from "../../config/env.js";
+import {
+  GENERATION_LOCK_DURATION_MS,
+  GENERATION_LOCK_RENEW_MS,
+  GENERATION_MAX_STALLED_COUNT,
+  GENERATION_STALLED_CHECK_MS,
+} from "../../config/generation.js";
 import { createConcurrencyLimit } from "../../utils/concurrencyLimit.js";
 import { prisma } from "../../lib/prisma.js";
 import { maybeMarkPaidReady } from "../../services/session.service.js";
@@ -53,6 +59,22 @@ const MAX_ERROR_MESSAGE_LENGTH = 500;
 // burst of pages cannot starve the visitors this same process is answering. Waiting on the image service is not
 // limited.
 const heavyStage = createConcurrencyLimit(config.generationHeavyStageLimit);
+
+/**
+ * Keeps the id of the RunPod job as soon as it exists, so a run of this page that starts again (see
+ * GENERATION_LOCK_DURATION_MS) waits for that job instead of paying for another. Never throws: the job is already
+ * running and paid for, and a lost id only costs the protection.
+ */
+async function recordSubmittedJob(pageVersionId: string, jobId: string): Promise<void> {
+  try {
+    await prisma.pageVersion.update({
+      where: { id: pageVersionId },
+      data: { comfyJobId: jobId },
+    });
+  } catch (err) {
+    logger.warn({ err, pageVersionId, jobId }, "[SD Worker] Could not keep the RunPod job id");
+  }
+}
 
 /**
  * Best-effort cleanup on failure. Failures inside this function are logged,
@@ -630,17 +652,28 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       );
 
       // === 5d. CALL RUNPOD ===
-      const result = await submitAndAwaitResult({
-        workflow,
-        images: [
-          {
-            name: artworkFilename,
-            image: stampedJpegBuffer.toString("base64"),
-          },
-          { name: maskFilename, image: maskJpegBuffer.toString("base64") },
-          { name: photoFilename, image: childPhotoJpegBuffer.toString("base64") },
-        ],
-      });
+      //
+      // A page still GENERATING_SD that already has a job id was started before: this is a second run of it (the
+      // first lost its place in the queue, or the process restarted). That job is waited for, not paid for again.
+      // A page waiting to be made again is QUEUED and never reuses an old id.
+      const result = await submitAndAwaitResult(
+        {
+          workflow,
+          images: [
+            {
+              name: artworkFilename,
+              image: stampedJpegBuffer.toString("base64"),
+            },
+            { name: maskFilename, image: maskJpegBuffer.toString("base64") },
+            { name: photoFilename, image: childPhotoJpegBuffer.toString("base64") },
+          ],
+        },
+        {
+          resumeJobId:
+            pageVersion.status === "GENERATING_SD" ? pageVersion.comfyJobId : null,
+          onSubmitted: (jobId) => recordSubmittedJob(pageVersionId, jobId),
+        }
+      );
 
       logger.info(
         {
@@ -820,8 +853,20 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
 export const generationWorker = new Worker<GeneratePageJobData>(
   "sd-generation",
   processJob,
-  { connection: redisClient, concurrency: config.generationConcurrency }
+  {
+    connection: redisClient,
+    concurrency: config.generationConcurrency,
+    lockDuration: GENERATION_LOCK_DURATION_MS,
+    lockRenewTime: GENERATION_LOCK_RENEW_MS,
+    stalledInterval: GENERATION_STALLED_CHECK_MS,
+    maxStalledCount: GENERATION_MAX_STALLED_COUNT,
+  }
 );
+
+// A job whose lock lapsed is about to be run again; say so, so a starved process shows up in the log.
+generationWorker.on("stalled", (jobId) => {
+  logger.warn({ jobId }, "[SD Worker] Job stalled, it will be run again");
+});
 
 /**
  * Everything that follows a page giving up for good: mark the row FAILED,
