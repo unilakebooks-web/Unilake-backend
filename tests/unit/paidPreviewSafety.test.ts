@@ -145,6 +145,29 @@ describe("the sweep", () => {
     expect(db.$transaction).not.toHaveBeenCalled();
   });
 
+  it("neither refunds nor lapses an expired purchase while its pages are queued", async () => {
+    db.paidPreview.findMany
+      .mockResolvedValueOnce([
+        {
+          id: "pp1",
+          orderSessionId: "new",
+          movedFromSessionId: "old",
+          pageIds: ["p4"],
+          status: "PAID",
+          expiresAt: new Date(Date.now() - DAY),
+          heldOrderId: null,
+          heldAt: null,
+          disputeStatus: null,
+          orderSession: { order: null },
+        },
+      ])
+      .mockResolvedValue([]);
+    db.pageVersion.count.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
+    await sweepPaidPreviews();
+    expect(mocks.feeRefund).not.toHaveBeenCalled();
+    expect(db.$transaction).not.toHaveBeenCalled();
+  });
+
   it("invoices nothing while the fee is disputed", async () => {
     arrange({ disputeStatus: "under_review" });
     await sweepPaidPreviews();

@@ -140,7 +140,23 @@ export async function getSessionPreviewView(
         }
       : null,
     unlockedPageIds: new Set(active ? preview.pageIds : []),
+    movedAway:
+      session.order?.status === "CANCELLED" &&
+      (await booksMovedFrom([session.id])).has(session.id),
   };
+}
+
+/**
+ * The books among these that a purchase was moved away from. Only a cancelled book needs to be
+ * asked about, see hidesPage.
+ */
+export async function booksMovedFrom(sessionIds: string[]): Promise<Set<string>> {
+  if (sessionIds.length === 0) return new Set();
+  const rows = await prisma.paidPreview.findMany({
+    where: { movedFromSessionId: { in: sessionIds } },
+    select: { movedFromSessionId: true },
+  });
+  return new Set(rows.map((row) => row.movedFromSessionId!));
 }
 
 /** The image addresses a customer may get for one page version: the originals, or none. */

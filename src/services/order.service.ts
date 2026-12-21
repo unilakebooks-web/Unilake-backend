@@ -1,4 +1,4 @@
-import { customerImages } from "./paidPreviewView.service.js";
+import { booksMovedFrom, customerImages } from "./paidPreviewView.service.js";
 import { hidesPage } from "../utils/paidPreview.js";
 import { prisma } from "../lib/prisma.js";
 import { NotFoundError, ForbiddenError, ConflictError } from "../utils/errors.js";
@@ -86,6 +86,11 @@ async function getUserGeneratedCovers(
   });
 
   const rowsBySession = new Map<string, typeof rows>();
+  const movedFrom = await booksMovedFrom(
+    rows
+      .filter((r) => r.orderSession.order?.status === "CANCELLED")
+      .map((r) => r.orderSessionId)
+  );
   for (const found of rows) {
     const { order, paidPreview, sessionPages } = found.orderSession;
     const free = !!sessionPages?.some((p) => p.pageId === found.pageId && p.isPreviewPage);
@@ -93,7 +98,12 @@ async function getUserGeneratedCovers(
       ...found,
       ...customerImages(
         found,
-        hidesPage({ pageId: found.pageId, isPreviewPage: free }, order, paidPreview)
+        hidesPage(
+          { pageId: found.pageId, isPreviewPage: free },
+          order,
+          paidPreview,
+          movedFrom.has(found.orderSessionId)
+        )
       ),
     };
     const existing = rowsBySession.get(row.orderSessionId);

@@ -38,6 +38,7 @@ import {
 import { failPageVersionIfFilesDeleted } from "../../services/pageVersionDeletionGuard.js";
 import { settlePreviewPageFailures } from "../../services/paidPreview.service.js";
 import { hidesPage } from "../../utils/paidPreview.js";
+import { booksMovedFrom } from "../../services/paidPreviewView.service.js";
 
 type GeneratePageJobData = {
   pageVersionId: string;
@@ -231,7 +232,9 @@ async function mayShowLive(sessionId: string, pageId: string): Promise<boolean> 
     where: { orderSessionId: sessionId },
     select: { status: true, pageIds: true },
   });
-  return !hidesPage({ pageId, isPreviewPage: false }, order, purchase);
+  const movedAway =
+    order?.status === "CANCELLED" && (await booksMovedFrom([sessionId])).has(sessionId);
+  return !hidesPage({ pageId, isPreviewPage: false }, order, purchase, movedAway);
 }
 
 /**

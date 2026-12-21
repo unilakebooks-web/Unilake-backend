@@ -28,7 +28,10 @@ import {
   queuePreviewPages,
   settlePreviewPageFailures,
 } from "./paidPreview.service.js";
-import { notDisputed } from "./paidPreviewCredit.service.js";
+import {
+  notDisputed,
+  previewPageProgress,
+} from "./paidPreviewCredit.service.js";
 import { OPEN_DISPUTE_STATUSES } from "../config/refunds.js";
 import { refundPreviewFee } from "./paidPreviewRefund.service.js";
 
@@ -84,14 +87,10 @@ export async function sweepPaidPreviews(now = new Date()): Promise<number> {
       )
         continue;
       // Nothing is invoiced to a customer who never got one of the pages: the fee goes back.
-      const made = await prisma.pageVersion.count({
-        where: {
-          orderSessionId: preview.orderSessionId,
-          pageId: { in: preview.pageIds },
-          status: "SD_READY",
-        },
-      });
+      const { made, queued } = await previewPageProgress(preview);
       if (made === 0) {
+        // A page still on its way decides it in a later run.
+        if (queued > 0) continue;
         if (await refundPreviewFee(preview.id)) handled += 1;
         continue;
       }

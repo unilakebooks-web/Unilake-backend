@@ -133,10 +133,13 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
   });
 
   const previewPurchases = await prisma.paidPreview.findMany({
-    where: { orderSessionId: { in: sessionIds } },
+    where: {
+      OR: [{ orderSessionId: { in: sessionIds } }, { movedFromSessionId: { in: sessionIds } }],
+    },
     orderBy: { createdAt: "asc" },
     select: {
       orderSessionId: true,
+      movedFromSessionId: true,
       pageIds: true,
       status: true,
       fee: true,
@@ -178,7 +181,7 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
       paidPreview:
         previewPurchases
           .filter((p) => p.orderSessionId === id)
-          .map(({ orderSessionId: _sessionId, pageIds: _pageIds, fee, refunds, ...purchase }) => ({
+          .map(({ orderSessionId: _sessionId, pageIds: _pageIds, movedFromSessionId: _from, fee, refunds, ...purchase }) => ({
             ...purchase,
             fee: money(fee),
             refunds: refunds.map((r) => ({
@@ -196,7 +199,8 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
             isPreviewPage: !!sessionPages?.some((p) => p.pageId === v.pageId && p.isPreviewPage),
           },
           order,
-          previewPurchases.find((p) => p.orderSessionId === id)
+          previewPurchases.find((p) => p.orderSessionId === id),
+          previewPurchases.some((p) => p.movedFromSessionId === id)
         );
         const url = hidden ? null : (v.finalImageUrl ?? v.displayImageUrl);
         return url ? [url] : [];

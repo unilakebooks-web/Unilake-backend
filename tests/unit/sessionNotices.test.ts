@@ -7,6 +7,7 @@ const db = vi.hoisted(() => ({
   sessionPage: { findMany: vi.fn(async () => []) },
   pageVersion: { findMany: vi.fn(async () => []) },
   extraPaymentRefund: { findMany: vi.fn() },
+  paidPreview: { findMany: vi.fn(async () => []) },
 }));
 vi.mock("../../src/services/couponCheckout.service.js", () => ({}));
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: db }));

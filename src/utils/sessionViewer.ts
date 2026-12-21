@@ -89,6 +89,9 @@ export function redactSessionDetails<T extends { userId?: string | null }>(
   // Others learn that an order was cancelled, so their screen stops waiting, but nothing about the money.
   if (copy.cancellation) copy.cancellation = {};
   if ("refundedPaymentIds" in copy) copy.refundedPaymentIds = [];
+  // Both name the child of another book of the owner.
+  if ("previewMove" in copy) copy.previewMove = null;
+  if (copy.previewCredit) copy.previewCredit = { ...copy.previewCredit, paidFor: null };
   // Not shown anywhere in the book, so on an owned session it is the owner's too. A session with no
   // owner keeps it, or a visitor who is not signed in could not carry it to another photo.
   if (session.userId && "birthMonth" in copy) copy.birthMonth = null;

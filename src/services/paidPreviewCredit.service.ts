@@ -94,6 +94,32 @@ export async function findMovableCredit(session: Owner, now = new Date()) {
   });
 }
 
+/**
+ * How far the pages of a purchase got, on its book and, when it was moved, on the book it came
+ * from: the buyer who saw them there has had what was paid for.
+ */
+export async function previewPageProgress(preview: {
+  orderSessionId: string;
+  movedFromSessionId: string | null;
+  pageIds: string[];
+}) {
+  const where = {
+    orderSessionId: {
+      in: [preview.orderSessionId, preview.movedFromSessionId].filter(
+        (id): id is string => !!id
+      ),
+    },
+    pageId: { in: preview.pageIds },
+  };
+  const made = await prisma.pageVersion.count({
+    where: { ...where, status: "SD_READY" },
+  });
+  const queued = await prisma.pageVersion.count({
+    where: { ...where, status: { notIn: ["SD_READY", "FAILED"] } },
+  });
+  return { made, queued };
+}
+
 /** The credit worked out for one book price (after any coupon), or null when none applies. */
 export async function creditForPrice(args: {
   session: Owner;

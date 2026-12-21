@@ -47,6 +47,7 @@ import {
   findUsableCredit,
   notDisputed,
   notHeld,
+  previewPageProgress,
 } from "./paidPreviewCredit.service.js";
 import {
   refundExtraPreviewPayment,
@@ -382,7 +383,23 @@ async function moveToSession(sessionId: string, userId: string) {
   const now = new Date();
   await prisma.$transaction(async (tx) => {
     // The attempt changes places with the purchase, so a payment made on it late is still known.
+    // Its refund rows, if any, may not be left without it: they wait on the moved purchase.
+    const refunds = attempt
+      ? await tx.paidPreviewRefund.findMany({
+          where: { paidPreviewId: attempt.id },
+          select: { id: true, updatedAt: true },
+        })
+      : [];
+    const hand = async (paidPreviewId: string) => {
+      for (const { id, updatedAt } of refunds) {
+        await tx.paidPreviewRefund.update({
+          where: { id },
+          data: { paidPreviewId, updatedAt },
+        });
+      }
+    };
     if (attempt) {
+      await hand(credit.id);
       await tx.paidPreview.delete({
         where: { id: attempt.id, status: "PENDING" },
       });
@@ -411,6 +428,7 @@ async function moveToSession(sessionId: string, userId: string) {
       await tx.paidPreview.create({
         data: { ...attempt, orderSessionId: credit.orderSessionId },
       });
+      await hand(attempt.id);
     }
     // Kept as long as the credit lasts, as at payment.
     await tx.orderSession.updateMany({
@@ -681,7 +699,14 @@ export async function settlePreviewPageFailures(
   if (preview.pageIds.some((id) => !versions.some((v) => v.pageId === id)))
     return;
 
-  if (!versions.some((v) => v.status === "SD_READY")) {
+  let noneReceived = !versions.some((v) => v.status === "SD_READY");
+  // A moved purchase may have been seen on the book it came from: then the fee is not sent back.
+  if (noneReceived && preview.movedAt) {
+    const { made, queued } = await previewPageProgress(preview);
+    if (made === 0 && queued > 0) return;
+    noneReceived = made === 0;
+  }
+  if (noneReceived) {
     logger.error(
       { paidPreviewId: preview.id },
       "Every paid preview page failed, refunding the fee"

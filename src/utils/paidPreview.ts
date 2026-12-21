@@ -89,19 +89,21 @@ export const bookIsPaid = (
 /**
  * Whether the pictures of a page are kept from the customer: the page is not free, the book is not
  * paid for, and no purchase of this book unlocks it. A cancelled order's book keeps showing what it
- * showed, less the pages of a purchase that no longer counts.
+ * showed, less the pages of a purchase that no longer counts. When the purchase was moved away from
+ * it, all its pages that are not free stay hidden.
  */
 export function hidesPage(
   page: { pageId: string; isPreviewPage: boolean },
   order: { status: string } | null | undefined,
-  purchase: { status: string; pageIds: string[] } | null | undefined
+  purchase: { status: string; pageIds: string[] } | null | undefined,
+  movedAway = false
 ): boolean {
   if (page.isPreviewPage || bookIsPaid(order)) return false;
   const bought = !!purchase?.pageIds.includes(page.pageId);
   if (bought && !["PENDING", "REFUNDED"].includes(purchase!.status)) {
     return false;
   }
-  return order?.status === "CANCELLED" ? bought : true;
+  return order?.status === "CANCELLED" ? bought || movedAway : true;
 }
 
 /** "49" or "49.50": no trailing zeros in customer texts. */

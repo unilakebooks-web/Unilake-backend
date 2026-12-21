@@ -708,7 +708,8 @@ export const getOrderSessionId = async (sessionId: string) => {
         hidesPage(
           { pageId: page.id, isPreviewPage: page.isPreviewPage },
           session.order,
-          session.paidPreview
+          session.paidPreview,
+          preview.movedAway
         )
       ),
       isSelected: pv.isSelected,

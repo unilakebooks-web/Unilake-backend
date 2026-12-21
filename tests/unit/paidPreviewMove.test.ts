@@ -12,7 +12,8 @@ const db = vi.hoisted(() => ({
     create: vi.fn(),
   },
   orderSession: { findUnique: vi.fn(), updateMany: vi.fn() },
-  pageVersion: { findMany: vi.fn() },
+  paidPreviewRefund: { findMany: vi.fn(), update: vi.fn() },
+  pageVersion: { findMany: vi.fn(), count: vi.fn() },
   $transaction: vi.fn(),
 }));
 const enqueue = vi.hoisted(() => vi.fn());
@@ -31,10 +32,20 @@ vi.mock("../../src/services/session.service.js", () => ({
   enqueuePaidGenerationJobs: enqueue,
   EXPIRY_EXEMPT_STATUSES: [],
 }));
-vi.mock("../../src/services/paidPreviewRefund.service.js", () => ({}));
-vi.mock("../../src/services/notification.service.js", () => ({}));
+const mocks = vi.hoisted(() => ({ refund: vi.fn(), alert: vi.fn() }));
+vi.mock("../../src/services/paidPreviewRefund.service.js", () => ({
+  refundPreviewFee: mocks.refund,
+}));
+vi.mock("../../src/services/notification.service.js", () => ({
+  notifyTeamPreviewPagesFailed: mocks.alert,
+}));
 
-import { movePaidPreview } from "../../src/services/paidPreview.service.js";
+import {
+  movePaidPreview,
+  settlePreviewPageFailures,
+} from "../../src/services/paidPreview.service.js";
+import { hidesPage } from "../../src/utils/paidPreview.js";
+import { redactSessionDetails } from "../../src/utils/sessionViewer.js";
 import { getSessionPreviewView } from "../../src/services/paidPreviewView.service.js";
 
 const DAY = 86_400_000;
@@ -80,6 +91,8 @@ beforeEach(() => {
   db.paidPreview.findFirst.mockResolvedValue(credit);
   db.paidPreview.findMany.mockResolvedValue([credit]);
   db.paidPreview.updateMany.mockResolvedValue({ count: 1 });
+  db.paidPreviewRefund.findMany.mockResolvedValue([]);
+  db.pageVersion.count.mockResolvedValue(0);
   db.pageVersion.findMany.mockResolvedValue([]);
   db.$transaction.mockImplementation((work) => work(db));
 });
@@ -186,5 +199,101 @@ describe("the session view of another book's purchase", () => {
     expect(view.previewMove).toBeNull();
     expect(view.previewCredit!.paidFor!.movedAway).toBe(true);
     expect(view.unlockedPageIds.size).toBe(0);
+  });
+});
+
+describe("a forwarded link", () => {
+  const session = {
+    userId: "u1",
+    previewMove: { childName: "Asha" },
+    previewCredit: { fee: "49", paidFor: { childName: "Asha" } },
+  };
+  it("names no other child, except to the owner and staff", () => {
+    for (const userId of [null, "u2"]) {
+      const seen = redactSessionDetails(session, { userId, isStaff: false });
+      expect(seen.previewMove).toBeNull();
+      expect(seen.previewCredit).toEqual({ fee: "49", paidFor: null });
+    }
+    expect(
+      redactSessionDetails(session, { userId: "u1", isStaff: false })
+    ).toBe(session);
+    expect(redactSessionDetails(session, { userId: "s", isStaff: true })).toBe(
+      session
+    );
+  });
+});
+
+describe("a cancelled book the purchase left", () => {
+  it("still hides the pages that are not free", async () => {
+    const page = { pageId: "p2", isPreviewPage: false };
+    const cancelled = { status: "CANCELLED" };
+    expect(hidesPage(page, cancelled, null, true)).toBe(true);
+    expect(
+      hidesPage({ ...page, isPreviewPage: true }, cancelled, null, true)
+    ).toBe(false);
+    db.paidPreview.findMany.mockResolvedValue([{ movedFromSessionId: "old" }]);
+    const view = await getSessionPreviewView(
+      { ...target, id: "old", order: cancelled },
+      []
+    );
+    expect(view.movedAway).toBe(true);
+  });
+});
+
+describe("a moved purchase with no page on the new book", () => {
+  const moved = {
+    ...credit,
+    orderSessionId: "new",
+    movedFromSessionId: "old",
+    movedAt: new Date(),
+    orderSession: { order: null },
+  };
+  const failed = ["p2", "p3"].map((pageId) => ({ pageId, status: "FAILED" }));
+  const settle = async (made: number, queued: number) => {
+    db.paidPreview.findUnique.mockResolvedValue(moved);
+    db.pageVersion.findMany.mockResolvedValue(failed);
+    db.pageVersion.count
+      .mockResolvedValueOnce(made)
+      .mockResolvedValueOnce(queued);
+    await settlePreviewPageFailures("new");
+  };
+  it("keeps the fee when the pages were made on the earlier book", async () => {
+    await settle(2, 0);
+    expect(mocks.refund).not.toHaveBeenCalled();
+    expect(db.pageVersion.count.mock.calls[0]![0].where.orderSessionId).toEqual(
+      {
+        in: ["new", "old"],
+      }
+    );
+  });
+  it("waits while a page is still queued", async () => {
+    await settle(0, 1);
+    expect(mocks.refund).not.toHaveBeenCalled();
+  });
+  it("sends the fee back when the buyer never had a page", async () => {
+    await settle(0, 0);
+    expect(mocks.refund).toHaveBeenCalledWith("pp1");
+  });
+});
+
+describe("an attempt with refund rows on the new book", () => {
+  it("is moved aside with its rows kept", async () => {
+    const at = new Date("2026-12-01T00:00:00Z");
+    db.paidPreview.findUnique.mockResolvedValue({
+      id: "pp2",
+      status: "PENDING",
+    });
+    db.paidPreviewRefund.findMany.mockResolvedValue([
+      { id: "r1", updatedAt: at },
+    ]);
+    const steps: string[] = [];
+    db.paidPreviewRefund.update.mockImplementation(async ({ data }) => {
+      steps.push(data.paidPreviewId);
+      expect(data.updatedAt).toBe(at);
+    });
+    db.paidPreview.delete.mockImplementation(async () => steps.push("delete"));
+    db.paidPreview.create.mockImplementation(async () => steps.push("create"));
+    await movePaidPreview("new", "u1");
+    expect(steps).toEqual(["pp1", "delete", "create", "pp2"]);
   });
 });
