@@ -69,8 +69,12 @@ export const getSessionHandler = asyncHandler(
       throw new ValidationError("sessionId param is requried");
     }
 
-    const session = await getOrderSessionId(sessionId);
-    const viewer = await readViewer(req);
+    // Independent reads, so they run together. readViewer never throws, so an unknown session still
+    // answers 404 exactly as before.
+    const [session, viewer] = await Promise.all([
+      getOrderSessionId(sessionId),
+      readViewer(req),
+    ]);
 
     res.setHeader("Cache-Control", "no-store");
     sendSuccess(res, 200, redactSessionDetails(session, viewer));
