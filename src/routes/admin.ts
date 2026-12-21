@@ -246,7 +246,6 @@ import {
 } from "../validators/dataDeletion.schema.js";
 import {
   cancelBroadcastHandler,
-  createBroadcastHandler,
   deleteBroadcastHandler,
   getAudienceCountsHandler,
   getBroadcastHandler,
@@ -254,13 +253,26 @@ import {
   previewBroadcastHandler,
   sendTestBroadcastHandler,
   startBroadcastHandler,
-  updateBroadcastHandler,
 } from "../controllers/broadcast.controller.js";
+import { startBroadcastSchema } from "../validators/broadcast.schema.js";
 import {
-  createBroadcastSchema,
-  startBroadcastSchema,
-  updateBroadcastSchema,
-} from "../validators/broadcast.schema.js";
+  createBroadcastOrCampaignHandler,
+  duplicateBroadcastHandler,
+  getBroadcastAudienceHandler,
+  getBroadcastStatsHandler,
+  getSegmentCountsHandler,
+  getSenderSettingsHandler,
+  scheduleBroadcastHandler,
+  updateBroadcastOrCampaignHandler,
+  updateSenderSettingsHandler,
+} from "../controllers/campaign.controller.js";
+import {
+  scheduleBroadcastSchema,
+  validateCreateBroadcast,
+  validateUpdateBroadcast,
+} from "../validators/campaign.schema.js";
+import { updateSenderSchema } from "../validators/sender.schema.js";
+import { validateBodyReadable } from "../middlewares/validateBodyReadable.js";
 import { updateSiteSettingSchema } from "../validators/siteSetting.schema.js";
 import {
   createGoogleReviewHandler,
@@ -825,12 +837,21 @@ router.patch("/data-deletion/:group", validateBody(setDeletionModeSchema), setDe
 // /broadcasts/audience is registered before /broadcasts/:id so it is not read as an id.
 router.get("/broadcasts", listBroadcastsHandler);
 router.get("/broadcasts/audience", getAudienceCountsHandler);
-router.post("/broadcasts", validateBody(createBroadcastSchema), createBroadcastHandler);
+// Advertising email: segment counts and the sender are registered before /broadcasts/:id for the same reason.
+router.get("/broadcasts/segments", getSegmentCountsHandler);
+router.get("/broadcasts/sender", getSenderSettingsHandler);
+router.put("/broadcasts/sender", validateBodyReadable(updateSenderSchema), updateSenderSettingsHandler);
+router.post("/broadcasts", validateCreateBroadcast, createBroadcastOrCampaignHandler);
 router.get("/broadcasts/:id", getBroadcastHandler);
-router.patch("/broadcasts/:id", validateBody(updateBroadcastSchema), updateBroadcastHandler);
+router.patch("/broadcasts/:id", validateUpdateBroadcast, updateBroadcastOrCampaignHandler);
 router.delete("/broadcasts/:id", deleteBroadcastHandler);
 router.get("/broadcasts/:id/preview", previewBroadcastHandler);
 router.post("/broadcasts/:id/test", sendTestBroadcastHandler);
+router.post("/broadcasts/:id/test-send", sendTestBroadcastHandler);
+router.get("/broadcasts/:id/audience", getBroadcastAudienceHandler);
+router.get("/broadcasts/:id/stats", getBroadcastStatsHandler);
+router.post("/broadcasts/:id/schedule", validateBodyReadable(scheduleBroadcastSchema), scheduleBroadcastHandler);
+router.post("/broadcasts/:id/duplicate", duplicateBroadcastHandler);
 router.post("/broadcasts/:id/send", validateBody(startBroadcastSchema), startBroadcastHandler);
 router.post("/broadcasts/:id/cancel", cancelBroadcastHandler);
 

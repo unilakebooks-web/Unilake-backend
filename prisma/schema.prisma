@@ -1374,6 +1374,7 @@ enum ReminderSendStatus {
 
 enum BroadcastStatus {
   DRAFT
+  SCHEDULED // waiting for scheduledAt; the recipients are taken when it starts
   SENDING
   SENT
   CANCELLED
@@ -1382,6 +1383,35 @@ enum BroadcastStatus {
 enum BroadcastAudience {
   OPTED_IN_ONLY // ticked the marketing box at checkout and has not withdrawn
   OPTED_IN_AND_CUSTOMERS // those, plus users with a paid order
+}
+
+// Audience filters of a campaign, all computed from existing data.
+enum BroadcastSegment {
+  CONFIRMED_SUBSCRIBERS
+  CUSTOMERS
+  PREVIEW_NOT_PAID
+  BOUGHT_COMIC
+  BIRTH_MONTH
+}
+
+// The newest thing the email provider told us about one mail. COMPLAINED beats BOUNCED beats DELIVERED beats DELAYED.
+enum RecipientDelivery {
+  DELAYED
+  DELIVERED
+  BOUNCED
+  COMPLAINED
+}
+
+enum NewsletterSubscriberStatus {
+  PENDING // signed up, has not pressed the confirm button
+  CONFIRMED
+  UNSUBSCRIBED
+  SUPPRESSED // hard bounce or spam complaint
+}
+
+enum SuppressionReason {
+  HARD_BOUNCE
+  COMPLAINT
 }
 
 enum BroadcastRecipientStatus {
@@ -1495,12 +1525,25 @@ model Broadcast {
   sendStartedAt DateTime?
   finishedAt    DateTime?
 
+  // Campaign content (advertising email). blocks null = an older broadcast written as heading, message and one button.
+  slug           String? // campaign name in link tags (utm_campaign)
+  blocks         Json?
+  headerImageUrl String?
+  preheader      String?
+  segment        BroadcastSegment? // null = use audience
+  segmentComicId String? // plain id, only for BOUGHT_COMIC
+  scheduledAt    DateTime?
+  approvedCount  Int? // the audience size the admin approved when scheduling
+  cancelReason   String? // why a broadcast was cancelled by the system, in plain words for the admin
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   recipients BroadcastRecipient[]
+  links      EmailLink[]
 
   @@index([status, createdAt])
+  @@index([status, scheduledAt])
   @@map("broadcasts")
 }
 
@@ -1519,7 +1562,17 @@ model BroadcastRecipient {
   sentAt    DateTime?
   createdAt DateTime  @default(now())
 
+  // What the email provider reported afterwards (webhook), and the clicks on our own redirect links.
+  deliveryStatus RecipientDelivery?
+  deliveredAt    DateTime?
+  bouncedAt      DateTime?
+  complainedAt   DateTime?
+  clickCount     Int               @default(0)
+  firstClickedAt DateTime?
+  links          EmailLink[]
+
   @@unique([broadcastId, email])
+  @@index([providerMessageId])
   @@index([broadcastId, status])
   @@index([claimedAt]) // the daily budget counts what was claimed today
   @@index([createdAt])
@@ -1530,6 +1583,8 @@ model BroadcastRecipient {
 model EmailOptOut {
   email     String   @id // lowercase
   createdAt DateTime @default(now())
+  // Set when the email provider reported a hard bounce or a spam complaint; null = the person asked to stop.
+  reason    SuppressionReason?
 
   @@map("email_opt_outs")
 }
@@ -1546,6 +1601,57 @@ model EmailUnsubscribeToken {
   @@index([createdAt])
   @@index([email])
   @@map("email_unsubscribe_tokens")
+}
+
+// A signup through the newsletter form (double opt-in). Counts as consent only once CONFIRMED.
+// The confirm token is stored as a hash; an unconfirmed signup is deleted after confirmExpiresAt.
+model NewsletterSubscriber {
+  id                String                     @id @default(uuid())
+  email             String                     @unique // lowercase
+  firstName         String?
+  ageBand           String?
+  status            NewsletterSubscriberStatus @default(PENDING)
+  sourcePage        String
+  wordingVersion    String // which text the visitor saw next to the form
+  consentedAt       DateTime? // set when the confirm button is pressed
+  unsubscribedAt    DateTime?
+  suppressionReason SuppressionReason?
+  confirmTokenHash  String?                    @unique
+  confirmExpiresAt  DateTime?
+  confirmSentAt     DateTime?
+  confirmMailDay    String? // India date of the last confirmation mail attempts
+  confirmMailCount  Int                        @default(0) // attempts on that day
+  createdAt         DateTime                   @default(now())
+  updatedAt         DateTime                   @updatedAt
+
+  @@index([status, confirmExpiresAt])
+  @@map("newsletter_subscribers")
+}
+
+// One tracked link of one mail: the token in the email's link redirects to targetUrl and counts the click.
+model EmailLink {
+  token       String             @id // 16 random bytes, base64url
+  broadcastId String
+  broadcast   Broadcast          @relation(fields: [broadcastId], references: [id], onDelete: Cascade)
+  recipientId String
+  recipient   BroadcastRecipient @relation(fields: [recipientId], references: [id], onDelete: Cascade)
+  targetUrl   String
+  clickCount  Int                @default(0)
+  createdAt   DateTime           @default(now())
+
+  @@index([broadcastId])
+  @@index([recipientId])
+  @@map("email_links")
+}
+
+// The "from" of promotional campaigns. A singleton like SiteSetting; no row means the defaults in config/newsletter.ts.
+model SenderSetting {
+  id          String   @id @default("singleton")
+  fromAddress String
+  fromName    String
+  updatedAt   DateTime @updatedAt
+
+  @@map("sender_settings")
 }
 
 // "Send me offers and news" ticked at checkout: the evidence of notice and consent.

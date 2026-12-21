@@ -41,6 +41,7 @@ import { isPlaceholderAddress } from "../utils/emailAddress.js";
 import { previewUrl, renderReminderEmail } from "./notification.service.js";
 import { buildUnsubscribeLinks } from "./emailOptOut.service.js";
 import { countTeamMail } from "./teamMailCount.service.js";
+import { countConfirmationMail } from "./newsletterMailCount.service.js";
 
 // ============================================================
 // REMINDER EMAILS: select, claim, send (feature 5)
@@ -518,7 +519,7 @@ export type ClaimedReminder = DueReminder & { claimId: string };
 
 /** How much of the day's budget is used: reminders spent, broadcast recipients claimed or sent, and team alerts. */
 export async function countBudgetUsed(db: Db, dayStart: Date) {
-  const [reminders, broadcast, team] = await Promise.all([
+  const [reminders, broadcast, teamMail, confirmationMail] = await Promise.all([
     db.reminderSend.count({
       where: {
         claimedAt: { gte: dayStart },
@@ -532,8 +533,10 @@ export async function countBudgetUsed(db: Db, dayStart: Date) {
       },
     }),
     countTeamMail(db, dayStart),
+    countConfirmationMail(db, dayStart),
   ]);
-  return { reminders, broadcast, team };
+  // Newsletter confirmation mails are sent from the order sender, so they share the day's budget with the team's.
+  return { reminders, broadcast, team: teamMail + confirmationMail };
 }
 
 /**

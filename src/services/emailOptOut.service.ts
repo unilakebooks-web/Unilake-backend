@@ -86,6 +86,16 @@ export async function applyUnsubscribe(
       data: { withdrawnAt: new Date() },
     });
   }
+  // A newsletter signup on this address stops being an audience member (the opt-out above also keeps it out of every send).
+  await prisma.newsletterSubscriber.updateMany({
+    where: { email: row.email, status: { in: ["PENDING", "CONFIRMED"] } },
+    data: { status: "UNSUBSCRIBED", unsubscribedAt: new Date() },
+  });
+  // And any confirmation link still held for it is void, so it cannot bring the address back later.
+  await prisma.newsletterSubscriber.updateMany({
+    where: { email: row.email, confirmTokenHash: { not: null } },
+    data: { confirmTokenHash: null, confirmExpiresAt: null },
+  });
   logger.info({ scope: "GLOBAL" }, "[Unsubscribe] Address opted out");
   return { scope: "GLOBAL" };
 }

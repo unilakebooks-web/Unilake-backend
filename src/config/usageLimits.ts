@@ -28,6 +28,8 @@ export const USAGE_LIMITS = {
   // an office or a mobile network can share one address.
   feedbackForm: { max: 10, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
   contactForm: { max: 10, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+  // The newsletter signup form: one or two a day from a person, a shared network may send a few more.
+  newsletterForm: { max: 10, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
 } as const;
 
 export type UsageLimitName = keyof typeof USAGE_LIMITS;

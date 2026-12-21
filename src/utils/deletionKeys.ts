@@ -131,6 +131,8 @@ export const IGNORED_URL_COLUMNS: Record<string, string> = {
   "SiteSetting.linkedinUrl": "a link to another site",
   "ReminderSetting.googleReviewUrl": "a link to another site",
   "Broadcast.buttonUrl": "a link in an email",
+  "Broadcast.headerImageUrl": "an image link in an email",
+  "EmailLink.targetUrl": "a link in an email",
   "SystemConfig.key": "the name of a setting, not an object key",
   "Comic.coverThumbnailAlts": "alt text for the cover pictures, not a key",
   "HeroImage.imageAlt": "alt text, not a key",

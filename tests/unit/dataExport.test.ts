@@ -34,6 +34,7 @@ vi.mock("../../src/lib/prisma.js", () => ({
     savedAddress: { findMany: vi.fn(async () => []) },
     couponRedemption: { findMany: vi.fn(async () => []) },
     emailOptOut: { findMany: vi.fn(async () => []) },
+    newsletterSubscriber: { findMany: vi.fn(async () => []) },
     reminderSend: { findMany: vi.fn(async () => []) },
     contactEnquiry: { findMany: vi.fn(async () => []) },
     $queryRaw: db.queryRaw,
@@ -167,5 +168,28 @@ describe("what the copy leaves out", () => {
     expect((prisma as any).emailOptOut.findMany.mock.lastCall[0].where).toEqual(
       { email: { in: [] } }
     );
+    expect(
+      (prisma as any).newsletterSubscriber.findMany.mock.lastCall[0].where
+    ).toEqual({ email: { in: [] } });
+  });
+
+  it("lists the newsletter signup of a verified address: status, consent time, source and wording version, no token", async () => {
+    const { prisma } = await import("../../src/lib/prisma.js");
+    const signup = {
+      email: "p@example.com",
+      status: "CONFIRMED",
+      consentedAt: new Date(5),
+      sourcePage: "blog",
+      wordingVersion: "newsletter-v1",
+      firstName: null,
+      ageBand: "3-5",
+      createdAt: new Date(1),
+    };
+    (prisma as any).newsletterSubscriber.findMany.mockResolvedValueOnce([signup]);
+    const out = await buildDataExport({ ...subject, emailConfirmed: true });
+    expect(out.newsletterSignups).toEqual([signup]);
+    const call = (prisma as any).newsletterSubscriber.findMany.mock.lastCall[0];
+    expect(call.where).toEqual({ email: { in: ["p@example.com"] } });
+    expect(Object.keys(call.select)).not.toContain("confirmTokenHash");
   });
 });
