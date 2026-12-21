@@ -205,4 +205,27 @@ describe("a cache that serves an expired answer while it refreshes", () => {
     await cache.get("k", load);
     expect(load).toHaveBeenCalledTimes(2);
   });
+
+  it("uses a stale window given for one call instead of the cache's own", async () => {
+    const { cache } = make();
+    await cache.get("short", async () => "a", 2000);
+    await cache.get("none", async () => "a", 0);
+    await cache.get("default", async () => "a");
+    vi.advanceTimersByTime(TTL + 2001);
+    // Past its own short window: waits for the fresh answer.
+    expect(await cache.get("short", async () => "b", 2000)).toBe("b");
+    // No window: waits for the fresh answer at once after expiry.
+    vi.advanceTimersByTime(TTL + 1);
+    expect(await cache.get("none", async () => "b", 0)).toBe("b");
+    // No override: the cache's own window still applies.
+    const load = vi.fn().mockResolvedValue("b");
+    expect(await cache.get("default", load)).toBe("a");
+  });
+
+  it("serves the old answer inside the short window of a call", async () => {
+    const { cache } = make();
+    await cache.get("k", async () => "a", 2000);
+    vi.advanceTimersByTime(TTL + 1000);
+    expect(await cache.get("k", async () => "b", 2000)).toBe("a");
+  });
 });

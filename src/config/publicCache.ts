@@ -13,6 +13,11 @@ export const PUBLIC_CACHE_LOAD_TIMEOUT_MS = 5_000;
 // removes these too. Set to 0 to wait for the fresh answer as before.
 export const PUBLIC_CACHE_STALE_MS = 300_000;
 
+// Pages that can be pulled (a blog post, a legal page) and the paid preview offer are kept stale for less
+// or not at all, so a withdrawn page or a changed fee is not shown long past its time. 0 means no stale answer.
+export const PUBLIC_CACHE_SHORT_STALE_MS = 60_000;
+export const PUBLIC_CACHE_NO_STALE_MS = 0;
+
 // Search words and book addresses come from the visitor, so the number of kept answers is capped.
 export const PUBLIC_CACHE_MAX_ENTRIES = 200;
 

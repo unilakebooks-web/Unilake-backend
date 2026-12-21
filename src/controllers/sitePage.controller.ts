@@ -12,6 +12,7 @@ import {
   toggleSitePageStatus,
   upsertSitePage,
 } from "../services/sitePage.service.js";
+import { PUBLIC_CACHE_SHORT_STALE_MS } from "../config/publicCache.js";
 import { publicCache } from "../utils/publicCache.js";
 
 /**
@@ -70,8 +71,10 @@ export const toggleSitePageStatusHandler = asyncHandler(
 export const getPublicSitePageHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const slug = parseSlugOrThrow(req.params.slug);
-    const page = await publicCache.get(`site-pages:${slug}`, () =>
-      getSitePagePublic(slug)
+    const page = await publicCache.get(
+      `site-pages:${slug}`,
+      () => getSitePagePublic(slug),
+      PUBLIC_CACHE_SHORT_STALE_MS
     );
     sendSuccess(res, 200, page);
   }

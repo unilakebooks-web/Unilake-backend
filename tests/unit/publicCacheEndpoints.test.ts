@@ -150,6 +150,18 @@ describe("a blog post", () => {
     expect(db.blog.findFirst).not.toHaveBeenCalled();
   });
 
+  it("is served stale for 60 seconds only, so a pulled post goes within about 90 seconds", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await get("/blogs/real");
+      db.blog.findFirst.mockResolvedValue(null);
+      vi.advanceTimersByTime(30_000 + 61_000);
+      expect((await get("/blogs/real")).status).toBe(404);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows a post that was published after a 404", async () => {
     expect((await get("/blogs/draft")).status).toBe(404);
     db.blog.findFirst.mockResolvedValue({
@@ -185,6 +197,18 @@ describe("a site page", () => {
     expect(db.sitePage.findUnique).toHaveBeenCalledTimes(1);
     await get("/site-pages/TERMS");
     expect(db.sitePage.findUnique).toHaveBeenCalledTimes(2);
+  });
+
+  it("is served stale for 60 seconds only, not the usual 5 minutes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await get("/site-pages/ABOUT");
+      db.sitePage.findUnique.mockResolvedValue({ slug: "ABOUT", isActive: false });
+      vi.advanceTimersByTime(30_000 + 61_000);
+      expect((await get("/site-pages/ABOUT")).status).toBe(404);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not keep an unpublished page, and a wrong address never reaches the database", async () => {
@@ -242,12 +266,21 @@ describe("the paid preview settings", () => {
       await get("/paid-preview/settings");
       db.paidPreviewSetting.findUnique.mockResolvedValue(settingsRow(false));
       vi.advanceTimersByTime(30_001);
-      // Expired: the older answer goes out once while the new one is read ...
+      // Expired: no older answer is handed out, the new one is read at once.
+      const now = await (await get("/paid-preview/settings")).json();
+      expect(now.data.enabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("are never served stale: right after the kept time the changed fee is shown", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
       await get("/paid-preview/settings");
-      await vi.waitFor(async () => {
-        const now = await (await get("/paid-preview/settings")).json();
-        expect(now.data.enabled).toBe(false);
-      });
+      db.paidPreviewSetting.findUnique.mockResolvedValue(settingsRow(false));
+      vi.advanceTimersByTime(30_001);
+      expect((await (await get("/paid-preview/settings")).json()).data.enabled).toBe(false);
     } finally {
       vi.useRealTimers();
     }

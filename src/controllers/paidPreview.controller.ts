@@ -3,6 +3,7 @@ import { z } from "zod";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { ForbiddenError, ValidationError } from "../utils/errors.js";
 import { sendSuccess } from "../utils/response.js";
+import { PUBLIC_CACHE_NO_STALE_MS } from "../config/publicCache.js";
 import { publicCache } from "../utils/publicCache.js";
 import { retryFailedFeeRefund } from "../services/paidPreviewRefund.service.js";
 import { taxReportQuerySchema } from "../validators/paidPreview.schema.js";
@@ -55,7 +56,11 @@ export const getPublicPaidPreviewSettingsHandler = asyncHandler(
     sendSuccess(
       res,
       200,
-      await publicCache.get("paid-preview-settings", getPublicPaidPreviewSettings)
+      await publicCache.get(
+        "paid-preview-settings",
+        getPublicPaidPreviewSettings,
+        PUBLIC_CACHE_NO_STALE_MS
+      )
     );
   }
 );

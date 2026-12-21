@@ -15,6 +15,7 @@ import {
   toggleBlogStatus,
   updateBlog,
 } from "../services/blog.service.js";
+import { PUBLIC_CACHE_SHORT_STALE_MS } from "../config/publicCache.js";
 import { allowShortBrowserCache, publicCache } from "../utils/publicCache.js";
 
 // Local copy rather than importing faq.controller's - the two controllers stay
@@ -85,8 +86,10 @@ export const getPublicBlogBySlugHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const { slug } = req.params;
     // Only a found, published post is kept (a missing one throws), so random addresses cannot fill the cache.
-    const blog = await publicCache.get(`blog:${slug}`, () =>
-      getBlogBySlugPublic(slug as string)
+    const blog = await publicCache.get(
+      `blog:${slug}`,
+      () => getBlogBySlugPublic(slug as string),
+      PUBLIC_CACHE_SHORT_STALE_MS
     );
     sendSuccess(res, 200, blog);
   }
