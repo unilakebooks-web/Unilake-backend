@@ -1,15 +1,29 @@
-type Entry = { value: unknown; expiresAt: number };
+type Entry = {
+  value: unknown;
+  expiresAt: number;
+  // After `expiresAt` the value is still handed out until this time, while one reload refreshes it.
+  staleUntil: number;
+  // Set once a reload of this stale value has failed, so the failure is reported once rather than per visitor.
+  reloadFailed?: boolean;
+};
 
 /**
  * A small in-memory cache with expiry and a size cap. Callers that miss the same key together share one
  * load. A failed load is not kept. A load still running after `loadTimeoutMs` is no longer shared or kept,
  * though those already waiting for it still get its answer. `clear` also forgets loads still running, so an answer read before a
  * change is never stored after it.
+ *
+ * With `staleMs` above zero, an expired answer is still handed out for that much longer while exactly one
+ * background load refreshes it, so visitors do not queue behind the database each time an answer expires. If that
+ * load fails the old answer stays in use (the next try waits one `ttlMs`) and `onReloadError` is told once. `clear`
+ * removes stale answers too. A key with no answer at all is loaded as before, and callers share that load.
  */
 export function createTtlCache(
   ttlMs: number,
   maxEntries: number,
-  loadTimeoutMs = 5_000
+  loadTimeoutMs = 5_000,
+  staleMs = 0,
+  onReloadError?: (err: unknown, key: string) => void
 ) {
   const entries = new Map<string, Entry>();
   const loading = new Map<string, Promise<unknown>>();
@@ -22,9 +36,28 @@ export function createTtlCache(
       return Promise.resolve(entry.value as T);
     }
 
+    if (entry && entry.staleUntil > Date.now()) {
+      if (!loading.has(key)) {
+        startLoad(key, async () => load()).catch((err) => {
+          // Cleared or replaced meanwhile: nothing stale is left to protect.
+          if (entries.get(key) !== entry) return;
+          if (!entry.reloadFailed) {
+            entry.reloadFailed = true;
+            onReloadError?.(err, key);
+          }
+          entry.expiresAt = Math.min(Date.now() + ttlMs, entry.staleUntil);
+        });
+      }
+      return Promise.resolve(entry.value as T);
+    }
+
     const running = loading.get(key);
     if (running) return running as Promise<T>;
 
+    return startLoad(key, load);
+  }
+
+  function startLoad<T>(key: string, load: () => Promise<T>): Promise<T> {
     const promise: Promise<T> = load().then(
       (value) => {
         clearTimeout(timer);
@@ -32,7 +65,12 @@ export function createTtlCache(
         loading.delete(key);
         // Delete first so a refreshed key counts as the newest one.
         entries.delete(key);
-        entries.set(key, { value, expiresAt: Date.now() + ttlMs });
+        const now = Date.now();
+        entries.set(key, {
+          value,
+          expiresAt: now + ttlMs,
+          staleUntil: now + ttlMs + staleMs,
+        });
         if (entries.size > maxEntries) {
           entries.delete(entries.keys().next().value as string);
         }
