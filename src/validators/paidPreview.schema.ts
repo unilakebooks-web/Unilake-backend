@@ -32,12 +32,36 @@ const amount = (label: string) =>
         )
     );
 
+/** The words an admin text may put in curly brackets (see fillPlaceholders). */
+export const ALLOWED_PLACEHOLDERS = ["price", "percent", "softcoverOff", "hardcoverOff", "days"];
+
 const text = (label: string, max: number) =>
   z
     .string()
     .trim()
     .min(1, `${label} is required`)
-    .max(max, `${label} is too long`);
+    .max(max, `${label} is too long`)
+    .refine(
+      (value) => !/<\/?[a-z!][^>]*>/i.test(value),
+      `${label} must be plain text, without HTML tags`
+    )
+    .superRefine((value, ctx) => {
+      const unknown = [...value.matchAll(/\{([^{}]*)\}/g)]
+        .map((m) => m[1]!)
+        .filter((name) => !ALLOWED_PLACEHOLDERS.includes(name));
+      if (unknown.length > 0) {
+        ctx.addIssue({
+          code: "custom",
+          message: `${label} has unknown placeholder ${[...new Set(unknown)]
+            .map((name) => `{${name}}`)
+            .join(", ")}. Allowed: ${ALLOWED_PLACEHOLDERS.map((n) => `{${n}}`).join(", ")}`,
+        });
+      }
+    });
+
+/** 2 digits of state, 5 letters, 4 digits, a letter, an entity digit or letter, Z, a check character. */
+const GSTIN_PATTERN = /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/;
+const GST_RATE_MESSAGE = "GST rate must be between 0 and 100";
 
 /** Empty means cleared; left out means unchanged. */
 const emptyToNull = (value: unknown) =>
@@ -70,7 +94,7 @@ export const paidPreviewSettingsSchema = z
         .string()
         .trim()
         .toUpperCase()
-        .regex(/^[0-9A-Z]{15}$/, "A GSTIN has 15 letters and digits")
+        .regex(GSTIN_PATTERN, "A GSTIN has 15 characters, for example 09ABCDE1234F1Z5")
         .nullable()
         .optional()
     ),
@@ -85,10 +109,15 @@ export const paidPreviewSettingsSchema = z
     ),
     gstRatePercent: z.preprocess(
       emptyToNull,
-      z.coerce
-        .number()
-        .min(0)
-        .max(40, "The GST rate is too high")
+      z
+        .union([z.number(), z.string()], { message: GST_RATE_MESSAGE })
+        .transform((v) => (typeof v === "string" ? Number(v.trim()) : v))
+        .pipe(
+          z
+            .number({ message: GST_RATE_MESSAGE })
+            .min(0, GST_RATE_MESSAGE)
+            .max(100, GST_RATE_MESSAGE)
+        )
         .nullable()
         .optional()
     ),

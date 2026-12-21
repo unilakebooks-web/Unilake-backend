@@ -183,7 +183,7 @@ async function applyRazorpayRefund(
     data: { notifiedAt: new Date() },
   });
   if (count !== 1) return;
-  const amount = `INR ${fromSmallestUnit(row.amount, row.currency).toFixed(2)}`;
+  const amount = `₹${fromSmallestUnit(row.amount, row.currency).toFixed(2)}`;
   notifyPreviewRefund(row.paidPreviewId, amount).catch((err) => {
     logger.error(
       { err, paidPreviewId: row.paidPreviewId },

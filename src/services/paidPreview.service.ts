@@ -224,11 +224,15 @@ async function startCheckout(sessionId: string, userId: string) {
       });
     }
   }
-  if (existing && existing.status !== "PENDING") {
+  // A fee that was given back and is paid out in full can be bought again; any other end cannot.
+  const buyAgain = existing?.status === "REFUNDED" && (await canBuyAgain(existing));
+  if (existing && existing.status !== "PENDING" && !buyAgain) {
     throw new ConflictError(
       existing.status === "PAID" || existing.status === "APPLIED"
         ? "You have already bought the preview of this book."
-        : "The preview of this book cannot be bought again."
+        : existing.status === "REFUNDED" && existing.disputeStatus !== "lost"
+          ? "The refund of your earlier preview fee is not finished yet. You can buy the preview again once it is."
+          : "The preview of this book cannot be bought again."
     );
   }
   if (await findUsableCredit(session)) {
@@ -252,9 +256,11 @@ async function startCheckout(sessionId: string, userId: string) {
   }
 
   const amount = toSmallestUnit(settings.fee.toNumber(), PAID_PREVIEW_CURRENCY);
-  let razorpayOrderId = existing?.fee.equals(settings.fee)
-    ? existing.razorpayOrderId
-    : null;
+  // The Razorpay order of a purchase that was paid and refunded is used up: always a new one.
+  let razorpayOrderId =
+    !buyAgain && existing?.fee.equals(settings.fee)
+      ? existing.razorpayOrderId
+      : null;
   if (!razorpayOrderId) {
     try {
       const created = await razorpay.orders.create({
@@ -295,6 +301,46 @@ async function startCheckout(sessionId: string, userId: string) {
     await prisma.paidPreview.create({
       data: { orderSessionId: sessionId, ...values },
     });
+  } else if (buyAgain) {
+    // The same row (one purchase per book) goes back to unpaid with a new Razorpay order. Its
+    // refund rows stay as they were, and so does the payment id until the new payment replaces it,
+    // so a late message about the old payment still finds its purchase.
+    const reopened = await prisma.$transaction(async (tx) => {
+      const { count } = await tx.paidPreview.updateMany({
+        where: { id: existing.id, ...rebuyGuard },
+        data: {
+          ...values,
+          status: "PENDING",
+          supersededRazorpayOrderIds: { push: existing.razorpayOrderId },
+          paidAt: null,
+          expiresAt: null,
+          refundedAt: null,
+          heldOrderId: null,
+          heldAt: null,
+          disputeId: null,
+          disputeStatus: null,
+          reminderDay: 0,
+          staffAlertedAt: null,
+          movedFromSessionId: null,
+          movedAt: null,
+        },
+      });
+      if (count !== 1) return false;
+      // Pages that failed the first time are made again; finished ones are kept.
+      await tx.pageVersion.deleteMany({
+        where: {
+          orderSessionId: sessionId,
+          pageId: { in: pageIds },
+          status: "FAILED",
+        },
+      });
+      return true;
+    });
+    if (!reopened) {
+      throw new ConflictError(
+        "This purchase changed. Reload the page and try again."
+      );
+    }
   } else {
     const { count } = await prisma.paidPreview.updateMany({
       where: {
@@ -322,6 +368,21 @@ async function startCheckout(sessionId: string, userId: string) {
     currency: PAID_PREVIEW_CURRENCY,
     notificationEmail: session.notificationEmail,
   };
+}
+
+/** A purchase refunded in full and paid out: not lost in a dispute, no refund still open or failed. */
+const rebuyGuard: Prisma.PaidPreviewWhereInput = {
+  status: "REFUNDED",
+  OR: [{ disputeStatus: null }, { disputeStatus: { not: "lost" } }],
+  refunds: { some: {}, none: { status: { not: "PROCESSED" } } },
+};
+
+async function canBuyAgain(existing: PaidPreview): Promise<boolean> {
+  return (
+    (await prisma.paidPreview.count({
+      where: { id: existing.id, ...rebuyGuard },
+    })) === 1
+  );
 }
 
 async function loadForCheckout(sessionId: string) {
@@ -766,11 +827,39 @@ export async function listUserPaidPreviews(userId: string) {
 export async function listPaidPreviews({
   page,
   pageSize,
+  status,
+  search,
 }: {
   page: number;
   pageSize: number;
+  status?: "PAID" | "APPLIED" | "LAPSED" | "REFUNDED";
+  search?: string;
 }) {
-  const where: Prisma.PaidPreviewWhereInput = { status: { not: "PENDING" } };
+  const where: Prisma.PaidPreviewWhereInput = {
+    status: status ?? { not: "PENDING" },
+  };
+  if (search) {
+    // The account holder by name or email, or the address the book's mail goes to.
+    const people = await prisma.user.findMany({
+      where: {
+        OR: [
+          { name: { contains: search, mode: "insensitive" } },
+          { email: { contains: search, mode: "insensitive" } },
+        ],
+      },
+      select: { id: true },
+      take: 100,
+    });
+    where.OR = [
+      { userId: { in: people.map((u) => u.id) } },
+      { notificationEmail: { contains: search, mode: "insensitive" } },
+      {
+        orderSession: {
+          notificationEmail: { contains: search, mode: "insensitive" },
+        },
+      },
+    ];
+  }
   const [total, rows] = await Promise.all([
     prisma.paidPreview.count({ where }),
     prisma.paidPreview.findMany({

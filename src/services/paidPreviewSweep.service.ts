@@ -191,6 +191,8 @@ async function emailInvoices(now: Date): Promise<number> {
       const mail = renderPreviewInvoiceEmail({
         childName: row.orderSession.childName,
         invoiceNumber: row.invoiceNumber!,
+        fee: row.fee,
+        taxed: !!row.invoiceGstin,
       });
       await sendEmail({
         to,
@@ -273,6 +275,10 @@ async function sendReminders(now: Date): Promise<number> {
         childName: session.childName,
         keptUntil: row.expiresAt!,
         stopUrl: links.stopUrl,
+        day: due,
+        fee: row.fee,
+        softcoverOff: row.softcoverAdjustment,
+        hardcoverOff: row.hardcoverAdjustment,
       });
       await sendEmail({
         to,

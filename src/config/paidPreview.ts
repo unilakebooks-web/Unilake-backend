@@ -27,10 +27,10 @@ export const DEFAULT_PAID_PREVIEW_SETTINGS = {
   previewPercent: 75,
   heading: "See more of your book before you buy",
   description:
-    "Pay Rs {price} to see {percent}% of the book. It comes off the price when you buy it.",
-  buttonLabel: "See more for Rs {price}",
+    "Pay ₹{price} to see {percent}% of the book. It comes off the price when you buy it.",
+  buttonLabel: "See more for ₹{price}",
   termsText:
-    "Rs {price} is an advance on this book. Buy it within {days} days and Rs {softcoverOff} is taken off the softcover or Rs {hardcoverOff} off the hardcover. The fee is not refunded if you do not buy the book.",
+    "₹{price} is an advance on this book. Buy it within {days} days and ₹{softcoverOff} is taken off the softcover or ₹{hardcoverOff} off the hardcover. The fee is not refunded if you do not buy the book.",
   gstin: SELLER_GSTIN,
   sacCode: "998439",
   gstRatePercent: "18",
