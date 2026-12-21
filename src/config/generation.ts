@@ -1,3 +1,13 @@
+// How long a running page job keeps its place in the queue without this process confirming it. The lock is renewed on a
+// timer of the same process that answers visitors; when that process cannot run the timer for longer than the lock lasts
+// (starved of CPU, or paused by the host) BullMQ calls the job stalled and hands it to another run, which used to pay the
+// image service a second time for the same page. A stalled job is run again at most once (the run picks the paid image
+// job up again, see runpodClient.ts), so a crashed process is still recovered, after at most the lock time.
+export const GENERATION_LOCK_DURATION_MS = 5 * 60 * 1000;
+export const GENERATION_LOCK_RENEW_MS = 30 * 1000;
+export const GENERATION_STALLED_CHECK_MS = 30 * 1000;
+export const GENERATION_MAX_STALLED_COUNT = 1;
+
 export const MAX_VARIANTS_BEFORE_PAYMENT = 3;
 export const MAX_VARIANTS_AFTER_PAYMENT = 8;
 

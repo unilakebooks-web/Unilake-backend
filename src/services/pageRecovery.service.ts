@@ -803,7 +803,7 @@ async function run(
             status: t.seenStatus!,
             updatedAt: t.seenUpdatedAt!,
           },
-          data: { status: "QUEUED", textStampedUrl: null },
+          data: { status: "QUEUED", textStampedUrl: null, comfyJobId: null },
         });
         if (count === 1) reset.push({ target: t, rowId: t.rowId! });
         else changed.push(t);

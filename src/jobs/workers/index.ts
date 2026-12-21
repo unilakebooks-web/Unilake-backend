@@ -23,7 +23,8 @@ const COUPON_EXPIRY_FIRST_SWEEP_MS = 60 * 1000; // 1 minute after boot
 // Deletes the files and rows of admin sample books once they are over (see sampleSweeper.ts).
 const SAMPLE_SWEEP_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 /**
- * Initializes all background workers and registers graceful shutdown handlers.
+ * Initializes all background workers. Returns the function that stops them gracefully; server.ts calls it
+ * as one step of the shutdown, so active jobs aren't brutally cut off during server restarts.
  */
 export const initJobs = () => {
   logger.info("Initializing background job workers...");
@@ -96,9 +97,8 @@ export const initJobs = () => {
     "Sample sweeper scheduled"
   );
 
-  // Setup graceful shutdown handlers so active jobs aren't brutally cut off during server restarts
-  const gracefulShutdown = async (signal: string) => {
-    logger.info(`Received ${signal}. Closing background workers gracefully...`);
+  const closeJobs = async () => {
+    logger.info("Closing background workers gracefully...");
 
     // Stop the sweepers first so they don't fire during shutdown.
     clearInterval(expirySweepTimer);
@@ -114,6 +114,5 @@ export const initJobs = () => {
     logger.info("All background workers closed cleanly.");
   };
 
-  process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
-  process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+  return closeJobs;
 };

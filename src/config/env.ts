@@ -139,6 +139,11 @@ export const config = {
         .filter((address) => address.includes("@"))
     ),
   ],
+  // Optional. How many page generation jobs run at once in this process. A missing, zero or invalid value means 16.
+  generationConcurrency: positiveIntegerOr(process.env.GENERATION_CONCURRENCY, 16),
+  // Optional. How many of those jobs may be in the CPU heavy picture work (text stamping, JPEG conversion, the browser copy) at
+  // the same moment; the others wait their turn. A missing, zero or invalid value means 1.
+  generationHeavyStageLimit: positiveIntegerOr(process.env.GENERATION_HEAVY_STAGE_LIMIT, 1),
   // Development only (optional, comma separated): the only addresses that may receive mail when NODE_ENV is not "production".
   // Empty means no real mail leaves a development or test run. Ignored in production (lib/email.ts).
   devEmailAllowlist: (process.env.DEV_EMAIL_ALLOWLIST ?? "")

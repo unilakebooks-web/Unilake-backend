@@ -10,6 +10,14 @@ import { Worker, type Job } from "bullmq";
 import { randomUUID } from "crypto";
 import { redisClient } from "../../lib/redis.js";
 import { logger } from "../../lib/logger.js";
+import { config } from "../../config/env.js";
+import {
+  GENERATION_LOCK_DURATION_MS,
+  GENERATION_LOCK_RENEW_MS,
+  GENERATION_MAX_STALLED_COUNT,
+  GENERATION_STALLED_CHECK_MS,
+} from "../../config/generation.js";
+import { createConcurrencyLimit } from "../../utils/concurrencyLimit.js";
 import { prisma } from "../../lib/prisma.js";
 import { maybeMarkPaidReady } from "../../services/session.service.js";
 import {
@@ -26,7 +34,8 @@ import {
 } from "../../websocket/event.js";
 import { stampTextOnPage } from "./sd/textStamp.js";
 import { buildWorkflow } from "./sd/workflow.js";
-import { submitAndAwaitResult } from "./sd/runpodClient.js";
+import { forgetFailedJob } from "./sd/forgetFailedJob.js";
+import { resumableJobId, submitAndAwaitResult } from "./sd/runpodClient.js";
 import { acquirePhoto, releasePhoto } from "./sd/photoCache.js";
 import { decodeChildPhoto } from "../../utils/childPhoto.js";
 import { buildDisplayImage } from "../../lib/image.js";
@@ -46,6 +55,27 @@ type GeneratePageJobData = {
 };
 
 const MAX_ERROR_MESSAGE_LENGTH = 500;
+
+// The stretches of a job that burn CPU (text stamping, JPEG conversion, the browser copy) take a turn here, so a
+// burst of pages cannot starve the visitors this same process is answering. Waiting on the image service is not
+// limited.
+const heavyStage = createConcurrencyLimit(config.generationHeavyStageLimit);
+
+/**
+ * Keeps the id of the RunPod job as soon as it exists, so a run of this page that starts again (see
+ * GENERATION_LOCK_DURATION_MS) waits for that job instead of paying for another. Never throws: the job is already
+ * running and paid for, and a lost id only costs the protection.
+ */
+async function recordSubmittedJob(pageVersionId: string, jobId: string): Promise<void> {
+  try {
+    await prisma.pageVersion.update({
+      where: { id: pageVersionId },
+      data: { comfyJobId: jobId },
+    });
+  } catch (err) {
+    logger.warn({ err, pageVersionId, jobId }, "[SD Worker] Could not keep the RunPod job id");
+  }
+}
 
 /**
  * Best-effort cleanup on failure. Failures inside this function are logged,
@@ -96,6 +126,7 @@ async function markPageVersionFailed(
       where: { id: pageVersionId },
       data: { errorMessage },
     });
+    await forgetFailedJob(pageVersionId, err);
   } catch (dbErr) {
     logger.error(
       { pageVersionId, isFinal, dbErr },
@@ -176,7 +207,7 @@ async function buildAndUploadDisplayImage(
   fileName = pageVersionId
 ): Promise<string | null> {
   try {
-    const displayBuffer = await buildDisplayImage(sourceBuffer);
+    const displayBuffer = await heavyStage(() => buildDisplayImage(sourceBuffer));
     const displayKey = `sessions/${sessionId}/final/${fileName}.webp`;
 
     await uploadFile("public", displayKey, displayBuffer, "image/webp");
@@ -481,12 +512,14 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
         data: { status: "TEXT_STAMPING" },
       });
 
-      const stampedBuffer = await stampTextOnPage({
-        page,
-        bubbles: page.bubbles,
-        childName: orderSession.childName,
-        pronounKey: orderSession.pronounKey,
-      });
+      const stampedBuffer = await heavyStage(() =>
+        stampTextOnPage({
+          page,
+          bubbles: page.bubbles,
+          childName: orderSession.childName!, // guarded above
+          pronounKey: orderSession.pronounKey!, // guarded above
+        })
+      );
 
       const stampedKey = `sessions/${sessionId}/stamped/${fileName}.png`;
       await uploadFile("public", stampedKey, stampedBuffer, "image/png");
@@ -582,12 +615,16 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       });
 
       // === 5c. MARK GENERATING_SD ===
+      //
+      // A page still GENERATING_SD that already has a job id was started before: this is a second run of it (the
+      // first lost its place in the queue, or the process restarted). That job is waited for, not paid for again,
+      // and the seed it was made with stays. A page waiting to be made again is QUEUED and never reuses an old id.
+      const resumeJobId = resumableJobId(pageVersion.status, pageVersion.comfyJobId);
       await prisma.pageVersion.update({
         where: { id: pageVersionId },
-        data: {
-          status: "GENERATING_SD",
-          seed: BigInt(seed),
-        },
+        data: resumeJobId
+          ? { status: "GENERATING_SD" }
+          : { status: "GENERATING_SD", seed: BigInt(seed) },
       });
 
       // === 5c.5. TRANSCODE TO JPEG FOR RUNPOD PAYLOAD ===
@@ -603,17 +640,12 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       // WATCH: masks are strict black/white with sharp edges. JPEG can
       // slightly blur those edges. If face-swap boundaries look soft in
       // testing, revert the mask to PNG (see loose ends in CURRENT_STATE).
-      const stampedJpegBuffer = await sharp(stampedBufferForComfy)
-        .jpeg({ quality: 88 })
-        .toBuffer();
-
-      const maskJpegBuffer = await sharp(maskBuffer)
-        .jpeg({ quality: 88 })
-        .toBuffer();
-
-      const childPhotoJpegBuffer = await decodeChildPhoto(childPhotoBuffer)
-        .jpeg({ quality: 88 })
-        .toBuffer();
+      const [stampedJpegBuffer, maskJpegBuffer, childPhotoJpegBuffer] =
+        await heavyStage(async () => [
+          await sharp(stampedBufferForComfy).jpeg({ quality: 88 }).toBuffer(),
+          await sharp(maskBuffer).jpeg({ quality: 88 }).toBuffer(),
+          await decodeChildPhoto(childPhotoBuffer).jpeg({ quality: 88 }).toBuffer(),
+        ]);
 
       logger.debug(
         {
@@ -626,17 +658,23 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       );
 
       // === 5d. CALL RUNPOD ===
-      const result = await submitAndAwaitResult({
-        workflow,
-        images: [
-          {
-            name: artworkFilename,
-            image: stampedJpegBuffer.toString("base64"),
-          },
-          { name: maskFilename, image: maskJpegBuffer.toString("base64") },
-          { name: photoFilename, image: childPhotoJpegBuffer.toString("base64") },
-        ],
-      });
+      const result = await submitAndAwaitResult(
+        {
+          workflow,
+          images: [
+            {
+              name: artworkFilename,
+              image: stampedJpegBuffer.toString("base64"),
+            },
+            { name: maskFilename, image: maskJpegBuffer.toString("base64") },
+            { name: photoFilename, image: childPhotoJpegBuffer.toString("base64") },
+          ],
+        },
+        {
+          resumeJobId,
+          onSubmitted: (jobId) => recordSubmittedJob(pageVersionId, jobId),
+        }
+      );
 
       logger.info(
         {
@@ -816,8 +854,20 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
 export const generationWorker = new Worker<GeneratePageJobData>(
   "sd-generation",
   processJob,
-  { connection: redisClient, concurrency: 16}
+  {
+    connection: redisClient,
+    concurrency: config.generationConcurrency,
+    lockDuration: GENERATION_LOCK_DURATION_MS,
+    lockRenewTime: GENERATION_LOCK_RENEW_MS,
+    stalledInterval: GENERATION_STALLED_CHECK_MS,
+    maxStalledCount: GENERATION_MAX_STALLED_COUNT,
+  }
 );
+
+// A job whose lock lapsed is about to be run again; say so, so a starved process shows up in the log.
+generationWorker.on("stalled", (jobId) => {
+  logger.warn({ jobId }, "[SD Worker] Job stalled, it will be run again");
+});
 
 /**
  * Everything that follows a page giving up for good: mark the row FAILED,

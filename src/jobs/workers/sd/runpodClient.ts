@@ -53,6 +53,13 @@ export type SubmitParams = {
   }>;
 };
 
+export type SubmitOptions = {
+  // A RunPod job this page already has (its run was started again). It is waited for instead of paying for a second one.
+  resumeJobId?: string | null;
+  // Called with the id of a newly submitted job, before waiting for it, so the id can be kept.
+  onSubmitted?: (jobId: string) => Promise<void>;
+};
+
 export type JobResult = {
   imageBuffer: Buffer; // the face-swapped result
   jobId: string; // for logging/traceability
@@ -311,17 +318,89 @@ function decodeResultImage(response: RunPodStatusResponse): Buffer {
 }
 
 /**
+ * A job that will never give an image: RunPod says it failed, or no longer knows it. Waiting for such a job again
+ * is pointless, so a new one is submitted. Any other error (an outage, our own polling limit) leaves it unknown,
+ * so the job is not replaced and the error is passed on.
+ */
+function isDeadJob(err: unknown): boolean {
+  if (!(err instanceof AppError)) return false;
+  return (
+    err.code === "RUNPOD_JOB_FAILED" ||
+    err.code === "RUNPOD_MALFORMED_OUTPUT" ||
+    /HTTP 404/.test(err.message)
+  );
+}
+
+/**
+ * True when the job an error came from is dead (see isDeadJob): the next run must submit a new job, so the worker
+ * forgets the id. Any other error (R2 or the database failing after the image came back, a RunPod outage, our own
+ * polling limit while the job may still be queued or running and billed) says nothing against the job, so its id is
+ * kept and the next run waits for it instead of paying twice.
+ */
+export function isUnusableJobError(err: unknown): boolean {
+  return isDeadJob(err);
+}
+
+/** Notes on an error which RunPod job it came from, so a late failure can only forget that job's id. */
+function tagJob(err: unknown, jobId: string | null): unknown {
+  if (jobId && err instanceof Error) (err as Error & { runpodJobId?: string }).runpodJobId = jobId;
+  return err;
+}
+
+/** The RunPod job an error came from, when known. */
+export function failedJobId(err: unknown): string | null {
+  return (err as { runpodJobId?: string } | null)?.runpodJobId ?? null;
+}
+
+/**
+ * The job a run may wait for instead of submitting another: only one of a page still GENERATING_SD, which means an
+ * earlier run started it and did not finish (a stall or a restart). A page waiting to be made again is QUEUED and
+ * never reuses an old id.
+ */
+export function resumableJobId(status: string, comfyJobId: string | null): string | null {
+  return status === "GENERATING_SD" ? comfyJobId : null;
+}
+
+/**
  * Submit a job to RunPod, poll until it finishes, and return the result image.
  * This is the ONLY function Part E should import from this file.
+ *
+ * With `resumeJobId` the job of an earlier run is waited for instead of submitting another one.
  */
-export async function submitAndAwaitResult(params: SubmitParams): Promise<JobResult> {
-  const jobId = await submit(params);
-  const finalResponse = await pollUntilDone(jobId);
-  const imageBuffer = decodeResultImage(finalResponse);
+export async function submitAndAwaitResult(
+  params: SubmitParams,
+  options: SubmitOptions = {}
+): Promise<JobResult> {
+  let jobId = options.resumeJobId ?? null;
+  let finalResponse: RunPodStatusResponse | undefined;
+  let imageBuffer: Buffer | undefined;
+
+  if (jobId) {
+    logger.info({ jobId }, "[RunPod] Waiting for the job an earlier run submitted");
+    try {
+      finalResponse = await pollUntilDone(jobId);
+      imageBuffer = decodeResultImage(finalResponse);
+    } catch (err) {
+      if (!isDeadJob(err)) throw tagJob(err, jobId);
+      logger.warn({ jobId, err }, "[RunPod] The earlier job is gone, submitting a new one");
+      finalResponse = undefined;
+    }
+  }
+
+  if (!finalResponse || !imageBuffer) {
+    jobId = await submit(params);
+    await options.onSubmitted?.(jobId);
+    try {
+      finalResponse = await pollUntilDone(jobId);
+      imageBuffer = decodeResultImage(finalResponse);
+    } catch (err) {
+      throw tagJob(err, jobId);
+    }
+  }
 
   return {
     imageBuffer,
-    jobId,
+    jobId: jobId!,
     delayTimeMs: finalResponse.delayTime ?? 0,
     executionTimeMs: finalResponse.executionTime ?? 0,
   };
