@@ -3,6 +3,7 @@ import { logger } from "../lib/logger.js";
 import { config } from "../config/env.js";
 import { AppError, TooManyRequestsError } from "../utils/errors.js";
 import { safeUrl } from "../utils/safeUrl.js";
+import { QueueTimeoutError } from "../utils/queueWait.js";
 
 
 export const errorHandler = (
@@ -56,6 +57,19 @@ export const errorHandler = (
            error: {
                code: unsupported ? "UNSUPPORTED_MEDIA_TYPE" : "BAD_REQUEST",
                message: unsupported ? "The request uses an unsupported content type or encoding." : "The request could not be processed.",
+           },
+       });
+       return;
+   }
+
+   // The queue did not answer in time. Whatever was asked may still happen once it is back, and asking again is
+   // safe (every job has a fixed id), so the caller is told to try again rather than given a 500.
+   if (err instanceof QueueTimeoutError) {
+       res.status(503).json({
+           success: false,
+           error: {
+               code: "QUEUE_UNAVAILABLE",
+               message: "We are busy right now. Please try again in a minute.",
            },
        });
        return;

@@ -1,4 +1,5 @@
 import { logger } from "../../lib/logger.js";
+import { logRedisProblem } from "../../lib/redisLog.js";
 // import { hdWorker } from "./hdWorker.js";
 import { pdfWorker } from "./pdfWorker.js";
 import { shiprocketWorker } from "./shiprocketWorker.js";
@@ -31,6 +32,11 @@ export const initJobs = () => {
 
   // Instantiate/activate the workers by referencing them
   const workers = [generationWorker, pdfWorker, shiprocketWorker];
+
+  // A worker with no "error" listener prints every connection error to the console, three connections over.
+  for (const worker of workers) {
+    worker.on("error", (err) => logRedisProblem(err, `worker ${worker.name}`));
+  }
 
   logger.info(`All ${workers.length} workers are actively listening to their respective queues.`);
 

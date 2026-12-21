@@ -25,6 +25,7 @@ import type {
   OrderSessionStatus,
 } from "../generated/prisma/client.js";
 import { sdGenerationQueue } from "../jobs/queues.js";
+import { withinLimit } from "../utils/queueWait.js";
 import {
   MAX_VARIANTS_BEFORE_PAYMENT,
   MAX_VARIANTS_AFTER_PAYMENT,
@@ -182,7 +183,8 @@ const LIVE_JOB_STATES = new Set([
 async function filterRowsNeedingJobs(rowIds: string[]): Promise<Set<string>> {
   const needed = new Set<string>();
 
-  await Promise.all(
+  // Bounded: with Redis down this must end in a short error, not hold the request until Redis is back.
+  await withinLimit(Promise.all(
     rowIds.map(async (id) => {
       const existing = await sdGenerationQueue.getJob(id);
       if (!existing) {
@@ -196,7 +198,7 @@ async function filterRowsNeedingJobs(rowIds: string[]): Promise<Set<string>> {
       await existing.remove();
       needed.add(id);
     })
-  );
+  ));
 
   return needed;
 }
@@ -213,7 +215,8 @@ export async function addPageJobs(
 ): Promise<void> {
   if (rows.length === 0) return;
 
-  await sdGenerationQueue.addBulk(
+  // Bounded like the reads above. A timed-out add can still land later; that is safe, the job id is the page.
+  await withinLimit(sdGenerationQueue.addBulk(
     rows.map((row) => ({
       name: "generate-page",
       data: { pageVersionId: row.pageVersionId },
@@ -222,7 +225,7 @@ export async function addPageJobs(
         priority: computeJobPriority(row.pageNumber),
       },
     }))
-  );
+  ));
 }
 /**
  * Throws if the session is past expiresAt; also flips it to FAILED so future reads
@@ -1719,11 +1722,11 @@ export async function sendToPrint(
       "sendToPrint called on already-CONFIRMED session, re-enqueuing PDF job"
     );
 
-    await pdfCompilationQueue.add(
+    await withinLimit(pdfCompilationQueue.add(
       "compile-pdf",
       { orderSessionId: sessionId },
       { jobId: sessionId } // dedupe key
-    );
+    ));
     return {
       sessionId,
       orderId: session.order.id,
@@ -1873,11 +1876,11 @@ export async function sendToPrint(
   // Job ID = sessionId so BullMQ dedupes idempotent retries. If this enqueue
   // fails, the customer can safely re-hit the endpoint - the idempotent
   // branch at the top will re-enqueue.
-  await pdfCompilationQueue.add(
+  await withinLimit(pdfCompilationQueue.add(
     "compile-pdf",
     { orderSessionId: sessionId },
     { jobId: sessionId }
-  );
+  ));
 
   logger.info(
     { sessionId, orderId },

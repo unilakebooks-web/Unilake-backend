@@ -79,6 +79,15 @@ export const config = {
   runpod: {
     endpointId: process.env.RUNPOD_ENDPOINT_ID as string,
     apiKey: process.env.RUNPOD_API_KEY as string,
+    // Optional. Seconds RunPod lets one job RUN (queue waiting does not count) before it ends the job as failed.
+    // Sent with every job, so it does not depend on the endpoint's console setting (120 s there is close to a slow
+    // first page: models load inside the first job, 49 to 77 s measured). RunPod allows 5 to 604800.
+    // A missing, zero or invalid value means 300.
+    executionTimeoutMs:
+      Math.min(
+        Math.max(positiveIntegerOr(process.env.RUNPOD_EXECUTION_TIMEOUT_SECONDS, 300), 5),
+        604800
+      ) * 1000,
   },
   razorpay: {
     razorpayKeyId: process.env.RAZORPAY_KEY_ID!,

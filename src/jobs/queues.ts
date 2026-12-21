@@ -1,5 +1,6 @@
 import { Queue, type DefaultJobOptions, } from "bullmq";
 import { redisClient } from "../lib/redis.js";
+import { logRedisProblem } from "../lib/redisLog.js";
 
 const defaultJobOptions: DefaultJobOptions = {
     attempts : 3, // automatically retry failed jobs upto 3 tries
@@ -46,3 +47,8 @@ export const shiprocketQueue = new Queue("shiprocket", {
   connection: redisClient,
   defaultJobOptions,
 });
+
+// A queue with no "error" listener prints every connection error to the console. Same throttled warning as the client.
+for (const queue of [sdGenerationQueue, pdfCompilationQueue, shiprocketQueue]) {
+  queue.on("error", (err) => logRedisProblem(err, `queue ${queue.name}`));
+}
