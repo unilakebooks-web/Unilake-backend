@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { config } from "../config/env.js";
@@ -6,6 +6,7 @@ import {
   devAllowedRecipients,
   EmailGuardRefusal,
   EmailSendError,
+  htmlToPlainText,
   sendEmail,
 } from "../lib/email.js";
 import {
@@ -20,7 +21,10 @@ import {
   REMINDER_RUN_BUDGET_MS,
 } from "../config/reminders.js";
 import type {
+  Broadcast,
+  Prisma,
   BroadcastAudience,
+  BroadcastSegment,
   OrderStatus,
 } from "../generated/prisma/client.js";
 import {
@@ -46,6 +50,14 @@ import {
   TRUSTED_ADDRESS_USER,
 } from "./emailOptOut.service.js";
 import { getReminderSettings } from "./reminderSettings.service.js";
+import {
+  collectCampaignLinks,
+  renderCampaignEmail,
+} from "./campaignEmail.service.js";
+import { formatFrom, getSender, type Sender } from "./senderSetting.service.js";
+import { sweepNewsletterSignups } from "./newsletter.service.js";
+import { campaignBlocksSchema } from "../validators/campaign.schema.js";
+import { currentBirthMonthName } from "../utils/birthMonth.js";
 import type {
   CreateBroadcastInput,
   UpdateBroadcastInput,
@@ -124,8 +136,33 @@ async function knownAddressesByUser(
   return byUser;
 }
 
-/** Emails (with the user's id) of users who ticked the box and have not withdrawn, staff left out. */
+/**
+ * Everyone who chose to hear from us: the checkout box (below) and the confirmed newsletter signups. A signup
+ * has no user id, so it is keyed by its own id, which no session carries.
+ */
 async function consentedEmails(): Promise<Map<string, string>> {
+  const all = await checkoutConsentedEmails();
+  for (const [email, key] of await confirmedSubscriberEmails()) {
+    if (!all.has(email)) all.set(email, key);
+  }
+  return all;
+}
+
+/** Confirmed newsletter signups, by address. Placeholder addresses never qualify. */
+async function confirmedSubscriberEmails(): Promise<Map<string, string>> {
+  const rows = await prisma.newsletterSubscriber.findMany({
+    where: { status: "CONFIRMED" },
+    select: { id: true, email: true },
+  });
+  return new Map(
+    rows
+      .filter((r) => !isPlaceholderAddress(r.email))
+      .map((r) => [clean(r.email), `newsletter:${r.id}`] as [string, string])
+  );
+}
+
+/** Emails (with the user's id) of users who ticked the box and have not withdrawn, staff left out. */
+async function checkoutConsentedEmails(): Promise<Map<string, string>> {
   const consents = await prisma.marketingConsent.findMany({
     where: { withdrawnAt: null },
     select: { userId: true },
@@ -205,6 +242,125 @@ export async function resolveAudience(
     .sort();
 }
 
+// -- Segments (advertising email) -----------------------------
+
+/** Drops the opted out and the silenced, exactly as resolveAudience does, and returns the sorted addresses. */
+async function dropSilenced(people: Map<string, string>): Promise<string[]> {
+  const optedOut = await optedOutEmails();
+  const known = await knownAddressesByUser(prisma, [...new Set(people.values())]);
+  const silenced = (userId: string) =>
+    [...(known.get(userId) ?? [])].some((e) => optedOut.has(e));
+  return [...people]
+    .filter(([email, userId]) => !optedOut.has(email) && !silenced(userId))
+    .map(([email]) => email)
+    .sort();
+}
+
+/** Opted in people (checkout box or confirmed signup) who also have an account, by address. A signup without an account is not in it. */
+async function optedInUsers(): Promise<Map<string, string>> {
+  const people = await consentedEmails();
+  const result = new Map<string, string>();
+  const withoutAccount: string[] = [];
+  for (const [email, key] of people) {
+    if (key.startsWith("newsletter:")) withoutAccount.push(email);
+    else result.set(email, key);
+  }
+  if (withoutAccount.length > 0) {
+    const users = await prisma.user.findMany({
+      where: {
+        email: { in: withoutAccount, mode: "insensitive" },
+        role: { notIn: STAFF_ROLES },
+      },
+      select: { id: true, email: true },
+    });
+    for (const u of users) result.set(clean(u.email), u.id);
+  }
+  return result;
+}
+
+/** Users with a paid order for this comic (and not withdrawn, not staff, an address that is theirs). */
+async function boughtComicEmails(comicId: string): Promise<Map<string, string>> {
+  const users = await prisma.user.findMany({
+    where: {
+      role: { notIn: STAFF_ROLES },
+      id: { notIn: await withdrawnUserIds() },
+      AND: [TRUSTED_ADDRESS_USER],
+      orderSessions: {
+        some: {
+          isSample: false,
+          comicId,
+          order: { is: { status: { in: CUSTOMER_ORDER_STATUSES } } },
+        },
+      },
+    },
+    select: { id: true, email: true },
+  });
+  return new Map(
+    users
+      .map((u) => [clean(u.email), u.id] as [string, string])
+      .filter(([e]) => e && !isPlaceholderAddress(e))
+  );
+}
+
+/** Opted in people whose sessions match: `sessions` is the Prisma filter on their order sessions. */
+async function optedInWithSessions(
+  sessions: Prisma.OrderSessionListRelationFilter
+): Promise<Map<string, string>> {
+  const people = await optedInUsers();
+  if (people.size === 0) return new Map();
+  const users = await prisma.user.findMany({
+    where: { id: { in: [...new Set(people.values())] }, orderSessions: sessions },
+    select: { id: true },
+  });
+  const ids = new Set(users.map((u) => u.id));
+  return new Map([...people].filter(([, userId]) => ids.has(userId)));
+}
+
+/**
+ * Who a segment would reach right now. Every segment leaves out anyone who opted out, bounced or complained.
+ * BIRTH_MONTH and PREVIEW_NOT_PAID read only opted in people; the birth month is the one the customer gave for the
+ * book, used only for them and only where it was given.
+ */
+export async function resolveSegment(
+  segment: BroadcastSegment,
+  comicId: string | null,
+  now: Date = new Date()
+): Promise<string[]> {
+  switch (segment) {
+    case "CONFIRMED_SUBSCRIBERS":
+      return dropSilenced(await confirmedSubscriberEmails());
+    case "CUSTOMERS":
+      return dropSilenced(await customerEmails());
+    case "BOUGHT_COMIC":
+      return comicId ? dropSilenced(await boughtComicEmails(comicId)) : [];
+    case "PREVIEW_NOT_PAID":
+      return dropSilenced(
+        await optedInWithSessions({
+          some: { isSample: false },
+          none: {
+            isSample: false,
+            order: { is: { status: { in: CUSTOMER_ORDER_STATUSES } } },
+          },
+        })
+      );
+    case "BIRTH_MONTH":
+      return dropSilenced(
+        await optedInWithSessions({
+          some: { isSample: false, birthMonth: currentBirthMonthName(now) },
+        })
+      );
+  }
+}
+
+/** Who a broadcast reaches: its segment when it has one, else its audience as before. */
+export const resolveBroadcastRecipients = (
+  b: Pick<Broadcast, "audience" | "segment" | "segmentComicId">,
+  now: Date = new Date()
+): Promise<string[]> =>
+  b.segment
+    ? resolveSegment(b.segment, b.segmentComicId, now)
+    : resolveAudience(b.audience);
+
 /** Both counts, so the admin sees how small the audience is before choosing. */
 export async function getAudienceCounts() {
   const [optedInOnly, optedInAndCustomers] = await Promise.all([
@@ -277,7 +433,7 @@ export async function createBroadcast(
   });
 }
 
-async function requireDraft(id: string) {
+export async function requireDraft(id: string) {
   const broadcast = await prisma.broadcast.findUnique({ where: { id } });
   if (!broadcast) throw new NotFoundError("Broadcast not found");
   if (broadcast.status !== "DRAFT") {
@@ -326,15 +482,30 @@ const inertStopUrl = () => `${config.frontendUrl}/unsubscribe`;
 export async function previewBroadcast(id: string) {
   const b = await prisma.broadcast.findUnique({ where: { id } });
   if (!b) throw new NotFoundError("Broadcast not found");
-  return renderBroadcastEmail({
-    subject: b.subject,
-    heading: b.heading,
-    message: b.message,
-    buttonText: b.buttonText,
-    buttonUrl: b.buttonUrl,
-    optedIn: true,
-    stopUrl: inertStopUrl(),
-  });
+  const sender = await getSender();
+  const email = b.blocks
+    ? renderCampaignEmail({
+        subject: b.subject,
+        blocks: campaignBlocksSchema.parse(b.blocks),
+        headerImageUrl: b.headerImageUrl,
+        preheader: b.preheader,
+        optedIn: true,
+        stopUrl: inertStopUrl(),
+        slug: b.slug ?? "preview",
+      })
+    : (() => {
+        const legacy = renderBroadcastEmail({
+          subject: b.subject,
+          heading: b.heading,
+          message: b.message,
+          buttonText: b.buttonText,
+          buttonUrl: b.buttonUrl,
+          optedIn: true,
+          stopUrl: inertStopUrl(),
+        });
+        return { ...legacy, text: htmlToPlainText(legacy.html) };
+      })();
+  return { ...email, ...sender };
 }
 
 /**
@@ -347,9 +518,15 @@ export async function sendTestBroadcast(id: string, adminEmail: string) {
     throw new ValidationError(
       "Your account has no email address to send the test to."
     );
-  const { subject, html } = await previewBroadcast(id);
+  const { subject, html, text, ...sender } = await previewBroadcast(id);
   try {
-    await sendEmail({ to, subject: `[Test] ${subject}`, html });
+    await sendEmail({
+      to,
+      subject: `[Test] ${subject}`,
+      html,
+      text,
+      from: formatFrom(sender),
+    });
     return { sent: true as const };
   } catch (err) {
     if (err instanceof EmailGuardRefusal) {
@@ -384,7 +561,7 @@ export async function startBroadcast(
   confirmRecipientCount: number
 ) {
   const broadcast = await requireDraft(id);
-  const emails = await resolveAudience(broadcast.audience);
+  const emails = await resolveBroadcastRecipients(broadcast);
   if (emails.length === 0)
     throw new ValidationError("There is nobody to send this to yet.");
   // A broadcast is cancelled after BROADCAST_AUTO_CANCEL_DAYS, so one that cannot finish by then is refused
@@ -432,7 +609,7 @@ export async function startBroadcast(
 
 export async function cancelBroadcast(id: string) {
   const { count } = await prisma.broadcast.updateMany({
-    where: { id, status: { in: ["DRAFT", "SENDING"] } },
+    where: { id, status: { in: ["DRAFT", "SCHEDULED", "SENDING"] } },
     data: { status: "CANCELLED", finishedAt: new Date() },
   });
   if (count === 0) {
@@ -463,6 +640,11 @@ type ClaimedRecipient = {
   message: string;
   buttonText: string | null;
   buttonUrl: string | null;
+  /** Campaign content; blocks null = an older broadcast, rendered as before. */
+  blocks: unknown;
+  headerImageUrl: string | null;
+  preheader: string | null;
+  slug: string | null;
 };
 
 /**
@@ -568,11 +750,21 @@ export async function claimBroadcastBatch(
     const withdrawnUserIdSet = new Set(
       consents.filter((c) => c.withdrawnAt !== null).map((c) => c.userId)
     );
-    const consentedEmailSet = new Set(
-      users
-        .filter((u) => isTrustedAddressUser(u) && consentedUserIds.has(u.id))
-        .map((u) => clean(u.email))
+    // A confirmed newsletter signup is a consent of its own: it needs no account and outlasts an earlier unticking.
+    const confirmedSignups = new Set(
+      (
+        await tx.newsletterSubscriber.findMany({
+          where: { email: { in: emails }, status: "CONFIRMED" },
+          select: { email: true },
+        })
+      ).map((r) => r.email)
     );
+    const consentedEmailSet = new Set([
+      ...users
+        .filter((u) => isTrustedAddressUser(u) && consentedUserIds.has(u.id))
+        .map((u) => clean(u.email)),
+      ...confirmedSignups,
+    ]);
     const withdrawnEmailSet = new Set(
       users
         .filter((u) => withdrawnUserIdSet.has(u.id))
@@ -615,7 +807,7 @@ export async function claimBroadcastBatch(
       if (
         optedOutSet.has(c.email) ||
         silencedEmailSet.has(c.email) ||
-        withdrawnEmailSet.has(c.email) ||
+        (withdrawnEmailSet.has(c.email) && !confirmedSignups.has(c.email)) ||
         (c.broadcast.audience === "OPTED_IN_ONLY" && !consented)
       ) {
         dropIds.push(c.id);
@@ -635,6 +827,10 @@ export async function claimBroadcastBatch(
         message: c.broadcast.message,
         buttonText: c.broadcast.buttonText,
         buttonUrl: c.broadcast.buttonUrl,
+        blocks: c.broadcast.blocks,
+        headerImageUrl: c.broadcast.headerImageUrl,
+        preheader: c.broadcast.preheader,
+        slug: c.broadcast.slug,
       });
     }
 
@@ -666,15 +862,57 @@ const release = (recipientId: string) =>
     data: { status: "PENDING", claimedAt: null },
   });
 
+/**
+ * A campaign mail for one recipient: every button and linked image gets its own tracked link (a token that
+ * redirects to the real target and counts the click), written before the send so a reader can never meet a dead link.
+ */
+async function renderTrackedCampaign(
+  claim: ClaimedRecipient,
+  stopUrl: string
+): Promise<{ subject: string; html: string; text: string }> {
+  const blocks = campaignBlocksSchema.parse(claim.blocks);
+  const slug = claim.slug ?? "campaign";
+  const targets = collectCampaignLinks(blocks, slug);
+  const api = config.betterAuthUrl.replace(/\/+$/, "");
+  const tokenByTarget = new Map<string, string>(
+    targets.map((url) => [url, randomBytes(16).toString("base64url")])
+  );
+  if (targets.length > 0) {
+    await prisma.emailLink.createMany({
+      data: targets.map((url) => ({
+        token: tokenByTarget.get(url)!,
+        broadcastId: claim.broadcastId,
+        recipientId: claim.recipientId,
+        targetUrl: url,
+      })),
+    });
+  }
+  return renderCampaignEmail({
+    subject: claim.subject,
+    blocks,
+    headerImageUrl: claim.headerImageUrl,
+    preheader: claim.preheader,
+    optedIn: claim.optedIn,
+    stopUrl,
+    slug,
+    linkFor: (url) => {
+      const token = tokenByTarget.get(url);
+      return token ? `${api}/api/public/email/click/${encodeURIComponent(token)}` : url;
+    },
+  });
+}
+
 /** One claimed recipient: re-checks the broadcast was not cancelled, then sends. Never throws. */
 async function sendClaimedRecipient(
-  claim: ClaimedRecipient
+  claim: ClaimedRecipient,
+  from: string
 ): Promise<SendOutcome> {
   // Everything before the send touches only our own database and code: if it fails nothing was sent, so
   // the claim is given back instead of being left as an unknown send result (counted, never retried).
   let prepared: {
     subject: string;
     html: string;
+    text?: string;
     headers?: Record<string, string>;
   };
   try {
@@ -693,15 +931,17 @@ async function sendClaimedRecipient(
       null,
       true
     );
-    const email = renderBroadcastEmail({
-      subject: claim.subject,
-      heading: claim.heading,
-      message: claim.message,
-      buttonText: claim.buttonText,
-      buttonUrl: claim.buttonUrl,
-      optedIn: claim.optedIn,
-      stopUrl: unsubscribe.stopUrl,
-    });
+    const email = claim.blocks
+      ? await renderTrackedCampaign(claim, unsubscribe.stopUrl)
+      : renderBroadcastEmail({
+          subject: claim.subject,
+          heading: claim.heading,
+          message: claim.message,
+          buttonText: claim.buttonText,
+          buttonUrl: claim.buttonUrl,
+          optedIn: claim.optedIn,
+          stopUrl: unsubscribe.stopUrl,
+        });
     prepared = { ...email, headers: unsubscribe.headers };
   } catch (err) {
     logger.error(
@@ -723,6 +963,8 @@ async function sendClaimedRecipient(
         to: claim.email,
         subject: prepared.subject,
         html: prepared.html,
+        ...(prepared.text ? { text: prepared.text } : {}),
+        from,
         idempotencyKey: claim.claimKey,
         ...(prepared.headers ? { headers: prepared.headers } : {}),
       })
@@ -829,6 +1071,76 @@ export async function finalizeBroadcasts(now: Date): Promise<void> {
   }
 }
 
+/** A scheduled broadcast that is more than this late (an outage, a closed window) is cancelled instead of sent: the offer may be stale. */
+const SCHEDULED_MAX_LATE_MS = DAY_MS;
+
+/**
+ * Starts the scheduled broadcasts that are due, inside the send window only (the caller checks). The recipients are
+ * taken now, exactly as Send does, so anyone who unsubscribed since it was scheduled is left out. One that has
+ * nobody to send to, could not finish in time at the current limits, or is a day late is cancelled and logged.
+ */
+export async function startDueScheduledBroadcasts(
+  now: Date,
+  settings: Awaited<ReturnType<typeof getReminderSettings>>
+): Promise<number> {
+  const due = await prisma.broadcast.findMany({
+    where: { status: "SCHEDULED", scheduledAt: { lte: now } },
+    orderBy: { scheduledAt: "asc" },
+    take: 5,
+  });
+  let started = 0;
+  for (const b of due) {
+    try {
+      const late =
+        b.scheduledAt !== null &&
+        now.getTime() - b.scheduledAt.getTime() > SCHEDULED_MAX_LATE_MS;
+      const emails = late ? [] : await resolveBroadcastRecipients(b, now);
+      const capacity = broadcastDailyCapacity(settings);
+      const tooLong =
+        capacity < 1 ||
+        Math.ceil(emails.length / capacity) > BROADCAST_AUTO_CANCEL_DAYS;
+      if (emails.length === 0 || tooLong) {
+        await prisma.broadcast.updateMany({
+          where: { id: b.id, status: "SCHEDULED" },
+          data: { status: "CANCELLED", finishedAt: now },
+        });
+        logger.warn(
+          { broadcastId: b.id, late, recipients: emails.length },
+          "[Broadcast] Scheduled broadcast cancelled instead of started"
+        );
+        continue;
+      }
+      const began = await prisma.$transaction(async (tx) => {
+        const { count } = await tx.broadcast.updateMany({
+          where: { id: b.id, status: "SCHEDULED" },
+          data: {
+            status: "SENDING",
+            sendStartedAt: now,
+            recipientCount: emails.length,
+          },
+        });
+        if (count === 0) return false;
+        await tx.broadcastRecipient.createMany({
+          data: emails.map((email) => ({ broadcastId: b.id, email })),
+          skipDuplicates: true,
+        });
+        return true;
+      }, BROADCAST_START_TRANSACTION_OPTIONS);
+      if (began) {
+        started += 1;
+        logger.info(
+          { broadcastId: b.id, recipients: emails.length },
+          "[Broadcast] Scheduled broadcast started"
+        );
+      }
+    } catch (err) {
+      // Stays SCHEDULED: the next run tries again.
+      logger.error({ err, broadcastId: b.id }, "[Broadcast] Could not start a scheduled broadcast");
+    }
+  }
+  return started;
+}
+
 /** One run for the sweep. Returns how many were sent. Counts and housekeeping always run; sending needs the window. */
 export async function sweepBroadcasts(
   now: Date = new Date(),
@@ -837,14 +1149,21 @@ export async function sweepBroadcasts(
   const startedAt = Date.now();
   await finalizeBroadcasts(now);
 
+  // Housekeeping of the newsletter signups; a failure here must never stop the sending.
+  await sweepNewsletterSignups(now).catch((err) =>
+    logger.error({ err }, "[Newsletter] Signup housekeeping failed")
+  );
+
   const settings = await getReminderSettings();
   if (
     !isInsideSendWindow(now, settings.windowStartHour, settings.windowEndHour)
   )
     return 0;
+  await startDueScheduledBroadcasts(now, settings);
   if ((await prisma.broadcast.count({ where: { status: "SENDING" } })) === 0)
     return 0;
 
+  const sender = formatFrom(await getSender());
   const claims = await claimBroadcastBatch(settings, now);
   let sent = 0;
   let attempted = 0;
@@ -852,7 +1171,7 @@ export async function sweepBroadcasts(
   for (const claim of claims) {
     if (Date.now() - startedAt > runBudgetMs) break;
     attempted += 1;
-    const outcome = await sendClaimedRecipient(claim);
+    const outcome = await sendClaimedRecipient(claim, sender);
     if (outcome === "sent") sent += 1;
     if (outcome === "limited") break;
     troubleInARow = isTrouble(outcome) ? troubleInARow + 1 : 0;
