@@ -27,9 +27,14 @@ import {
   bookIsPaid,
   canReceivePreview,
   fillPlaceholders,
+  feeRefundState,
   lowestPaidPages,
   pickPreviewPages,
+  rebuyGuard,
+  refundStartedAt,
 } from "../utils/paidPreview.js";
+
+export { feeRefundState };
 import { paymentMadeAt, type PaymentFields } from "../utils/paymentMatch.js";
 import { OPEN_DISPUTE_STATUSES } from "../config/refunds.js";
 import { acquireSlot } from "../utils/keyedQueue.js";
@@ -58,6 +63,11 @@ import {
   notifyTeamPreviewPagesFailed,
 } from "./notification.service.js";
 import type { PaidPreviewSettingsInput } from "../validators/paidPreview.schema.js";
+import {
+  getPaidPreviewMoney,
+  moneyPartOut,
+  taxOfLapsedFee,
+} from "./paidPreviewFinance.service.js";
 
 /** Longest wait for Razorpay; the customer's page simply asks again. */
 const RAZORPAY_TIMEOUT_MS = 8_000;
@@ -219,11 +229,15 @@ async function startCheckout(sessionId: string, userId: string) {
       });
     }
   }
-  if (existing && existing.status !== "PENDING") {
+  // A fee that was given back and is paid out in full can be bought again; any other end cannot.
+  const buyAgain = existing?.status === "REFUNDED" && (await canBuyAgain(existing));
+  if (existing && existing.status !== "PENDING" && !buyAgain) {
     throw new ConflictError(
       existing.status === "PAID" || existing.status === "APPLIED"
         ? "You have already bought the preview of this book."
-        : "The preview of this book cannot be bought again."
+        : existing.status === "REFUNDED" && existing.disputeStatus !== "lost"
+          ? "The refund of your earlier preview fee is not finished yet. You can buy the preview again once it is."
+          : "The preview of this book cannot be bought again."
     );
   }
   if (await findUsableCredit(session)) {
@@ -247,9 +261,11 @@ async function startCheckout(sessionId: string, userId: string) {
   }
 
   const amount = toSmallestUnit(settings.fee.toNumber(), PAID_PREVIEW_CURRENCY);
-  let razorpayOrderId = existing?.fee.equals(settings.fee)
-    ? existing.razorpayOrderId
-    : null;
+  // The Razorpay order of a purchase that was paid and refunded is used up: always a new one.
+  let razorpayOrderId =
+    !buyAgain && existing?.fee.equals(settings.fee)
+      ? existing.razorpayOrderId
+      : null;
   if (!razorpayOrderId) {
     try {
       const created = await razorpay.orders.create({
@@ -290,6 +306,54 @@ async function startCheckout(sessionId: string, userId: string) {
     await prisma.paidPreview.create({
       data: { orderSessionId: sessionId, ...values },
     });
+  } else if (buyAgain) {
+    // The same row (one purchase per book) goes back to unpaid with a new Razorpay order. Its
+    // refund rows stay as they were, and so does the payment id until the new payment replaces it,
+    // so a late message about the old payment still finds its purchase.
+    const reopened = await prisma.$transaction(async (tx) => {
+      const { count } = await tx.paidPreview.updateMany({
+        where: { id: existing.id, ...rebuyGuard },
+        data: {
+          ...values,
+          status: "PENDING",
+          // The old payment is written down too, so its refund is still known as a fee refund.
+          supersededRazorpayOrderIds: {
+            push: [
+              existing.razorpayOrderId,
+              ...(existing.razorpayPaymentId
+                ? [`pay:${existing.razorpayPaymentId}`]
+                : []),
+            ],
+          },
+          paidAt: null,
+          expiresAt: null,
+          refundedAt: null,
+          heldOrderId: null,
+          heldAt: null,
+          disputeId: null,
+          disputeStatus: null,
+          reminderDay: 0,
+          staffAlertedAt: null,
+          movedFromSessionId: null,
+          movedAt: null,
+        },
+      });
+      if (count !== 1) return false;
+      // Pages that failed the first time are made again; finished ones are kept.
+      await tx.pageVersion.deleteMany({
+        where: {
+          orderSessionId: sessionId,
+          pageId: { in: pageIds },
+          status: "FAILED",
+        },
+      });
+      return true;
+    });
+    if (!reopened) {
+      throw new ConflictError(
+        "This purchase changed. Reload the page and try again."
+      );
+    }
   } else {
     const { count } = await prisma.paidPreview.updateMany({
       where: {
@@ -317,6 +381,14 @@ async function startCheckout(sessionId: string, userId: string) {
     currency: PAID_PREVIEW_CURRENCY,
     notificationEmail: session.notificationEmail,
   };
+}
+
+async function canBuyAgain(existing: PaidPreview): Promise<boolean> {
+  return (
+    (await prisma.paidPreview.count({
+      where: { id: existing.id, ...rebuyGuard },
+    })) === 1
+  );
 }
 
 async function loadForCheckout(sessionId: string) {
@@ -761,11 +833,33 @@ export async function listUserPaidPreviews(userId: string) {
 export async function listPaidPreviews({
   page,
   pageSize,
+  status,
+  search,
 }: {
   page: number;
   pageSize: number;
+  status?: "PAID" | "APPLIED" | "LAPSED" | "REFUNDED";
+  search?: string;
 }) {
-  const where: Prisma.PaidPreviewWhereInput = { status: { not: "PENDING" } };
+  const where: Prisma.PaidPreviewWhereInput = {
+    status: status ?? { not: "PENDING" },
+  };
+  if (search) {
+    // The account holder by name or email, or the address the book's mail goes to. Matched in the
+    // database over all purchases, with % and _ in the text taken literally.
+    const pattern = `%${search.replace(/[\\%_]/g, "\\$&")}%`;
+    const matches = await prisma.$queryRaw<{ id: string }[]>(Prisma.sql`
+      SELECT p.id
+      FROM paid_previews p
+      LEFT JOIN "user" u ON u.id = p."userId"
+      LEFT JOIN order_sessions s ON s.id = p."orderSessionId"
+      WHERE u.name ILIKE ${pattern} ESCAPE '\\'
+        OR u.email ILIKE ${pattern} ESCAPE '\\'
+        OR p."notificationEmail" ILIKE ${pattern} ESCAPE '\\'
+        OR s."notificationEmail" ILIKE ${pattern} ESCAPE '\\'
+    `);
+    where.id = { in: matches.map((m) => m.id) };
+  }
   const [total, rows] = await Promise.all([
     prisma.paidPreview.count({ where }),
     prisma.paidPreview.findMany({
@@ -774,6 +868,7 @@ export async function listPaidPreviews({
       skip: (page - 1) * pageSize,
       take: pageSize,
       include: {
+        refunds: { select: { status: true, razorpayPaymentId: true, createdAt: true, failureReason: true } },
         orderSession: {
           select: {
             childName: true,
@@ -791,7 +886,21 @@ export async function listPaidPreviews({
   });
   const userById = new Map(users.map((u) => [u.id, u]));
   const heldAfter = reservationCutoff(new Date());
+  const money = await getPaidPreviewMoney(null);
   return {
+    // All time, same buckets as the overview.
+    summary: {
+      held: moneyPartOut(money.lifetime.held),
+      used: moneyPartOut(money.lifetime.used),
+      taxable: {
+        ...moneyPartOut(money.lifetime.taxable),
+        gst: money.lifetime.taxable.gst.toFixed(2),
+      },
+      refunded: moneyPartOut(money.lifetime.refunded),
+      refundPending: moneyPartOut(money.lifetime.refundPending),
+      lostDispute: moneyPartOut(money.lifetime.lostDispute),
+      nextHeldUntil: money.nextHeldUntil,
+    },
     entries: rows.map((row) => ({
       id: row.id,
       customerName: userById.get(row.userId)?.name ?? null,
@@ -803,6 +912,22 @@ export async function listPaidPreviews({
       status: row.status,
       paidAt: row.paidAt,
       expiresAt: row.expiresAt,
+      refundedAt: row.refundedAt,
+      // For a refunded fee: DONE (accepted by Razorpay), LOST_DISPUTE (taken back by the bank),
+      // FAILED, or WAITING (asked for, not sent yet).
+      feeRefund: row.status !== "REFUNDED" ? null : feeRefundState(row),
+      // When the refund of this fee was asked for, for a "pending since" label.
+      feeRefundAt:
+        row.status === "REFUNDED"
+          ? (() => {
+              const own = row.refunds.find((r) => r.razorpayPaymentId === row.razorpayPaymentId);
+              return own ? refundStartedAt(own) : row.refundedAt;
+            })()
+          : null,
+      invoiceNumber: row.invoiceNumber,
+      // The tax inside a lapsed fee, as on its invoice.
+      invoiceGst:
+        row.status === "LAPSED" ? taxOfLapsedFee(row).gst.toFixed(2) : null,
       // The order that used the credit, otherwise the book's own order if it has one.
       orderId:
         (row.status === "APPLIED" ? row.heldOrderId : null) ??

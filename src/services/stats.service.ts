@@ -32,6 +32,11 @@ import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { countOrdersNeedingAttention } from "./orderAttention.service.js";
 import { countRefundAttention } from "./refundAttention.service.js";
+import {
+  buildReconciliation,
+  getPaidPreviewMoney,
+  type PreviewMoneyBuckets,
+} from "./paidPreviewFinance.service.js";
 import { courierEndedShipment } from "../utils/courierOutcome.js";
 import {
   ABANDONED_CHECKOUT_HOURS,
@@ -260,7 +265,7 @@ async function getTopComics(since: Date | null) {
       c."coverThumbnailUrls" AS "coverThumbnailUrls",
       o.currency             AS "currency",
       COUNT(*)::int          AS "orderCount",
-      SUM(o.amount - o."refundedAmount") AS "revenue"
+      SUM(o.amount - o."refundedAmount" + o."previewAdvance") AS "revenue"
     FROM orders o
     JOIN order_sessions os ON os.id = o."orderSessionId"
     JOIN comics c          ON c.id  = os."comicId"
@@ -284,49 +289,46 @@ async function getTopComics(since: Date | null) {
   }));
 }
 
-/** Purchases by the day they were paid, and the fee money kept from them. */
+/** Purchases by the day they were paid, counted by the status they have now. */
 async function getPaidPreviewStats(since: Date | null) {
-  const [groups, lifetime, lapsed] = await Promise.all([
-    prisma.paidPreview.groupBy({
-      by: ["status"],
-      where: { paidAt: since ? { gte: since } : { not: null } },
-      _count: true,
-      _sum: { fee: true },
-    }),
-    prisma.paidPreview.aggregate({
-      where: { paidAt: { not: null }, status: { not: "REFUNDED" } },
-      _sum: { fee: true },
-    }),
-    // By the day it lapsed: that is 30 days after the payment.
-    prisma.paidPreview.aggregate({
-      where: { status: "LAPSED", lapsedAt: since ? { gte: since } : { not: null } },
-      _count: true,
-    }),
-  ]);
+  const groups = await prisma.paidPreview.groupBy({
+    by: ["status"],
+    where: { paidAt: since ? { gte: since } : { not: null } },
+    _count: true,
+  });
   const count = (status: string) => groups.find((g) => g.status === status)?._count ?? 0;
   return {
     sold: groups.reduce((sum, g) => sum + g._count, 0),
     usedOnBooks: count("APPLIED"),
-    lapsed: lapsed._count ?? 0,
+    lapsed: count("LAPSED"),
     refunded: count("REFUNDED"),
-    revenue: groups
-      .filter((g) => g.status !== "REFUNDED")
-      .reduce((sum, g) => sum.plus(g._sum.fee ?? 0), new Prisma.Decimal(0)),
-    lifetimeRevenue: lifetime._sum.fee ?? new Prisma.Decimal(0),
   };
 }
 
-function addFeeRevenue(
-  buckets: { currency: string; total: string; orderCount: number; averageOrderValue?: string }[],
-  fees: Prisma.Decimal
-): void {
-  if (fees.lte(0)) return;
-  const inr = buckets.find((b) => b.currency === "INR");
-  if (inr) {
-    inr.total = fees.plus(inr.total).toFixed(2);
-  } else {
-    buckets.push({ currency: "INR", total: fees.toFixed(2), orderCount: 0, averageOrderValue: "0.00" });
-  }
+/** One bucket set for the response: counts as numbers, money as fixed-2 strings. */
+function previewBucketsOut(buckets: PreviewMoneyBuckets) {
+  return {
+    held: { count: buckets.held.count, amount: toMoneyString(buckets.held.amount) },
+    used: { count: buckets.used.count, amount: toMoneyString(buckets.used.amount) },
+    taxable: {
+      count: buckets.taxable.count,
+      amount: toMoneyString(buckets.taxable.amount),
+      taxableValue: toMoneyString(buckets.taxable.taxableValue),
+      gst: toMoneyString(buckets.taxable.gst),
+    },
+    refunded: {
+      count: buckets.refunded.count,
+      amount: toMoneyString(buckets.refunded.amount),
+    },
+    refundPending: {
+      count: buckets.refundPending.count,
+      amount: toMoneyString(buckets.refundPending.amount),
+    },
+    lostDispute: {
+      count: buckets.lostDispute.count,
+      amount: toMoneyString(buckets.lostDispute.amount),
+    },
+  };
 }
 
 export async function getStatsSummary(range: StatsRange) {
@@ -377,7 +379,7 @@ export async function getStatsSummary(range: StatsRange) {
     prisma.order.groupBy({
       by: ["currency"],
       where: paidInRange,
-      _sum: { amount: true, refundedAmount: true },
+      _sum: { amount: true, refundedAmount: true, previewAdvance: true },
       _count: true,
     }),
 
@@ -386,7 +388,7 @@ export async function getStatsSummary(range: StatsRange) {
     prisma.order.groupBy({
       by: ["currency"],
       where: paidEver,
-      _sum: { amount: true, refundedAmount: true },
+      _sum: { amount: true, refundedAmount: true, previewAdvance: true },
       _count: true,
     }),
 
@@ -495,7 +497,10 @@ export async function getStatsSummary(range: StatsRange) {
     orNull(countRefundAttention(now)),
   ]);
 
-  const previews = await getPaidPreviewStats(since);
+  const [previews, previewMoney] = await Promise.all([
+    getPaidPreviewStats(since),
+    getPaidPreviewMoney(since),
+  ]);
 
   // --- Revenue, per currency -----------------------------------------------
   //
@@ -503,9 +508,10 @@ export async function getStatsSummary(range: StatsRange) {
   // the totals do. A currency group only exists here if it has at least one
   // row, so the divisor can never be zero - the guard is defence in depth.
   const revenue: RevenueBucket[] = revenueGroups.map((group) => {
-    const total = (group._sum.amount ?? new Prisma.Decimal(0)).minus(
-      group._sum.refundedAmount ?? 0
-    );
+    // Book sales: what was charged, less refunds, plus the preview fee already paid for the book.
+    const total = (group._sum.amount ?? new Prisma.Decimal(0))
+      .minus(group._sum.refundedAmount ?? 0)
+      .plus(group._sum.previewAdvance ?? 0);
     const orderCount = group._count;
 
     return {
@@ -524,15 +530,24 @@ export async function getStatsSummary(range: StatsRange) {
   const lifetime = lifetimeGroups.map((group) => ({
     currency: group.currency,
     total: toMoneyString(
-      (group._sum.amount ?? new Prisma.Decimal(0)).minus(group._sum.refundedAmount ?? 0)
+      (group._sum.amount ?? new Prisma.Decimal(0))
+        .minus(group._sum.refundedAmount ?? 0)
+        .plus(group._sum.previewAdvance ?? 0)
     ),
     orderCount: group._count,
   }));
 
-  // Paid preview fees are revenue of their own, in rupees. Refunded ones are left out. They add
-  // to the totals, never to the order counts or the average order value.
-  addFeeRevenue(revenue, previews.revenue);
-  addFeeRevenue(lifetime, previews.lifetimeRevenue);
+  // Fees are not in these totals: a fee used on a book is inside its book value, the rest is
+  // reported apart under paidPreviews.money.
+  const lifetimeInr = lifetimeGroups.find((g) => g.currency === "INR");
+  const reconciliation = buildReconciliation({
+    orderCash: lifetimeInr?._sum.amount ?? new Prisma.Decimal(0),
+    orderRefunds: lifetimeInr?._sum.refundedAmount ?? new Prisma.Decimal(0),
+    bookSales: new Prisma.Decimal(
+      lifetime.find((b) => b.currency === "INR")?.total ?? 0
+    ),
+    lifetime: previewMoney.lifetime,
+  });
 
   // --- Pipeline snapshot ---------------------------------------------------
   //
@@ -571,8 +586,19 @@ export async function getStatsSummary(range: StatsRange) {
       usedOnBooks: previews.usedOnBooks,
       lapsed: previews.lapsed,
       refunded: previews.refunded,
-      revenue: toMoneyString(previews.revenue),
-      lifetimeRevenue: toMoneyString(previews.lifetimeRevenue),
+      money: {
+        range: previewBucketsOut(previewMoney.range),
+        lifetime: previewBucketsOut(previewMoney.lifetime),
+        nextHeldUntil: previewMoney.nextHeldUntil,
+        reconciliation: {
+          received: toMoneyString(reconciliation.received),
+          refunds: toMoneyString(reconciliation.refunds),
+          net: toMoneyString(reconciliation.net),
+          bookSales: toMoneyString(reconciliation.bookSales),
+          feesKept: toMoneyString(reconciliation.feesKept),
+          difference: toMoneyString(reconciliation.difference),
+        },
+      },
     },
 
     refunded: refundedGroups.map((group) => ({
@@ -662,7 +688,7 @@ export async function getStatsTimeseries(range: StatsRange) {
   // local timezone - so reading it back as a JS Date would re-shift it by
   // whatever the server happens to be set to. `to_char` sidesteps the driver's
   // date handling completely and hands back the exact string the chart needs.
-  // Orders, plus the paid preview fees kept (money only, no order count).
+  // Orders (book sales), plus the paid preview fees paid that day, shown apart.
   const previewSinceFilter = since
     ? Prisma.sql`AND p."paidAt" >= ${since}`
     : Prisma.empty;
@@ -672,12 +698,12 @@ export async function getStatsTimeseries(range: StatsRange) {
     FROM (
       SELECT
         to_char(
-          date_trunc(${truncUnit}, o."createdAt" AT TIME ZONE ${REPORTING_TIMEZONE}),
+          date_trunc(${truncUnit}, (o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE ${REPORTING_TIMEZONE}),
           'YYYY-MM-DD'
         )               AS "bucket",
         o.currency      AS "currency",
         1               AS "orders",
-        o.amount - o."refundedAmount" AS "revenue",
+        o.amount - o."refundedAmount" + o."previewAdvance" AS "revenue",
         0               AS "previewFees"
       FROM orders o
       WHERE ${revenueStatusFilter}
@@ -691,7 +717,7 @@ export async function getStatsTimeseries(range: StatsRange) {
         ),
         'INR',
         0,
-        p.fee,
+        0,
         p.fee
       FROM paid_previews p
       WHERE p."paidAt" IS NOT NULL AND p.status::text <> 'REFUNDED'
@@ -739,7 +765,7 @@ export async function getStatsTimeseries(range: StatsRange) {
         currency,
         orders: row?.orders ?? 0,
         revenue: toMoneyString(row?.revenue),
-        // The part of `revenue` that is paid preview fees.
+        // Fees paid that day, refunded ones left out. Not part of `revenue`.
         previewFees: toMoneyString(row?.previewFees),
       };
     })

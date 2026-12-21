@@ -830,7 +830,16 @@ export async function loadPreviewInvoice(paidPreviewId: string) {
   if (row.status !== "LAPSED" || !row.invoiceNumber || !row.invoiceIssuedAt) {
     throw new ConflictError("There is no invoice for this preview fee.");
   }
-  return { ...row, invoiceNumber: row.invoiceNumber, invoiceIssuedAt: row.invoiceIssuedAt };
+  // A buyer who gave no delivery details is billed under the name of the account.
+  const accountName = row.buyerName
+    ? null
+    : (await prisma.user.findUnique({ where: { id: row.userId }, select: { name: true } }))?.name;
+  return {
+    ...row,
+    buyerName: row.buyerName || accountName || null,
+    invoiceNumber: row.invoiceNumber,
+    invoiceIssuedAt: row.invoiceIssuedAt,
+  };
 }
 
 export type PreviewInvoiceData = Awaited<ReturnType<typeof loadPreviewInvoice>>;
@@ -850,6 +859,13 @@ export function previewInvoiceLines(data: PreviewInvoiceData) {
   }
   amounts.push(["Total", formatRupees(data.fee)]);
   return { title, seller, amounts };
+}
+
+/** The place of supply line. An unknown state is taxed as the seller's state, and says so. */
+export function previewPlaceOfSupply(buyerState: string | null): string {
+  return buyerState?.trim()
+    ? `Place of Supply: ${buyerState.trim()}`
+    : "Place of Supply: not given (treated as Uttar Pradesh)";
 }
 
 export async function renderPreviewInvoicePdf(data: PreviewInvoiceData): Promise<Uint8Array> {
@@ -880,7 +896,7 @@ export async function renderPreviewInvoicePdf(data: PreviewInvoiceData): Promise
   write(`Date of Issue: ${formatIssueDate(data.invoiceIssuedAt)}`, regular);
   if (data.paidAt) write(`Payment received: ${formatIssueDate(data.paidAt)}`, regular);
   if (data.buyerName) write(`Billed To: ${data.buyerName}`, regular);
-  if (data.buyerState) write(`Place of Supply: ${data.buyerState}`, regular);
+  write(previewPlaceOfSupply(data.buyerState), regular);
   y += LINE_GAP;
   write(`Online preview of the personalised book "${bookTitle}"`, bold);
   if (data.invoiceGstin && data.invoiceSacCode) write(`SAC: ${data.invoiceSacCode}`, regular);

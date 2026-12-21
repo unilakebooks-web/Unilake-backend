@@ -5,6 +5,7 @@ import { config } from "../config/env.js";
 import { RESERVATION_WINDOW_MINUTES } from "../config/coupon.js";
 import { PAID_PREVIEW_VALID_DAYS } from "../config/paidPreview.js";
 import { plainAmount } from "../utils/paidPreview.js";
+import type { Prisma } from "../generated/prisma/client.js";
 
 // ============================================================
 // NOTIFICATION SERVICE - Layer 3
@@ -1157,11 +1158,35 @@ export function renderPreviewReminderEmail(args: {
   childName: string | null;
   keptUntil: Date;
   stopUrl: string;
+  /** The reminder: 1, 7 or 25 days after the payment. */
+  day: number;
+  fee: Prisma.Decimal;
+  softcoverOff: Prisma.Decimal;
+  hardcoverOff: Prisma.Decimal;
 }): { subject: string; html: string } {
   const until = args.keptUntil.toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata" });
+  const daysLeft = Math.max(PAID_PREVIEW_VALID_DAYS - args.day, 0);
+  const fee = `₹${plainAmount(args.fee)}`;
+  const left = `${daysLeft} ${daysLeft === 1 ? "day" : "days"}`;
+  const [subject, lead] =
+    args.day <= 1
+      ? [
+          `${Kids(args.childName)} book: your ${fee} preview fee comes off the price`,
+          `Thank you for buying the preview of ${kids(args.childName)} personalized book. When you buy the book, the ${fee} you paid is taken off the price. You have ${left} left.`,
+        ]
+      : args.day < 25
+        ? [
+            `${left} left to use your ${fee} preview fee`,
+            `${kids(args.childName)} personalized book is still waiting. You have ${left} left to buy it with your ${fee} preview fee taken off.`,
+          ]
+        : [
+            `Only ${left} left to use your ${fee} preview fee`,
+            `This is the last reminder: ${kids(args.childName)} personalized book can still be bought with your ${fee} preview fee taken off, but you have only ${left} left.`,
+          ];
   const body = [
     "<p>Hi,</p>",
-    `<p>The preview you bought of ${escapeHtml(kids(args.childName))} personalized book is waiting. The fee you paid comes off the price when you buy the book, until ${escapeHtml(until)}.</p>`,
+    `<p>${escapeHtml(lead)}</p>`,
+    `<p>It takes ₹${escapeHtml(plainAmount(args.softcoverOff))} off the softcover or ₹${escapeHtml(plainAmount(args.hardcoverOff))} off the hardcover, including the fee you paid, until ${escapeHtml(until)}.</p>`,
     renderButton(previewUrl(args.sessionId), "Buy the Book"),
     renderSignOff("Cheers,"),
     renderReminderFooterLine(
@@ -1170,24 +1195,27 @@ export function renderPreviewReminderEmail(args: {
       args.stopUrl
     ),
   ].join("\n    ");
-  return {
-    subject: cleanSubject(`${Kids(args.childName)} book is waiting for you`),
-    html: renderEmailShell(body),
-  };
+  return { subject: cleanSubject(subject), html: renderEmailShell(body) };
 }
 
 export function renderPreviewInvoiceEmail(args: {
   childName: string | null;
   invoiceNumber: string;
+  fee: Prisma.Decimal;
+  /** True for a tax invoice, false for a receipt without GSTIN. */
+  taxed: boolean;
 }): { subject: string; html: string } {
+  const document = args.taxed ? "tax invoice" : "receipt";
   const body = [
     "<p>Hi,</p>",
-    `<p>The ${PAID_PREVIEW_VALID_DAYS} days to buy ${escapeHtml(kids(args.childName))} personalized book with your preview fee have ended. The document for the fee you paid is attached.</p>`,
+    `<p>Attached is the ${document} for the preview fee of <strong>₹${escapeHtml(plainAmount(args.fee))}</strong> you paid for ${escapeHtml(kids(args.childName))} personalized book. We are sending it because the book was not bought within ${PAID_PREVIEW_VALID_DAYS} days.</p>`,
     `<p>Reference: ${escapeHtml(args.invoiceNumber)}</p>`,
     renderSignOff("Regards,"),
   ].join("\n    ");
   return {
-    subject: cleanSubject("Your Unilake preview fee"),
+    subject: cleanSubject(
+      args.taxed ? "Your tax invoice for the preview fee" : "Your receipt for the preview fee"
+    ),
     html: renderEmailShell(body),
   };
 }
@@ -1254,8 +1282,8 @@ export async function notifyPreviewFeeReceived(paidPreviewId: string): Promise<N
   const until = row.expiresAt.toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata" });
   const body = [
     "<p>Hi,</p>",
-    `<p>We received your preview fee of <strong>Rs ${escapeHtml(plainAmount(row.fee))}</strong>. You can now see ${row.pageIds.length} more pages of ${escapeHtml(kids(row.orderSession.childName))} personalized book. They appear as they are made.</p>`,
-    `<p>When you buy the book, Rs ${escapeHtml(plainAmount(row.softcoverAdjustment))} is taken off the softcover or Rs ${escapeHtml(plainAmount(row.hardcoverAdjustment))} off the hardcover, including the fee you paid. This is valid until <strong>${escapeHtml(until)}</strong>.</p>`,
+    `<p>We received your preview fee of <strong>₹${escapeHtml(plainAmount(row.fee))}</strong>. You can now see ${row.pageIds.length} more pages of ${escapeHtml(kids(row.orderSession.childName))} personalized book. They appear as they are made.</p>`,
+    `<p>When you buy the book, ₹${escapeHtml(plainAmount(row.softcoverAdjustment))} is taken off the softcover or ₹${escapeHtml(plainAmount(row.hardcoverAdjustment))} off the hardcover, including the fee you paid. This is valid until <strong>${escapeHtml(until)}</strong>.</p>`,
     renderButton(previewUrl(row.orderSession.id), "See the Pages"),
     renderSignOff("Cheers,"),
   ].join("\n    ");

@@ -9,6 +9,7 @@ const db = vi.hoisted(() => ({
     updateMany: vi.fn(),
     update: vi.fn(),
   },
+  paidPreviewRefund: { findUnique: vi.fn(async () => null) },
   pageVersion: { count: vi.fn() },
   user: { findUnique: vi.fn() },
   webhookEvent: { updateMany: vi.fn() },

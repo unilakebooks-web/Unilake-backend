@@ -173,3 +173,60 @@ export function declaredValue(order: {
 }): number {
   return Number(order.amount) + Number(order.previewAdvance ?? 0);
 }
+
+/** A purchase refunded in full and paid out: not lost in a dispute, no refund still open or failed. */
+export const rebuyGuard: Prisma.PaidPreviewWhereInput = {
+  status: "REFUNDED",
+  // No dispute, or one that is over without being lost: reopening never wipes an open dispute.
+  OR: [{ disputeStatus: null }, { disputeStatus: { in: ["won", "closed"] } }],
+  refunds: { some: {}, none: { status: { not: "PROCESSED" } } },
+};
+
+/**
+ * The state of the refund of the fee payment of a refunded purchase. Only the refund of that
+ * payment counts: an earlier refund (before the purchase was bought again) or a refund of an
+ * extra payment says nothing about it. PENDING is accepted by the payment provider and not yet
+ * paid out; DONE is paid out.
+ */
+export function feeRefundState(row: {
+  razorpayPaymentId: string | null;
+  disputeStatus: string | null;
+  refunds: { razorpayPaymentId: string; status: string }[];
+}): "DONE" | "PENDING" | "LOST_DISPUTE" | "FAILED" | "WAITING" {
+  const own = row.refunds.filter((r) => r.razorpayPaymentId === row.razorpayPaymentId);
+  if (own.some((r) => r.status === "PROCESSED")) return "DONE";
+  if (own.some((r) => r.status === "PENDING")) return "PENDING";
+  if (row.disputeStatus === "lost") return "LOST_DISPUTE";
+  return own.some((r) => r.status === "FAILED") ? "FAILED" : "WAITING";
+}
+
+// -- Retry of a failed fee refund ------------------------------------------------
+// A retry is written on the refund row itself, in its failure note, so it survives a restart and
+// every reader of the row (the sweep, the customer page, staff) sees the same thing. No column.
+
+const RETRY_NOTE = /^Retry asked for on (\S+) \(earlier refund (\S+)\)\./;
+
+/** The note staff and the sweep read: when the retry was asked for and which refund it replaces. */
+export const retryNote = (askedAt: Date, previousRefundId: string | null) =>
+  `Retry asked for on ${askedAt.toISOString()} (earlier refund ${previousRefundId ?? "unknown"}).`;
+
+export const isRetryNote = (note: string | null | undefined): boolean =>
+  !!note && RETRY_NOTE.test(note);
+
+/** The retry note at the start of a failure note, if there is one. */
+export const retryNoteOf = (note: string | null | undefined): string | null =>
+  note?.match(RETRY_NOTE)?.[0] ?? null;
+
+/** True for a row that staff sent again: it must be sent with retry rules, not as a first send. */
+export const isRetryRow = (row: {
+  status: string;
+  razorpayRefundId: string | null;
+  failureReason: string | null;
+}): boolean => isRetryNote(row.failureReason) || (row.status === "REQUESTED" && !!row.razorpayRefundId);
+
+/** When the customer's refund was really started: the retry time after a retry, else the request. */
+export function refundStartedAt(row: { createdAt: Date; failureReason: string | null }): Date {
+  const asked = row.failureReason?.match(RETRY_NOTE)?.[1];
+  const date = asked ? new Date(asked) : null;
+  return date && !Number.isNaN(date.getTime()) ? date : row.createdAt;
+}

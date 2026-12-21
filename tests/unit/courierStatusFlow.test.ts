@@ -5,7 +5,11 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const prismaMock = vi.hoisted(() => ({
-  paidPreview: { groupBy: vi.fn(async () => []), aggregate: vi.fn(async () => ({ _sum: { fee: null } })) },
+  paidPreview: {
+    groupBy: vi.fn(async () => []),
+    aggregate: vi.fn(async () => ({ _sum: { fee: null }, _min: { expiresAt: null } })),
+    findMany: vi.fn(async () => []),
+  },
   order: {
     findUnique: vi.fn(),
     findFirst: vi.fn(),

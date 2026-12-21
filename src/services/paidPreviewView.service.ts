@@ -5,7 +5,13 @@
 import type { PaidPreview } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
 import { MAX_PREVIEW_PAGE_RETRIES } from "../config/paidPreview.js";
-import { bookIsPaid, canReceivePreview } from "../utils/paidPreview.js";
+import {
+  bookIsPaid,
+  canReceivePreview,
+  feeRefundState,
+  rebuyGuard,
+  refundStartedAt,
+} from "../utils/paidPreview.js";
 import {
   findMovableCredit,
   findUsableCredit,
@@ -79,6 +85,41 @@ async function paidForOf(
 }
 
 /**
+ * What a customer is told about a refunded fee: whether the preview can be bought again (the same
+ * guard checkout uses, so the two cannot disagree) and, if not, where the refund stands.
+ */
+async function refundedPurchaseView(preview: PaidPreview) {
+  const [canBuyAgain, refunds] = await Promise.all([
+    prisma.paidPreview
+      .count({ where: { id: preview.id, ...rebuyGuard } })
+      .then((count) => count === 1),
+    prisma.paidPreviewRefund.findMany({
+      where: { paidPreviewId: preview.id },
+      select: { razorpayPaymentId: true, status: true, createdAt: true, failureReason: true },
+    }),
+  ]);
+  const state = feeRefundState({ ...preview, refunds });
+  const own = refunds.find((r) => r.razorpayPaymentId === preview.razorpayPaymentId);
+  return {
+    canBuyAgain,
+    refund: {
+      // PAID_OUT, ON_ITS_WAY (asked for or accepted), LOOKING_INTO (failed: staff follow it, no
+      // date is promised) or LOST.
+      state:
+        state === "DONE"
+          ? ("PAID_OUT" as const)
+          : state === "LOST_DISPUTE"
+            ? ("LOST" as const)
+            : state === "FAILED"
+              ? ("LOOKING_INTO" as const)
+              : ("ON_ITS_WAY" as const),
+      // After a retry the time of the retry, so the days to wait count from the real start.
+      startedAt: own ? refundStartedAt(own) : preview.refundedAt,
+    },
+  };
+}
+
+/**
  * The preview fields of a session: its own purchase, the credit usable on its book and the pages
  * the purchase unlocks.
  */
@@ -110,6 +151,8 @@ export async function getSessionPreviewView(
       : null;
   const active =
     preview && preview.status !== "PENDING" && preview.status !== "REFUNDED";
+  const refundedView =
+    preview?.status === "REFUNDED" ? await refundedPurchaseView(preview) : null;
   return {
     paidPreview: preview
       ? {
@@ -122,6 +165,8 @@ export async function getSessionPreviewView(
             preview.status === "PAID" &&
             !paid &&
             retryablePages(preview.pageIds, versions).length > 0,
+          // Only on a refunded fee: whether it can be bought again, from the same rule as checkout.
+          ...(refundedView && refundedView),
         }
       : null,
     previewCredit: credit

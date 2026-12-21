@@ -38,6 +38,7 @@ import {
 import { failPageVersionIfFilesDeleted } from "../../services/pageVersionDeletionGuard.js";
 import { settlePreviewPageFailures } from "../../services/paidPreview.service.js";
 import { hidesPage } from "../../utils/paidPreview.js";
+import { isRecordGone } from "../../utils/prismaErrors.js";
 import { booksMovedFrom } from "../../services/paidPreviewView.service.js";
 
 type GeneratePageJobData = {
@@ -759,6 +760,15 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       "[SD Worker] Job complete"
     );
   } catch (err) {
+    // The row was deleted while the job ran (a failed page of a paid preview bought again is
+    // made new). Nothing is left to mark or to retry, so the job ends quietly.
+    if (isRecordGone(err)) {
+      logger.warn(
+        { jobId: job.id, pageVersionId },
+        "[SD Worker] PageVersion deleted while its job ran, dropping job"
+      );
+      return;
+    }
     // === ERROR PATH ===
     //
     // Mark FAILED with readable message, tell the browser, re-throw so
