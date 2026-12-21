@@ -55,8 +55,13 @@ import {
   renderCampaignEmail,
 } from "./campaignEmail.service.js";
 import { formatFrom, getSender, type Sender } from "./senderSetting.service.js";
-import { sweepNewsletterSignups } from "./newsletter.service.js";
+import {
+  sendMissingConfirmations,
+  sweepNewsletterSignups,
+} from "./newsletter.service.js";
+import { getWaitingReason } from "./broadcastWaiting.service.js";
 import { campaignBlocksSchema } from "../validators/campaign.schema.js";
+import { SCHEDULE_MAX_GROWTH } from "../config/newsletter.js";
 import { currentBirthMonthName } from "../utils/birthMonth.js";
 import type {
   CreateBroadcastInput,
@@ -244,10 +249,50 @@ export async function resolveAudience(
 
 // -- Segments (advertising email) -----------------------------
 
+/**
+ * The reads a segment needs, remembered for one request: the segment screen asks for every segment and both old
+ * audiences at once, and each of them needs the same opt-outs, consents, customers and known addresses.
+ */
+export class SegmentData {
+  private memo = new Map<string, Promise<unknown>>();
+  private known = new Map<string, Set<string>>();
+
+  private once<T>(key: string, load: () => Promise<T>): Promise<T> {
+    let hit = this.memo.get(key) as Promise<T> | undefined;
+    if (!hit) {
+      hit = load();
+      this.memo.set(key, hit);
+    }
+    return hit;
+  }
+  optedOut = () => this.once("optedOut", optedOutEmails);
+  consented = () => this.once("consented", consentedEmails);
+  customers = () => this.once("customers", customerEmails);
+  confirmed = () => this.once("confirmed", confirmedSubscriberEmails);
+  optedInUsers = () => this.once("optedInUsers", () => optedInUsersFrom(this));
+  boughtComic = (comicId: string) =>
+    this.once(`bought:${comicId}`, () => boughtComicEmails(comicId));
+
+  /** Every address known for these users; one read for the ones not seen yet. */
+  async knownFor(userIds: string[]): Promise<Map<string, Set<string>>> {
+    const missing = [...new Set(userIds)].filter((id) => !this.known.has(id));
+    if (missing.length > 0) {
+      const found = await knownAddressesByUser(prisma, missing);
+      for (const id of missing) this.known.set(id, found.get(id) ?? new Set());
+    }
+    return this.known;
+  }
+}
+
 /** Drops the opted out and the silenced, exactly as resolveAudience does, and returns the sorted addresses. */
-async function dropSilenced(people: Map<string, string>): Promise<string[]> {
-  const optedOut = await optedOutEmails();
-  const known = await knownAddressesByUser(prisma, [...new Set(people.values())]);
+async function dropSilenced(
+  people: Map<string, string>,
+  data: SegmentData
+): Promise<string[]> {
+  const [optedOut, known] = await Promise.all([
+    data.optedOut(),
+    data.knownFor([...people.values()]),
+  ]);
   const silenced = (userId: string) =>
     [...(known.get(userId) ?? [])].some((e) => optedOut.has(e));
   return [...people]
@@ -257,8 +302,8 @@ async function dropSilenced(people: Map<string, string>): Promise<string[]> {
 }
 
 /** Opted in people (checkout box or confirmed signup) who also have an account, by address. A signup without an account is not in it. */
-async function optedInUsers(): Promise<Map<string, string>> {
-  const people = await consentedEmails();
+async function optedInUsersFrom(data: SegmentData): Promise<Map<string, string>> {
+  const people = await data.consented();
   const result = new Map<string, string>();
   const withoutAccount: string[] = [];
   for (const [email, key] of people) {
@@ -304,9 +349,10 @@ async function boughtComicEmails(comicId: string): Promise<Map<string, string>> 
 
 /** Opted in people whose sessions match: `sessions` is the Prisma filter on their order sessions. */
 async function optedInWithSessions(
-  sessions: Prisma.OrderSessionListRelationFilter
+  sessions: Prisma.OrderSessionListRelationFilter,
+  data: SegmentData
 ): Promise<Map<string, string>> {
-  const people = await optedInUsers();
+  const people = await data.optedInUsers();
   if (people.size === 0) return new Map();
   const users = await prisma.user.findMany({
     where: { id: { in: [...new Set(people.values())] }, orderSessions: sessions },
@@ -318,38 +364,96 @@ async function optedInWithSessions(
 
 /**
  * Who a segment would reach right now. Every segment leaves out anyone who opted out, bounced or complained.
- * BIRTH_MONTH and PREVIEW_NOT_PAID read only opted in people; the birth month is the one the customer gave for the
- * book, used only for them and only where it was given.
+ * BIRTH_MONTH and PREVIEW_NOT_PAID read only people who ticked the marketing box or confirmed the newsletter;
+ * the birth month is the one the customer gave for the book, used only for them and only where it was given.
  */
 export async function resolveSegment(
   segment: BroadcastSegment,
   comicId: string | null,
-  now: Date = new Date()
+  now: Date = new Date(),
+  data: SegmentData = new SegmentData()
 ): Promise<string[]> {
   switch (segment) {
     case "CONFIRMED_SUBSCRIBERS":
-      return dropSilenced(await confirmedSubscriberEmails());
+      return dropSilenced(await data.confirmed(), data);
     case "CUSTOMERS":
-      return dropSilenced(await customerEmails());
+      return dropSilenced(await data.customers(), data);
     case "BOUGHT_COMIC":
-      return comicId ? dropSilenced(await boughtComicEmails(comicId)) : [];
+      return comicId ? dropSilenced(await data.boughtComic(comicId), data) : [];
     case "PREVIEW_NOT_PAID":
       return dropSilenced(
-        await optedInWithSessions({
-          some: { isSample: false },
-          none: {
-            isSample: false,
-            order: { is: { status: { in: CUSTOMER_ORDER_STATUSES } } },
+        await optedInWithSessions(
+          {
+            some: { isSample: false },
+            none: {
+              isSample: false,
+              order: { is: { status: { in: CUSTOMER_ORDER_STATUSES } } },
+            },
           },
-        })
+          data
+        ),
+        data
       );
     case "BIRTH_MONTH":
       return dropSilenced(
-        await optedInWithSessions({
-          some: { isSample: false, birthMonth: currentBirthMonthName(now) },
-        })
+        await optedInWithSessions(
+          { some: { isSample: false, birthMonth: currentBirthMonthName(now) } },
+          data
+        ),
+        data
       );
   }
+}
+
+/**
+ * The exact count of every segment and of both old audiences, for the segment screen, in one go: the shared reads
+ * are made once (the screen used to repeat them for every number).
+ */
+export async function getAllSegmentCounts(comicId: string | null, now: Date = new Date()) {
+  const data = new SegmentData();
+  const [consented, customers, confirmed, optedInUsers, bought] = await Promise.all([
+    data.consented(),
+    data.customers(),
+    data.confirmed(),
+    data.optedInUsers(),
+    comicId ? data.boughtComic(comicId) : Promise.resolve(null),
+    data.optedOut(),
+  ]);
+  await data.knownFor(
+    [consented, customers, confirmed, optedInUsers, bought ?? new Map<string, string>()].flatMap(
+      (m) => [...m.values()]
+    )
+  );
+  const all = new Map(consented);
+  for (const [email, userId] of customers) all.set(email, userId);
+  const [
+    confirmedCount,
+    customersCount,
+    previewNotPaid,
+    birthMonth,
+    boughtCount,
+    optedInOnly,
+    optedInAndCustomers,
+  ] = await Promise.all([
+    resolveSegment("CONFIRMED_SUBSCRIBERS", null, now, data),
+    resolveSegment("CUSTOMERS", null, now, data),
+    resolveSegment("PREVIEW_NOT_PAID", null, now, data),
+    resolveSegment("BIRTH_MONTH", null, now, data),
+    comicId ? resolveSegment("BOUGHT_COMIC", comicId, now, data) : Promise.resolve(null),
+    dropSilenced(consented, data),
+    dropSilenced(all, data),
+  ]);
+  return {
+    segments: {
+      CONFIRMED_SUBSCRIBERS: confirmedCount.length,
+      CUSTOMERS: customersCount.length,
+      PREVIEW_NOT_PAID: previewNotPaid.length,
+      BOUGHT_COMIC: boughtCount ? boughtCount.length : null,
+      BIRTH_MONTH: birthMonth.length,
+    },
+    optedInOnly: optedInOnly.length,
+    optedInAndCustomers: optedInAndCustomers.length,
+  };
 }
 
 /** Who a broadcast reaches: its segment when it has one, else its audience as before. */
@@ -412,6 +516,8 @@ export async function getBroadcast(id: string) {
       sent: count("SENT"),
       failed: count("FAILED"),
     },
+    // Why recipients are still waiting while it is SENDING (null when nothing holds them back).
+    waitingReason: await getWaitingReason(id),
   };
 }
 
@@ -1046,7 +1152,11 @@ export async function finalizeBroadcasts(now: Date): Promise<void> {
     ) {
       await prisma.broadcast.updateMany({
         where: { id: b.id, status: "SENDING" },
-        data: { status: "CANCELLED", finishedAt: now },
+        data: {
+          status: "CANCELLED",
+          finishedAt: now,
+          cancelReason: `Stopped: it could not finish within ${BROADCAST_AUTO_CANCEL_DAYS} days at the daily limits, so the people not yet mailed were left out.`,
+        },
       });
       logger.warn(
         { broadcastId: b.id },
@@ -1096,62 +1206,108 @@ export async function startDueScheduledBroadcasts(
   now: Date,
   settings: Awaited<ReturnType<typeof getReminderSettings>>
 ): Promise<number> {
-  const due = await prisma.broadcast.findMany({
-    where: { status: "SCHEDULED", scheduledAt: { lte: now } },
-    orderBy: { scheduledAt: "asc" },
-    take: 5,
-  });
   let started = 0;
-  for (const b of due) {
-    try {
-      const late =
-        b.scheduledAt !== null &&
-        now.getTime() - b.scheduledAt.getTime() > SCHEDULED_MAX_LATE_MS;
-      const emails = late ? [] : await resolveBroadcastRecipients(b, now);
-      const capacity = broadcastDailyCapacity(settings);
-      const tooLong =
-        capacity < 1 ||
-        Math.ceil(emails.length / capacity) > BROADCAST_AUTO_CANCEL_DAYS;
-      if (emails.length === 0 || tooLong) {
-        await prisma.broadcast.updateMany({
-          where: { id: b.id, status: "SCHEDULED" },
-          data: { status: "CANCELLED", finishedAt: now },
-        });
-        logger.warn(
-          { broadcastId: b.id, late, recipients: emails.length },
-          "[Broadcast] Scheduled broadcast cancelled instead of started"
-        );
-        continue;
-      }
-      const began = await prisma.$transaction(async (tx) => {
-        const { count } = await tx.broadcast.updateMany({
-          where: { id: b.id, status: "SCHEDULED" },
-          data: {
-            status: "SENDING",
-            sendStartedAt: now,
-            recipientCount: emails.length,
-          },
-        });
-        if (count === 0) return false;
-        await tx.broadcastRecipient.createMany({
-          data: emails.map((email) => ({ broadcastId: b.id, email })),
-          skipDuplicates: true,
-        });
-        return true;
-      }, BROADCAST_START_TRANSACTION_OPTIONS);
-      if (began) {
-        started += 1;
-        logger.info(
-          { broadcastId: b.id, recipients: emails.length },
-          "[Broadcast] Scheduled broadcast started"
+  try {
+    const due = await prisma.broadcast.findMany({
+      where: { status: "SCHEDULED", scheduledAt: { lte: now } },
+      orderBy: { scheduledAt: "asc" },
+      take: 5,
+    });
+    for (const b of due) {
+      try {
+        if (await startOneScheduled(b, now, settings)) started += 1;
+      } catch (err) {
+        // Stays SCHEDULED: the next run tries again.
+        logger.error(
+          { err, broadcastId: b.id },
+          "[Broadcast] Could not start a scheduled broadcast"
         );
       }
-    } catch (err) {
-      // Stays SCHEDULED: the next run tries again.
-      logger.error({ err, broadcastId: b.id }, "[Broadcast] Could not start a scheduled broadcast");
     }
+  } catch (err) {
+    // A database error here must not stop the rest of the sweep.
+    logger.error({ err }, "[Broadcast] Could not look for scheduled broadcasts");
   }
   return started;
+}
+
+/** Cancels a scheduled broadcast on the system's own decision and says why, in words the admin can read. */
+async function cancelScheduled(b: Broadcast, now: Date, reason: string) {
+  await prisma.broadcast.updateMany({
+    where: { id: b.id, status: "SCHEDULED" },
+    data: { status: "CANCELLED", finishedAt: now, cancelReason: reason },
+  });
+  logger.warn({ broadcastId: b.id }, `[Broadcast] Scheduled broadcast cancelled: ${reason}`);
+}
+
+async function startOneScheduled(
+  b: Broadcast,
+  now: Date,
+  settings: Awaited<ReturnType<typeof getReminderSettings>>
+): Promise<boolean> {
+  if (
+    b.scheduledAt !== null &&
+    now.getTime() - b.scheduledAt.getTime() > SCHEDULED_MAX_LATE_MS
+  ) {
+    await cancelScheduled(
+      b,
+      now,
+      "Not sent: it was due more than a day ago and could not be started then, so the offer may be out of date."
+    );
+    return false;
+  }
+  const emails = await resolveBroadcastRecipients(b, now);
+  const capacity = broadcastDailyCapacity(settings);
+  if (emails.length === 0) {
+    await cancelScheduled(b, now, "Not sent: there was nobody left to send it to when it was due.");
+    return false;
+  }
+  if (capacity < 1) {
+    await cancelScheduled(b, now, "Not sent: the daily budget leaves no room for broadcasts. Raise it on the Reminders tab and schedule it again.");
+    return false;
+  }
+  if (Math.ceil(emails.length / capacity) > BROADCAST_AUTO_CANCEL_DAYS) {
+    await cancelScheduled(
+      b,
+      now,
+      `Not sent: at the current limits (${capacity} a day) it could not finish within ${BROADCAST_AUTO_CANCEL_DAYS} days. Raise the daily budget on the Reminders tab and schedule it again.`
+    );
+    return false;
+  }
+  if (
+    b.approvedCount !== null &&
+    emails.length > b.approvedCount * (1 + SCHEDULE_MAX_GROWTH)
+  ) {
+    await cancelScheduled(
+      b,
+      now,
+      `Not sent: the audience grew from ${b.approvedCount} to ${emails.length} people since it was scheduled (more than ${SCHEDULE_MAX_GROWTH * 100} percent more). Check it and schedule it again.`
+    );
+    return false;
+  }
+  const began = await prisma.$transaction(async (tx) => {
+    const { count } = await tx.broadcast.updateMany({
+      where: { id: b.id, status: "SCHEDULED" },
+      data: {
+        status: "SENDING",
+        sendStartedAt: now,
+        recipientCount: emails.length,
+      },
+    });
+    if (count === 0) return false;
+    await tx.broadcastRecipient.createMany({
+      data: emails.map((email) => ({ broadcastId: b.id, email })),
+      skipDuplicates: true,
+    });
+    return true;
+  }, BROADCAST_START_TRANSACTION_OPTIONS);
+  if (began) {
+    logger.info(
+      { broadcastId: b.id, recipients: emails.length },
+      "[Broadcast] Scheduled broadcast started"
+    );
+  }
+  return began;
 }
 
 /** One run for the sweep. Returns how many were sent. Counts and housekeeping always run; sending needs the window. */
@@ -1165,6 +1321,10 @@ export async function sweepBroadcasts(
   // Housekeeping of the newsletter signups; a failure here must never stop the sending.
   await sweepNewsletterSignups(now).catch((err) =>
     logger.error({ err }, "[Newsletter] Signup housekeeping failed")
+  );
+  // Confirmation mails that had no budget (or failed) when the person signed up: sent from what the budget has left.
+  await sendMissingConfirmations(now).catch((err) =>
+    logger.error({ err }, "[Newsletter] Missing confirmation mails failed")
   );
 
   const settings = await getReminderSettings();

@@ -46,7 +46,7 @@ const feedbackBody = (extra: Record<string, unknown> = {}) => ({
 });
 
 function run(
-  form: "feedbackForm" | "contactForm",
+  form: "feedbackForm" | "contactForm" | "newsletterForm",
   body: Record<string, unknown>,
   ip = "1.2.3.4"
 ) {
@@ -247,5 +247,35 @@ describe("guardForm limits", () => {
     settings.usageLimitIpEnabled = true;
     const { next } = await run("feedbackForm", feedbackBody());
     expect(next).toHaveBeenCalledWith();
+  });
+
+  describe("the newsletter form", () => {
+    it("answers a bot that fills the hidden field exactly as a real signup, and never reaches the handler", async () => {
+      const { res, json, next } = await run("newsletterForm", {
+        email: "a@example.com",
+        sourcePage: "home-footer",
+        formAgeMs: 9000,
+        confirm_ref: "bot",
+      });
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(json).toHaveBeenCalledWith({ success: true, data: { status: "CHECK_YOUR_EMAIL" } });
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("answers a script that sends the form too fast the same way", async () => {
+      const { res, json, next } = await run("newsletterForm", {
+        email: "a@example.com",
+        sourcePage: "p",
+        formAgeMs: 50,
+      });
+      expect(res.status).toHaveBeenCalledWith(200);
+      expect(json.mock.calls[0]![0].data).toEqual({ status: "CHECK_YOUR_EMAIL" });
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it("lets a real signup through", async () => {
+      const { next } = await run("newsletterForm", { email: "a@example.com", sourcePage: "p", formAgeMs: 9000 });
+      expect(next).toHaveBeenCalledWith();
+    });
   });
 });

@@ -6,6 +6,7 @@ import {
   PREHEADER_MAX_CHARS,
 } from "../config/newsletter.js";
 import { validateBody } from "../middlewares/validateBody.js";
+import { validateBodyReadable } from "../middlewares/validateBodyReadable.js";
 import {
   createBroadcastSchema,
   updateBroadcastSchema,
@@ -146,9 +147,12 @@ export const updateCampaignSchema = z
 export const scheduleBroadcastSchema = z.object({
   scheduledAt: z.iso.datetime({
     offset: true,
-    message: "scheduledAt must be an ISO date-time",
+    message: "Enter a valid date and time",
   }),
-  confirmRecipientCount: z.number().int().min(1),
+  confirmRecipientCount: z
+    .number()
+    .int()
+    .min(1, "Enter the number of people you saw, at least 1"),
 });
 
 /** Keys that only the new layer knows: a PATCH carrying one is checked by updateCampaignSchema. */
@@ -169,9 +173,9 @@ const isCampaignCreate = (body: unknown): boolean =>
   typeof body === "object" && body !== null && "blocks" in body;
 
 const legacyCreate = validateBody(createBroadcastSchema);
-const campaignCreate = validateBody(createCampaignSchema);
+const campaignCreate = validateBodyReadable(createCampaignSchema);
 const legacyUpdate = validateBody(updateBroadcastSchema);
-const campaignUpdate = validateBody(updateCampaignSchema);
+const campaignUpdate = validateBodyReadable(updateCampaignSchema);
 
 export const validateCreateBroadcast = (
   req: Request,

@@ -4,9 +4,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const db = vi.hoisted(() => ({
   $executeRaw: vi.fn(),
+  $transaction: vi.fn(),
   newsletterSubscriber: {
     findUnique: vi.fn(),
-    upsert: vi.fn(),
+    findMany: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn(),
     updateMany: vi.fn(),
     deleteMany: vi.fn(),
   },
@@ -14,6 +17,7 @@ const db = vi.hoisted(() => ({
   systemConfig: { deleteMany: vi.fn() },
 }));
 const sendEmail = vi.hoisted(() => vi.fn());
+const used = vi.hoisted(() => vi.fn());
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: db }));
 vi.mock("../../src/lib/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -22,56 +26,122 @@ vi.mock("../../src/config/env.js", () => ({
   config: { frontendUrl: "https://shop.example.test" },
 }));
 vi.mock("../../src/lib/email.js", () => ({ sendEmail }));
+vi.mock("../../src/services/reminder.service.js", () => ({
+  countBudgetUsed: used,
+}));
+vi.mock("../../src/services/reminderSettings.service.js", () => ({
+  getReminderSettings: async () => ({ dailyBudget: 30, reminderReserve: 10 }),
+}));
 
 import {
   confirmSubscription,
   describeConfirmation,
   hashConfirmToken,
+  sendMissingConfirmations,
   subscribeToNewsletter,
   sweepNewsletterSignups,
 } from "../../src/services/newsletter.service.js";
 
 const NOW = new Date("2026-12-21T06:00:00Z");
+const TODAY = "2026-12-21";
 const input = { email: "maya@example.com", sourcePage: "home-footer" } as never;
 const GOOD = "A".repeat(32);
+const created = (over = {}) => ({
+  id: "s1",
+  email: "maya@example.com",
+  firstName: null,
+  status: "PENDING",
+  confirmSentAt: null,
+  confirmMailDay: null,
+  confirmMailCount: 0,
+  ...over,
+});
 
 beforeEach(() => {
   vi.resetAllMocks();
   db.newsletterSubscriber.findUnique.mockResolvedValue(null);
+  db.newsletterSubscriber.create.mockResolvedValue(created());
+  db.newsletterSubscriber.update.mockResolvedValue(created());
+  db.$transaction.mockImplementation(async (fn: (tx: unknown) => unknown) =>
+    fn(db)
+  );
   db.$executeRaw.mockResolvedValue(1);
+  used.mockResolvedValue({ reminders: 0, broadcast: 0, team: 0 }); // 20 spare of 30
   sendEmail.mockResolvedValue({ messageId: "m1" });
 });
 
+const sentToken = () =>
+  decodeURIComponent(
+    /t=([^"\s&]+)/.exec(sendEmail.mock.calls[0]![0].text)![1]!
+  );
+
 describe("subscribeToNewsletter", () => {
-  it("stores a pending signup with the wording version and a hashed token, and mails the confirm link", async () => {
+  it("stores the signup first, mails the confirm link, and only then stores the hash of its token", async () => {
     await subscribeToNewsletter(
       { ...(input as object), firstName: "Asha", ageBand: "3-5" } as never,
       NOW
     );
-    const call = db.newsletterSubscriber.upsert.mock.calls[0]![0];
-    expect(call.create).toMatchObject({
-      email: "maya@example.com",
-      firstName: "Asha",
-      ageBand: "3-5",
-      sourcePage: "home-footer",
-      wordingVersion: "newsletter-v1",
-    });
-    expect(call.create.status).toBeUndefined(); // the column default (PENDING) applies
-    expect(call.create.confirmExpiresAt).toEqual(
-      new Date("2026-12-28T06:00:00Z")
+    expect(db.newsletterSubscriber.create.mock.calls[0]![0].data).toMatchObject(
+      {
+        email: "maya@example.com",
+        firstName: "Asha",
+        ageBand: "3-5",
+        sourcePage: "home-footer",
+        wordingVersion: "newsletter-v1",
+        confirmExpiresAt: new Date("2026-12-28T06:00:00Z"),
+      }
     );
+    expect(
+      db.newsletterSubscriber.create.mock.calls[0]![0].data.confirmTokenHash
+    ).toBeUndefined();
     const mail = sendEmail.mock.calls[0]![0];
     expect(mail.to).toBe("maya@example.com");
-    const token = decodeURIComponent(/t=([^"\s&]+)/.exec(mail.text)![1]!);
-    expect(call.create.confirmTokenHash).toBe(hashConfirmToken(token));
-    expect(JSON.stringify(call)).not.toContain(token);
-    expect(mail.html).toContain("Hi Asha,");
+    const stored = db.newsletterSubscriber.updateMany.mock.calls[0]![0];
+    expect(stored.data.confirmTokenHash).toBe(hashConfirmToken(sentToken()));
+    expect(stored.data).toMatchObject({
+      confirmSentAt: NOW,
+      confirmMailDay: TODAY,
+      confirmMailCount: 1,
+    });
+    expect(JSON.stringify(db.newsletterSubscriber)).not.toContain(sentToken());
   });
 
-  it("does nothing for a confirmed address, a made-up local address, or one mailed a moment ago, and says nothing different", async () => {
+  it("books the mail in the day's budget under the shared lock", async () => {
+    await subscribeToNewsletter(input, NOW);
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+    expect(db.$executeRaw).toHaveBeenCalledTimes(2); // the lock, then the count
+  });
+
+  it("with no spare budget the signup is kept pending without a mail, and the answer is the same", async () => {
+    used.mockResolvedValue({ reminders: 0, broadcast: 0, team: 20 }); // budget 30, reserve 10, 20 used
+    await expect(subscribeToNewsletter(input, NOW)).resolves.toBeUndefined();
+    expect(db.newsletterSubscriber.create).toHaveBeenCalledTimes(1);
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(db.newsletterSubscriber.updateMany).not.toHaveBeenCalled();
+    expect(db.$executeRaw).toHaveBeenCalledTimes(1); // only the lock: nothing booked
+  });
+
+  it("reminders may use their reserve: spare is budget minus the larger of reserve and reminders used", async () => {
+    used.mockResolvedValue({ reminders: 25, broadcast: 0, team: 0 }); // 30 - 25 = 5 spare
+    await subscribeToNewsletter(input, NOW);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    used.mockResolvedValue({ reminders: 25, broadcast: 3, team: 2 }); // 0 spare
+    sendEmail.mockClear();
+    await subscribeToNewsletter(input, NOW);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("a failed send keeps the signup without a link, counts as a try, and answers normally", async () => {
+    sendEmail.mockRejectedValue(new Error("refused"));
+    await expect(subscribeToNewsletter(input, NOW)).resolves.toBeUndefined();
+    const call = db.newsletterSubscriber.updateMany.mock.calls[0]![0];
+    expect(call.data).toEqual({ confirmMailDay: TODAY, confirmMailCount: 1 });
+    expect(call.data.confirmTokenHash).toBeUndefined();
+  });
+
+  it("does nothing for a confirmed address or a made-up local address", async () => {
     db.newsletterSubscriber.findUnique.mockResolvedValue({
       status: "CONFIRMED",
-      confirmSentAt: null,
     });
     await expect(subscribeToNewsletter(input, NOW)).resolves.toBeUndefined();
     await expect(
@@ -80,39 +150,152 @@ describe("subscribeToNewsletter", () => {
         NOW
       )
     ).resolves.toBeUndefined();
-    db.newsletterSubscriber.findUnique.mockResolvedValue({
-      status: "PENDING",
-      confirmSentAt: new Date(NOW.getTime() - 60_000),
-    });
-    await expect(subscribeToNewsletter(input, NOW)).resolves.toBeUndefined();
     expect(sendEmail).not.toHaveBeenCalled();
-    expect(db.newsletterSubscriber.upsert).not.toHaveBeenCalled();
+    expect(db.newsletterSubscriber.create).not.toHaveBeenCalled();
   });
 
-  it("sends a new link after the gap, and keeps an unsubscribed or suppressed status until the confirmation", async () => {
-    db.newsletterSubscriber.findUnique.mockResolvedValue({
-      status: "SUPPRESSED",
-      confirmSentAt: new Date(NOW.getTime() - 11 * 60_000),
-    });
-    await subscribeToNewsletter(input, NOW);
+  it("keeps a valid pending link and the stored details when the same address signs up again; no new link until a mail has gone", async () => {
+    db.newsletterSubscriber.findUnique.mockResolvedValue(
+      created({
+        confirmTokenHash: "oldhash",
+        confirmExpiresAt: new Date(NOW.getTime() + 86_400_000),
+        confirmSentAt: new Date(NOW.getTime() - 30 * 60_000),
+      })
+    );
+    await subscribeToNewsletter(
+      {
+        email: "maya@example.com",
+        sourcePage: "other-page",
+        firstName: "Other",
+      } as never,
+      NOW
+    );
+    expect(db.newsletterSubscriber.update).not.toHaveBeenCalled();
+    // A new mail may go (30 minutes since the last): the old hash is replaced only by this successful send.
     expect(sendEmail).toHaveBeenCalledTimes(1);
+    sendEmail.mockClear();
+    db.newsletterSubscriber.updateMany.mockClear();
+    sendEmail.mockRejectedValue(new Error("down"));
+    await subscribeToNewsletter(input, NOW);
     expect(
-      db.newsletterSubscriber.upsert.mock.calls[0]![0].update.status
+      db.newsletterSubscriber.updateMany.mock.calls[0]![0].data.confirmTokenHash
     ).toBeUndefined();
   });
 
-  it("keeps the signup but sends no mail once today's confirmation limit is reached", async () => {
-    db.$executeRaw.mockResolvedValue(0);
-    await expect(subscribeToNewsletter(input, NOW)).resolves.toBeUndefined();
-    expect(db.newsletterSubscriber.upsert).toHaveBeenCalledTimes(1);
-    expect(sendEmail).not.toHaveBeenCalled();
-    expect(db.newsletterSubscriber.updateMany).not.toHaveBeenCalled();
+  it("takes the new details when the row holds no valid link (expired or never mailed)", async () => {
+    db.newsletterSubscriber.findUnique.mockResolvedValue(
+      created({ confirmTokenHash: null, confirmExpiresAt: null })
+    );
+    await subscribeToNewsletter(
+      { ...(input as object), sourcePage: "blog", firstName: "Asha" } as never,
+      NOW
+    );
+    expect(db.newsletterSubscriber.update.mock.calls[0]![0].data).toMatchObject(
+      { sourcePage: "blog", firstName: "Asha" }
+    );
+    expect(
+      db.newsletterSubscriber.update.mock.calls[0]![0].data.status
+    ).toBeUndefined();
   });
 
-  it("answers normally when the mail fails (the development guard, the provider), and does not mark it sent", async () => {
-    sendEmail.mockRejectedValue(new Error("refused"));
-    await expect(subscribeToNewsletter(input, NOW)).resolves.toBeUndefined();
-    expect(db.newsletterSubscriber.updateMany).not.toHaveBeenCalled();
+  it("sends at most one mail every 10 minutes and 3 a day to one address", async () => {
+    db.newsletterSubscriber.findUnique.mockResolvedValue(
+      created({
+        confirmTokenHash: "h",
+        confirmExpiresAt: new Date(NOW.getTime() + 1e9),
+        confirmSentAt: new Date(NOW.getTime() - 60_000),
+      })
+    );
+    await subscribeToNewsletter(input, NOW);
+    expect(sendEmail).not.toHaveBeenCalled();
+    db.newsletterSubscriber.findUnique.mockResolvedValue(
+      created({
+        confirmTokenHash: "h",
+        confirmExpiresAt: new Date(NOW.getTime() + 1e9),
+        confirmSentAt: new Date(NOW.getTime() - 3 * 3600_000),
+        confirmMailDay: TODAY,
+        confirmMailCount: 3,
+      })
+    );
+    await subscribeToNewsletter(input, NOW);
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(db.$transaction).not.toHaveBeenCalled(); // refused before the budget is touched
+    // the next day the count starts again
+    db.newsletterSubscriber.findUnique.mockResolvedValue(
+      created({
+        confirmTokenHash: "h",
+        confirmExpiresAt: new Date(NOW.getTime() + 1e9),
+        confirmSentAt: new Date(NOW.getTime() - 20 * 3600_000),
+        confirmMailDay: "2026-12-20",
+        confirmMailCount: 3,
+      })
+    );
+    await subscribeToNewsletter(input, NOW);
+    expect(sendEmail).toHaveBeenCalledTimes(1);
+    expect(
+      db.newsletterSubscriber.updateMany.mock.calls[0]![0].data.confirmMailCount
+    ).toBe(1);
+  });
+
+  it("an address that fails keeps counting tries, so it stops after 3 and does not use the budget again and again", async () => {
+    sendEmail.mockRejectedValue(new Error("bad address"));
+    db.newsletterSubscriber.findUnique.mockResolvedValue(
+      created({ confirmMailDay: TODAY, confirmMailCount: 2 })
+    );
+    db.newsletterSubscriber.update.mockResolvedValue(
+      created({ confirmMailDay: TODAY, confirmMailCount: 2 })
+    );
+    await subscribeToNewsletter(input, NOW);
+    expect(
+      db.newsletterSubscriber.updateMany.mock.calls[0]![0].data.confirmMailCount
+    ).toBe(3);
+    db.newsletterSubscriber.update.mockResolvedValue(
+      created({ confirmMailDay: TODAY, confirmMailCount: 3 })
+    );
+    sendEmail.mockClear();
+    await subscribeToNewsletter(input, NOW);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+});
+
+describe("sendMissingConfirmations", () => {
+  it("mails signups without a link, oldest first, and asks only for those still within their 7 days", async () => {
+    db.newsletterSubscriber.findMany.mockResolvedValue([
+      created({ id: "a", email: "a@example.com" }),
+      created({ id: "b", email: "b@example.com" }),
+    ]);
+    expect(await sendMissingConfirmations(NOW)).toBe(2);
+    const q = db.newsletterSubscriber.findMany.mock.calls[0]![0];
+    expect(q.where).toEqual({
+      status: { not: "CONFIRMED" },
+      confirmTokenHash: null,
+      confirmExpiresAt: { gt: NOW },
+    });
+    expect(q.orderBy).toEqual([{ createdAt: "asc" }, { id: "asc" }]);
+    expect(sendEmail.mock.calls.map((c) => c[0].to)).toEqual([
+      "a@example.com",
+      "b@example.com",
+    ]);
+  });
+
+  it("stops at the first run without spare budget", async () => {
+    used.mockResolvedValue({ reminders: 0, broadcast: 0, team: 20 });
+    db.newsletterSubscriber.findMany.mockResolvedValue([
+      created({ id: "a" }),
+      created({ id: "b" }),
+    ]);
+    expect(await sendMissingConfirmations(NOW)).toBe(0);
+    expect(db.$transaction).toHaveBeenCalledTimes(1);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+
+  it("goes on past an address that cannot be mailed", async () => {
+    sendEmail.mockRejectedValueOnce(new Error("refused"));
+    db.newsletterSubscriber.findMany.mockResolvedValue([
+      created({ id: "a" }),
+      created({ id: "b", email: "b@example.com" }),
+    ]);
+    expect(await sendMissingConfirmations(NOW)).toBe(1);
   });
 });
 
@@ -151,8 +334,18 @@ describe("confirm link", () => {
     expect(db.newsletterSubscriber.updateMany).not.toHaveBeenCalled();
   });
 
+  it("deletes the opt-out only when the guarded update matched exactly one row", async () => {
+    db.newsletterSubscriber.findUnique.mockResolvedValue(row());
+    db.newsletterSubscriber.updateMany.mockResolvedValue({ count: 0 });
+    await expect(confirmSubscription(GOOD, NOW)).rejects.toMatchObject({
+      statusCode: 404,
+    });
+    expect(db.emailOptOut.deleteMany).not.toHaveBeenCalled();
+  });
+
   it("confirming records the consent time, clears an earlier opt-out and is guarded on status and expiry", async () => {
     db.newsletterSubscriber.findUnique.mockResolvedValue(row());
+    db.newsletterSubscriber.updateMany.mockResolvedValue({ count: 1 });
     expect(await confirmSubscription(GOOD, NOW)).toEqual({ confirmed: true });
     const call = db.newsletterSubscriber.updateMany.mock.calls[0]![0];
     expect(call.where).toEqual({

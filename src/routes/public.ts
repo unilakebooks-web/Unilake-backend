@@ -59,6 +59,7 @@ import {
   subscribeHandler,
 } from "../controllers/newsletter.controller.js";
 import { subscribeSchema } from "../validators/newsletter.schema.js";
+import { validateBodyReadable } from "../middlewares/validateBodyReadable.js";
 const router = Router();
 
 // This will give the public comic
@@ -171,7 +172,7 @@ router.post("/email/unsubscribe/:token", applyUnsubscribeHandler);
 
 // newsletter signup (double opt-in): the form only asks for a confirmation mail and always answers the same; GET describes the
 // confirm link, POST confirms. The click route is the redirect behind every button in a campaign mail.
-router.post("/newsletter/subscribe", validateBody(subscribeSchema), guardForm("newsletterForm"), subscribeHandler);
+router.post("/newsletter/subscribe", validateBodyReadable(subscribeSchema), guardForm("newsletterForm"), subscribeHandler);
 router.get("/newsletter/confirm/:token", describeConfirmationHandler);
 router.post("/newsletter/confirm/:token", confirmSubscriptionHandler);
 router.get("/email/click/:token", clickRedirectHandler);

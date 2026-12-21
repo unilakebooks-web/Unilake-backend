@@ -272,6 +272,7 @@ import {
   validateUpdateBroadcast,
 } from "../validators/campaign.schema.js";
 import { updateSenderSchema } from "../validators/sender.schema.js";
+import { validateBodyReadable } from "../middlewares/validateBodyReadable.js";
 import { updateSiteSettingSchema } from "../validators/siteSetting.schema.js";
 import {
   createGoogleReviewHandler,
@@ -839,7 +840,7 @@ router.get("/broadcasts/audience", getAudienceCountsHandler);
 // Advertising email: segment counts and the sender are registered before /broadcasts/:id for the same reason.
 router.get("/broadcasts/segments", getSegmentCountsHandler);
 router.get("/broadcasts/sender", getSenderSettingsHandler);
-router.put("/broadcasts/sender", validateBody(updateSenderSchema), updateSenderSettingsHandler);
+router.put("/broadcasts/sender", validateBodyReadable(updateSenderSchema), updateSenderSettingsHandler);
 router.post("/broadcasts", validateCreateBroadcast, createBroadcastOrCampaignHandler);
 router.get("/broadcasts/:id", getBroadcastHandler);
 router.patch("/broadcasts/:id", validateUpdateBroadcast, updateBroadcastOrCampaignHandler);
@@ -849,7 +850,7 @@ router.post("/broadcasts/:id/test", sendTestBroadcastHandler);
 router.post("/broadcasts/:id/test-send", sendTestBroadcastHandler);
 router.get("/broadcasts/:id/audience", getBroadcastAudienceHandler);
 router.get("/broadcasts/:id/stats", getBroadcastStatsHandler);
-router.post("/broadcasts/:id/schedule", validateBody(scheduleBroadcastSchema), scheduleBroadcastHandler);
+router.post("/broadcasts/:id/schedule", validateBodyReadable(scheduleBroadcastSchema), scheduleBroadcastHandler);
 router.post("/broadcasts/:id/duplicate", duplicateBroadcastHandler);
 router.post("/broadcasts/:id/send", validateBody(startBroadcastSchema), startBroadcastHandler);
 router.post("/broadcasts/:id/cancel", cancelBroadcastHandler);

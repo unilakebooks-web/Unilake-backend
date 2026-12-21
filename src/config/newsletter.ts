@@ -26,12 +26,18 @@ export const NEWSLETTER_CONFIRM_EXPIRY_MS =
 /** The same address gets a new confirmation mail at most this often, so a form cannot be used to mail someone over and over. */
 export const NEWSLETTER_CONFIRM_RESEND_GAP_MS = 10 * 60 * 1000;
 
+/** One address gets at most this many confirmation mails (tries) in an India day, besides the gap above. */
+export const NEWSLETTER_CONFIRM_PER_ADDRESS_DAILY = 3;
+
 /**
- * Confirmation mails sent in one India day. They are sent from the order sender and are counted in the same
- * daily budget as reminders and broadcasts (services/reminder.service.ts countBudgetUsed), so a flood of signups
- * cannot use up the day's mail. Past this the signup is kept and the person can ask again later.
+ * Signups the broadcast sweep mails a missing confirmation to in one run, oldest first. Confirmation mails are
+ * sent from the order sender and are counted in the same daily budget as reminders and broadcasts, but only
+ * from what the budget has left after the reminder reserve (like the team's mails), so they never starve either.
  */
-export const NEWSLETTER_CONFIRM_DAILY_CAP = 25;
+export const NEWSLETTER_CONFIRM_SWEEP_BATCH = 10;
+
+/** A scheduled broadcast whose audience grew by more than this share since the admin approved it is cancelled, not sent. */
+export const SCHEDULE_MAX_GROWTH = 0.25;
 export const NEWSLETTER_CONFIRM_KEY_PREFIX = "newsletter_confirm_count:";
 
 /** Domains whose mail we have verified with the email provider: a campaign may only be sent from one of these. */

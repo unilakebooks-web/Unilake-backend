@@ -1,4 +1,6 @@
 import { prisma } from "../lib/prisma.js";
+import { config } from "../config/env.js";
+import { ValidationError } from "../utils/errors.js";
 import {
   DEFAULT_SENDER,
   VERIFIED_SENDER_DOMAINS,
@@ -33,6 +35,13 @@ export async function getSenderSettings() {
 }
 
 export async function updateSenderSettings(data: UpdateSenderInput) {
+  // Orders and reminders go from this address; promotions use their own, so a spam complaint about an
+  // advertisement can never damage the reputation of the order mails.
+  if (data.fromAddress === config.email.fromAddress?.trim().toLowerCase()) {
+    throw new ValidationError(
+      "That is the address orders and reminders are sent from. Use a different address for promotions."
+    );
+  }
   await prisma.senderSetting.upsert({
     where: { id: SINGLETON_ID },
     create: { id: SINGLETON_ID, ...data },

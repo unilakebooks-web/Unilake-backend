@@ -58,6 +58,10 @@ export const guardForm = (
           { form: name, reason: honeypotFilled ? "hidden field" : "too fast" },
           "Form submission discarded as spam"
         );
+        // The signup form answers a bot exactly as it answers a person, so it cannot tell it was caught.
+        if (name === "newsletterForm") {
+          return sendSuccess(res, 200, { status: "CHECK_YOUR_EMAIL" });
+        }
         const now = new Date().toISOString();
         return sendSuccess(res, 201, {
           id: randomUUID(),

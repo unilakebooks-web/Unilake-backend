@@ -199,6 +199,31 @@ describe("handleResendWebhook", () => {
     ]);
   });
 
+  it("a bounce on a mail that has no campaign row (an order mail) still suppresses promotions to the address", async () => {
+    db.broadcastRecipient.updateMany.mockResolvedValue({ count: 0 });
+    const { raw, headers } = signed(
+      event("email.bounced", {
+        email_id: "order-mail-1",
+        to: ["Buyer@Example.com"],
+        bounce: { type: "Permanent" },
+      })
+    );
+    await handleResendWebhook(raw, headers);
+    expect(db.emailOptOut.upsert.mock.calls[0]![0].where.email).toBe(
+      "buyer@example.com"
+    );
+    expect(db.newsletterSubscriber.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("a delivery for a mail id we have not stored yet is harmless", async () => {
+    db.broadcastRecipient.updateMany.mockResolvedValue({ count: 0 });
+    const { raw, headers } = signed(
+      event("email.delivered", { email_id: "not-stored-yet", to: ["a@b.co"] })
+    );
+    await expect(handleResendWebhook(raw, headers)).resolves.toBeUndefined();
+    expect(db.emailOptOut.upsert).not.toHaveBeenCalled();
+  });
+
   it("a repeated delivery of the same event does nothing", async () => {
     db.webhookEvent.create.mockRejectedValue({ code: "P2002" });
     const { raw, headers } = signed(

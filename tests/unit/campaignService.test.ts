@@ -15,6 +15,7 @@ vi.mock("../../src/config/env.js", () => ({
 }));
 vi.mock("../../src/services/broadcast.service.js", () => ({}));
 vi.mock("../../src/services/reminderSettings.service.js", () => ({}));
+vi.mock("../../src/services/broadcastWaiting.service.js", () => ({}));
 
 import {
   audienceForSegment,

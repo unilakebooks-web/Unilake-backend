@@ -1533,6 +1533,8 @@ model Broadcast {
   segment        BroadcastSegment? // null = use audience
   segmentComicId String? // plain id, only for BOUGHT_COMIC
   scheduledAt    DateTime?
+  approvedCount  Int? // the audience size the admin approved when scheduling
+  cancelReason   String? // why a broadcast was cancelled by the system, in plain words for the admin
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -1617,6 +1619,8 @@ model NewsletterSubscriber {
   confirmTokenHash  String?                    @unique
   confirmExpiresAt  DateTime?
   confirmSentAt     DateTime?
+  confirmMailDay    String? // India date of the last confirmation mail attempts
+  confirmMailCount  Int                        @default(0) // attempts on that day
   createdAt         DateTime                   @default(now())
   updatedAt         DateTime                   @updatedAt
 

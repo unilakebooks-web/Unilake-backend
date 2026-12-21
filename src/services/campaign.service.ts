@@ -18,12 +18,12 @@ import {
 } from "../utils/errors.js";
 import { istHour } from "../utils/reminderTime.js";
 import {
-  getAudienceCounts,
   getBroadcast,
   requireDraft,
   resolveBroadcastRecipients,
-  resolveSegment,
+  getAllSegmentCounts,
 } from "./broadcast.service.js";
+import { getWaitingReason } from "./broadcastWaiting.service.js";
 import { getReminderSettings } from "./reminderSettings.service.js";
 import type {
   CampaignBlockInput,
@@ -235,46 +235,36 @@ export function capacityInfo(
 
 /** The exact count of every segment, now, with the old two audiences and the capacity. */
 export async function getSegmentCounts(comicId: string | null) {
-  const now = new Date();
-  const [
-    confirmed,
-    customers,
-    previewNotPaid,
-    birthMonth,
-    bought,
-    audiences,
-    settings,
-  ] = await Promise.all([
-    resolveSegment("CONFIRMED_SUBSCRIBERS", null, now),
-    resolveSegment("CUSTOMERS", null, now),
-    resolveSegment("PREVIEW_NOT_PAID", null, now),
-    resolveSegment("BIRTH_MONTH", null, now),
-    comicId
-      ? resolveSegment("BOUGHT_COMIC", comicId, now)
-      : Promise.resolve(null),
-    getAudienceCounts(),
+  const [counts, settings] = await Promise.all([
+    getAllSegmentCounts(comicId),
     getReminderSettings(),
   ]);
-  return {
-    segments: {
-      CONFIRMED_SUBSCRIBERS: confirmed.length,
-      CUSTOMERS: customers.length,
-      PREVIEW_NOT_PAID: previewNotPaid.length,
-      BOUGHT_COMIC: bought ? bought.length : null,
-      BIRTH_MONTH: birthMonth.length,
-    },
-    optedInOnly: audiences.optedInOnly,
-    optedInAndCustomers: audiences.optedInAndCustomers,
-    capacity: capacityInfo(0, settings).capacity,
-  };
+  return { ...counts, capacity: capacityInfo(0, settings).capacity };
 }
 
-/** The exact count for one broadcast's segment or audience, and the capacity warning for it. */
+/**
+ * The people a broadcast reaches. A broadcast that was started (or cancelled after it was) answers from the
+ * recipients saved when it started, never from a fresh count; a draft or scheduled one is counted now.
+ */
 export async function getBroadcastAudience(id: string) {
   const b = await prisma.broadcast.findUnique({ where: { id } });
   if (!b) throw new NotFoundError("Broadcast not found");
+  const settings = await getReminderSettings();
+  const saved =
+    b.sendStartedAt !== null ||
+    (b.status === "CANCELLED" && b.approvedCount !== null);
+  if (b.status !== "DRAFT" && b.status !== "SCHEDULED" && saved) {
+    const count =
+      b.sendStartedAt !== null ? b.recipientCount : (b.approvedCount ?? 0);
+    return {
+      count,
+      source: "SNAPSHOT" as const,
+      ...capacityInfo(count, settings),
+      warning: null,
+    };
+  }
   const count = (await resolveBroadcastRecipients(b)).length;
-  return { count, ...capacityInfo(count, await getReminderSettings()) };
+  return { count, source: "LIVE" as const, ...capacityInfo(count, settings) };
 }
 
 // -- Schedule -------------------------------------------------
@@ -332,7 +322,12 @@ export async function scheduleBroadcast(
   }
   const { count } = await prisma.broadcast.updateMany({
     where: { id, status: "DRAFT" },
-    data: { status: "SCHEDULED", scheduledAt },
+    data: {
+      status: "SCHEDULED",
+      scheduledAt,
+      approvedCount: emails.length,
+      cancelReason: null,
+    },
   });
   if (count === 0)
     throw new ConflictError("This broadcast has already been started.");
@@ -414,6 +409,7 @@ export async function getBroadcastStats(id: string) {
     clicks: links.reduce((sum, l) => sum + l.clicks, 0),
     uniqueClickers,
     links,
+    waitingReason: await getWaitingReason(id),
     opensTracked: false as const,
   };
 }

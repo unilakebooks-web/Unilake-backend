@@ -12,6 +12,9 @@ import {
   vi,
 } from "vitest";
 
+// Every sweep run does a few extra database round trips (about 350 ms each from India).
+vi.setConfig({ testTimeout: 120_000 });
+
 const fakes = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("../../src/lib/email.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/email.js")>()),
@@ -24,6 +27,7 @@ import { prisma } from "../../src/lib/prisma.js";
 import {
   cancelBroadcast,
   claimBroadcastBatch,
+  getAllSegmentCounts,
   resolveAudience,
   resolveSegment,
   startBroadcast,
@@ -31,14 +35,18 @@ import {
   sweepBroadcasts,
   previewBroadcast,
 } from "../../src/services/broadcast.service.js";
+import { getWaitingReason } from "../../src/services/broadcastWaiting.service.js";
 import {
+  getBroadcastAudience,
   createCampaign,
   duplicateBroadcast,
   getBroadcastStats,
   scheduleBroadcast,
   updateCampaign,
 } from "../../src/services/campaign.service.js";
+import { applyUnsubscribe } from "../../src/services/emailOptOut.service.js";
 import {
+  sendMissingConfirmations,
   confirmSubscription,
   describeConfirmation,
   subscribeToNewsletter,
@@ -268,9 +276,11 @@ describe("newsletter signup", () => {
     });
     expect(row.consentedAt).toEqual(new Date(NOW.getTime() + H));
     expect(mine(await resolveAudience("OPTED_IN_ONLY"))).toContain(email);
+    // The link is used up by the confirm.
     expect(await describeConfirmation(token, NOW)).toEqual({
-      state: "ALREADY_CONFIRMED",
+      state: "NOT_FOUND",
     });
+    expect(row.confirmTokenHash).toBeNull();
   });
 
   it("an unconfirmed signup past 7 days cannot be confirmed and is deleted by the sweep", async () => {
@@ -480,7 +490,7 @@ describe("sending a campaign", () => {
     expect(
       await prisma.emailLink.count({ where: { recipientId: rec.id } })
     ).toBe(0);
-  });
+  }, 120_000);
 
   it("uses the sender an admin saved, and the same sender in the test send", async () => {
     await prisma.senderSetting.create({
@@ -505,7 +515,7 @@ describe("sending a campaign", () => {
     expect(preview.html).toContain("https://example.test/books"); // another site: left as typed
     expect(preview.html).not.toContain("/email/click/");
     expect(preview.text).toContain("BIG NEWS");
-  });
+  }, 120_000);
 
   it("counts unsubscribed after this mail, and a hard bounce is not counted as an unsubscribe", async () => {
     const a = await subscriber("CONFIRMED");
@@ -682,5 +692,270 @@ describe("edit, duplicate, schedule, cancel", () => {
     expect(
       (await prisma.broadcast.findUniqueOrThrow({ where: { id: b.id } })).status
     ).toBe("CANCELLED");
+  });
+});
+
+describe("signup mail budget and link safety", () => {
+  const tokenOf = (call: number) =>
+    decodeURIComponent(
+      /t=([^\s"&]+)/.exec(fakes.send.mock.calls[call]![0].text)![1]!
+    );
+
+  it("with no spare budget the signup is stored and the sweep mails the missing confirmation later, oldest first", async () => {
+    await prisma.reminderSetting.update({
+      where: { id: "singleton" },
+      data: { dailyBudget: 10, reminderReserve: 10 },
+    });
+    const a = addr("late");
+    const b = addr("later");
+    await subscribeToNewsletter({ email: a, sourcePage: "blog" } as never, NOW);
+    await subscribeToNewsletter(
+      { email: b, sourcePage: "blog" } as never,
+      new Date(NOW.getTime() + 1000)
+    );
+    expect(fakes.send).not.toHaveBeenCalled();
+    const row = await prisma.newsletterSubscriber.findUniqueOrThrow({
+      where: { email: a },
+    });
+    expect(row).toMatchObject({
+      status: "PENDING",
+      confirmSentAt: null,
+      confirmTokenHash: null,
+    });
+
+    await settings(); // budget 100, reserve 10
+    expect(await sendMissingConfirmations(NOW)).toBe(2);
+    expect(fakes.send.mock.calls.map((c) => c[0].to)).toEqual([a, b]);
+    await confirmSubscription(tokenOf(0), NOW);
+    expect(mine(await resolveAudience("OPTED_IN_ONLY"))).toContain(a);
+  });
+
+  it("a later signup does not replace a pending link or its details until a new mail has gone; reminders' reserve is kept", async () => {
+    const email = addr("again");
+    await subscribeToNewsletter(
+      { email, sourcePage: "first-page", firstName: "Asha" } as never,
+      NOW
+    );
+    const first = tokenOf(0);
+    const later = new Date(NOW.getTime() + 30 * 60_000);
+    await prisma.reminderSetting.update({
+      where: { id: "singleton" },
+      data: { dailyBudget: 10, reminderReserve: 10 },
+    });
+    await subscribeToNewsletter(
+      { email, sourcePage: "second-page", firstName: "Other" } as never,
+      later
+    );
+    const row = await prisma.newsletterSubscriber.findUniqueOrThrow({
+      where: { email },
+    });
+    expect(row).toMatchObject({ sourcePage: "first-page", firstName: "Asha" });
+    expect(fakes.send).toHaveBeenCalledTimes(1);
+    expect(await describeConfirmation(first, later)).toEqual({
+      state: "READY",
+    });
+  });
+
+  it("an unsubscribe voids the pending link: reusing it is not found and the address stays out", async () => {
+    const email = addr("unsub");
+    await subscribeToNewsletter({ email, sourcePage: "blog" } as never, NOW);
+    const token = tokenOf(0);
+    await prisma.emailUnsubscribeToken.create({
+      data: { token: "U".repeat(32), email, scope: "GLOBAL" },
+    });
+    await applyUnsubscribe("U".repeat(32));
+    expect(await describeConfirmation(token, NOW)).toEqual({
+      state: "NOT_FOUND",
+    });
+    await expect(confirmSubscription(token, NOW)).rejects.toMatchObject({
+      statusCode: 404,
+    });
+    expect(mine(await resolveAudience("OPTED_IN_ONLY"))).not.toContain(email);
+    expect(
+      await prisma.emailOptOut.findUnique({ where: { email } })
+    ).not.toBeNull();
+  });
+});
+
+describe("automatic cancellation reasons", () => {
+  const at = new Date("2026-11-11T05:00:00Z");
+
+  it("cancels with a reason when the audience grew by more than 25 percent since it was approved", async () => {
+    for (let i = 0; i < 4; i++) await subscriber("CONFIRMED");
+    const b = await campaign({ segment: "CONFIRMED_SUBSCRIBERS" });
+    const count = (await resolveSegment("CONFIRMED_SUBSCRIBERS", null)).length;
+    await scheduleBroadcast(b.id, at, count, NOW);
+    expect(
+      (await prisma.broadcast.findUniqueOrThrow({ where: { id: b.id } }))
+        .approvedCount
+    ).toBe(count);
+    for (let i = 0; i < count; i++) await subscriber("CONFIRMED");
+    expect(
+      await startDueScheduledBroadcasts(
+        new Date("2026-11-11T05:01:00Z"),
+        await getReminderSettings()
+      )
+    ).toBe(0);
+    const row = await prisma.broadcast.findUniqueOrThrow({
+      where: { id: b.id },
+    });
+    expect(row.status).toBe("CANCELLED");
+    expect(row.cancelReason).toMatch(/audience grew from \d+ to \d+ people/);
+  });
+
+  it("starts when the audience grew by less than 25 percent", async () => {
+    for (let i = 0; i < 8; i++) await subscriber("CONFIRMED");
+    const b = await campaign({ segment: "CONFIRMED_SUBSCRIBERS" });
+    const count = (await resolveSegment("CONFIRMED_SUBSCRIBERS", null)).length;
+    await scheduleBroadcast(b.id, at, count, NOW);
+    await subscriber("CONFIRMED");
+    expect(
+      await startDueScheduledBroadcasts(
+        new Date("2026-11-11T05:01:00Z"),
+        await getReminderSettings()
+      )
+    ).toBe(1);
+  });
+
+  it("gives a reason for a late one, an empty one and one too large for the daily limit", async () => {
+    const settingsRow = await getReminderSettings();
+    const late = await campaign({ segment: "CONFIRMED_SUBSCRIBERS" });
+    await subscriber("CONFIRMED");
+    await scheduleBroadcast(
+      late.id,
+      at,
+      (await resolveSegment("CONFIRMED_SUBSCRIBERS", null)).length,
+      NOW
+    );
+    await startDueScheduledBroadcasts(
+      new Date("2026-11-13T05:00:00Z"),
+      settingsRow
+    );
+    expect(
+      (await prisma.broadcast.findUniqueOrThrow({ where: { id: late.id } }))
+        .cancelReason
+    ).toMatch(/more than a day/);
+
+    const empty = await campaign({ segment: "CONFIRMED_SUBSCRIBERS" });
+    await scheduleBroadcast(
+      empty.id,
+      at,
+      (await resolveSegment("CONFIRMED_SUBSCRIBERS", null)).length,
+      NOW
+    );
+    await prisma.newsletterSubscriber.deleteMany({
+      where: { email: { endsWith: DOMAIN } },
+    });
+    await prisma.broadcast.updateMany({
+      where: { id: empty.id },
+      data: { approvedCount: null },
+    });
+    const remaining = (await resolveSegment("CONFIRMED_SUBSCRIBERS", null))
+      .length;
+    await startDueScheduledBroadcasts(
+      new Date("2026-11-11T05:01:00Z"),
+      settingsRow
+    );
+    const emptyRow = await prisma.broadcast.findUniqueOrThrow({
+      where: { id: empty.id },
+    });
+    if (remaining === 0) expect(emptyRow.cancelReason).toMatch(/nobody left/);
+
+    for (let i = 0; i < 12; i++) await subscriber("CONFIRMED");
+    const big = await campaign({ segment: "CONFIRMED_SUBSCRIBERS" });
+    const count = (await resolveSegment("CONFIRMED_SUBSCRIBERS", null)).length;
+    await scheduleBroadcast(big.id, at, count, NOW);
+    await prisma.reminderSetting.update({
+      where: { id: "singleton" },
+      data: { dailyBudget: 11, reminderReserve: 10 },
+    });
+    await startDueScheduledBroadcasts(
+      new Date("2026-11-11T05:01:00Z"),
+      await getReminderSettings()
+    );
+    expect(
+      (await prisma.broadcast.findUniqueOrThrow({ where: { id: big.id } }))
+        .cancelReason
+    ).toMatch(/could not finish within 7 days|no room/);
+  }, 120_000);
+});
+
+describe("counts, snapshot and waiting reason", () => {
+  it("the segment screen's one call gives the same numbers as each segment on its own", async () => {
+    await subscriber("CONFIRMED");
+    await makeUser({ order: "PAID", comic: comicId });
+    await makeUser({ consent: true, unpaidSession: true });
+    const all = await getAllSegmentCounts(comicId, NOW);
+    for (const seg of [
+      "CONFIRMED_SUBSCRIBERS",
+      "CUSTOMERS",
+      "PREVIEW_NOT_PAID",
+      "BIRTH_MONTH",
+    ] as const) {
+      expect(all.segments[seg]).toBe(
+        (await resolveSegment(seg, null, NOW)).length
+      );
+    }
+    expect(all.segments.BOUGHT_COMIC).toBe(
+      (await resolveSegment("BOUGHT_COMIC", comicId, NOW)).length
+    );
+    expect(all.optedInOnly).toBe(
+      (await resolveAudience("OPTED_IN_ONLY")).length
+    );
+    expect(all.optedInAndCustomers).toBe(
+      (await resolveAudience("OPTED_IN_AND_CUSTOMERS")).length
+    );
+    expect(
+      (await getAllSegmentCounts(null, NOW)).segments.BOUGHT_COMIC
+    ).toBeNull();
+  });
+
+  it("a started campaign keeps showing the people it was sent to, not a new count", async () => {
+    const a = await subscriber("CONFIRMED");
+    const b = await campaign({ segment: "CONFIRMED_SUBSCRIBERS" });
+    expect((await getBroadcastAudience(b.id)).source).toBe("LIVE");
+    await startFor(b, [a]);
+    const saved = (
+      await prisma.broadcast.findUniqueOrThrow({ where: { id: b.id } })
+    ).recipientCount;
+    await subscriber("CONFIRMED");
+    expect(await getBroadcastAudience(b.id)).toMatchObject({
+      count: saved,
+      source: "SNAPSHOT",
+      warning: null,
+    });
+    await cancelBroadcast(b.id);
+    expect(await getBroadcastAudience(b.id)).toMatchObject({
+      count: saved,
+      source: "SNAPSHOT",
+    });
+  });
+
+  it("says why recipients wait when they got another promotion in the last 24 hours", async () => {
+    const held = await subscriber("CONFIRMED");
+    const first = await campaign();
+    await startFor(first, [held]);
+    await prisma.broadcastRecipient.updateMany({
+      where: { broadcastId: first.id, email: held },
+      data: { status: "SENT", claimedAt: ago(1), sentAt: ago(1) },
+    });
+    const second = await campaign();
+    await startFor(second, [held]);
+    await sweepBroadcasts(NOW);
+    expect(
+      await prisma.broadcastRecipient.count({
+        where: { broadcastId: second.id, status: "PENDING" },
+      })
+    ).toBe(1);
+    const reason = await getWaitingReason(second.id, NOW);
+    expect(reason).toMatchObject({
+      code: "RECENT_PROMOTION",
+      pending: 1,
+      heldRecently: 1,
+    });
+    expect(reason!.message).toContain(
+      "1 of 1 recipients got another promotion"
+    );
+    expect(await getWaitingReason(first.id, NOW)).toBeNull();
   });
 });
