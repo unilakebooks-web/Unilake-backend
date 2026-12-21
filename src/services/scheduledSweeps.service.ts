@@ -31,6 +31,8 @@ export type SweepResult = {
   count: number | null;
   ms: number;
   error: string | null;
+  // Set when another instance was running this sweep, so this one did nothing (count is 0 then).
+  skipped?: boolean;
 };
 
 const SWEEPS: { name: string; run: () => Promise<number> }[] = [
@@ -74,7 +76,7 @@ let running = false;
 // this long it is reported as timed out and the next call may start. The hung call itself cannot be cancelled.
 export const SWEEP_TIMEOUT_MS = 120_000;
 
-function withTimeout(work: Promise<number>): Promise<number> {
+function withTimeout(work: Promise<number | null>): Promise<number | null> {
   let timer: ReturnType<typeof setTimeout>;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("timed out")), SWEEP_TIMEOUT_MS);
@@ -101,6 +103,20 @@ export async function runScheduledSweeps(): Promise<{
         const count = await withTimeout(
           withSweepLock(sweep.name, sweep.run)
         );
+        if (count === null) {
+          logger.info(
+            { sweep: sweep.name },
+            "[Scheduled sweeps] skipped, another instance is running it"
+          );
+          results.push({
+            name: sweep.name,
+            count: 0,
+            ms: Date.now() - startedAt,
+            error: null,
+            skipped: true,
+          });
+          continue;
+        }
         results.push({
           name: sweep.name,
           count,

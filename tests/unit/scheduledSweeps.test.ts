@@ -18,8 +18,10 @@ const sweeps = vi.hoisted(() => ({
   previewRefunds: vi.fn(),
 }));
 // The lock is covered in crossInstanceSafety.test.ts; here every sweep just runs.
+const held = vi.hoisted(() => new Set<string>());
 vi.mock("../../src/utils/sweepLock.js", () => ({
-  withSweepLock: (_name: string, run: () => Promise<number>) => run(),
+  withSweepLock: (name: string, run: () => Promise<number>) =>
+    held.has(name) ? Promise.resolve(null) : run(),
 }));
 vi.mock("../../src/services/paidPreviewSweep.service.js", () => ({
   sweepPaidPreviews: sweeps.previews,
@@ -100,6 +102,22 @@ beforeEach(() => {
 });
 
 describe("runScheduledSweeps", () => {
+  it("reports a sweep another instance is running as skipped, not as an empty success", async () => {
+    held.add("refunds");
+    try {
+      const out = await runScheduledSweeps();
+      expect(sweeps.refunds).not.toHaveBeenCalled();
+      expect(out.results.find((r) => r.name === "refunds")).toMatchObject({
+        count: 0,
+        error: null,
+        skipped: true,
+      });
+      expect(out.results.find((r) => r.name === "stuck pages")?.skipped).toBeUndefined();
+    } finally {
+      held.delete("refunds");
+    }
+  });
+
   it("runs the sweeps in order and reports each count", async () => {
     const order: string[] = [];
     sweeps.sessions.mockImplementation(async () => (order.push("sessions"), 2));

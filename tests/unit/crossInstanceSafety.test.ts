@@ -1,4 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Hermetic: no .env, no Redis connection and no real logger.
+vi.mock("../../src/lib/redis.js", () => ({ redisClient: {} }));
+vi.mock("../../src/lib/logger.js", () => ({
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}));
+vi.mock("../../src/config/env.js", () => ({ config: {} }));
+
 import { createCacheVersionSync } from "../../src/utils/cacheVersion.js";
 import { createTtlCache } from "../../src/utils/ttlCache.js";
 import { withSweepLock } from "../../src/utils/sweepLock.js";
@@ -149,7 +157,7 @@ describe("sweep lock", () => {
   it("skips when another instance holds it", async () => {
     const store = lockStore(true);
     const run = vi.fn(async () => 3);
-    expect(await withSweepLock("s", run, () => store)).toBe(0);
+    expect(await withSweepLock("s", run, () => store)).toBeNull();
     expect(run).not.toHaveBeenCalled();
     expect(store.keys.get("sweep-lock:s")).toBe("someone-else");
   });
@@ -164,7 +172,7 @@ describe("sweep lock", () => {
     });
     const first = withSweepLock("s", run, () => store);
     const second = withSweepLock("s", run, () => store);
-    expect(await second).toBe(0);
+    expect(await second).toBeNull();
     release();
     expect(await first).toBe(1);
     expect(run).toHaveBeenCalledOnce();
@@ -187,6 +195,83 @@ describe("sweep lock", () => {
       eval: vi.fn(),
     };
     expect(await withSweepLock("s", run, () => broken as never)).toBe(2);
+  });
+
+  it("renews the lock so a sweep three times its time stays exclusive, then stops renewing", async () => {
+    vi.useFakeTimers();
+    try {
+      const TTL = 120_000;
+      const store = lockStore();
+      const renew = vi.fn(async (_s: string, _n: number, key: string, token: string) => {
+        return store.keys.get(key) === token ? 1 : 0;
+      });
+      const evalFn = vi.fn(async (script: string, n: number, key: string, token: string, ms?: string) => {
+        if (ms !== undefined) return renew(script, n, key, token);
+        return store.eval(script, n, key, token);
+      });
+      const withEval = { ...store, eval: evalFn };
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const first = withSweepLock("s", async () => (await gate, 1), () => withEval);
+      await vi.advanceTimersByTimeAsync(0);
+      // Three times the lock's time: renewed each third, and a second instance is still turned away.
+      await vi.advanceTimersByTimeAsync(TTL * 3);
+      expect(renew.mock.calls.length).toBeGreaterThanOrEqual(8);
+      expect(evalFn.mock.calls.find((c) => c[4] !== undefined)?.[4]).toBe(String(TTL));
+      expect(await withSweepLock("s", async () => 9, () => withEval)).toBeNull();
+      release();
+      expect(await first).toBe(1);
+      const calls = renew.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(TTL * 3);
+      expect(renew.mock.calls.length).toBe(calls);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops renewing once the lock is no longer its own", async () => {
+    vi.useFakeTimers();
+    try {
+      const store = lockStore();
+      const renewals = vi.fn();
+      const evalFn = vi.fn(async (_s: string, _n: number, key: string, token: string, ms?: string) => {
+        if (ms === undefined) return store.eval(_s, _n, key, token);
+        renewals();
+        return store.keys.get(key) === token ? 1 : 0;
+      });
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      const first = withSweepLock("s", async () => (await gate, 1), () => ({ ...store, eval: evalFn }));
+      await vi.advanceTimersByTimeAsync(0);
+      store.keys.set("sweep-lock:s", "someone-else");
+      await vi.advanceTimersByTimeAsync(120_000 * 3);
+      expect(renewals).toHaveBeenCalledTimes(1);
+      release();
+      await first;
+      expect(store.keys.get("sweep-lock:s")).toBe("someone-else");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("lets go of a lock whose answer did not arrive in time", async () => {
+    vi.useFakeTimers();
+    try {
+      const evalFn = vi.fn(async (..._args: unknown[]) => 1);
+      const slow = {
+        status: "ready",
+        set: vi.fn(() => new Promise<"OK" | null>(() => {})),
+        eval: evalFn,
+      };
+      const run = vi.fn(async () => 5);
+      const result = withSweepLock("s", run, () => slow);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(await result).toBe(5);
+      expect(evalFn).toHaveBeenCalledTimes(1);
+      expect(String(evalFn.mock.calls[0]?.[0])).toContain("del");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("releases the lock when the sweep throws", async () => {
