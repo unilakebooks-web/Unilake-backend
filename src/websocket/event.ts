@@ -1,5 +1,6 @@
 import { getRoom } from "./rooms.js";
 import { logger } from "../lib/logger.js";
+import { publishToOtherInstances } from "./crossInstance.js";
 
 export function emitPageReady(
   sessionId: string,
@@ -17,6 +18,9 @@ export function emitPageReady(
     pageVersionId: string;
   }
 ) {
+  const message = JSON.stringify({ type: "page:ready", ...payload });
+  publishToOtherInstances(sessionId, message);
+
   const sockets = getRoom(sessionId);
 
   if (!sockets) {
@@ -26,8 +30,6 @@ export function emitPageReady(
     );
     return;
   }
-
-  const message = JSON.stringify({ type: "page:ready", ...payload });
 
   for (const ws of sockets) {
     if (ws.readyState === ws.OPEN) {
@@ -53,14 +55,15 @@ export function emitPageError(
     isFinal: boolean;
   }
 ) {
+  const message = JSON.stringify({ type: "page:error", ...payload });
+  publishToOtherInstances(sessionId, message);
+
   const sockets = getRoom(sessionId);
 
   if (!sockets) {
     logger.debug({ sessionId }, "emitPageError: no sockets connected, skipping");
     return;
   }
-
-  const message = JSON.stringify({ type: "page:error", ...payload });
 
   for (const ws of sockets) {
     if (ws.readyState === ws.OPEN) {
@@ -70,6 +73,9 @@ export function emitPageError(
 }
 
 export function emitSessionPreviewReady(sessionId: string) {
+  const message = JSON.stringify({ type: "session:preview-ready" });
+  publishToOtherInstances(sessionId, message);
+
   const sockets = getRoom(sessionId);
 
   if (!sockets) {
@@ -80,8 +86,6 @@ export function emitSessionPreviewReady(sessionId: string) {
     return;
   }
 
-  const message = JSON.stringify({ type: "session:preview-ready" });
-
   for (const ws of sockets) {
     if (ws.readyState === ws.OPEN) {
       ws.send(message);
@@ -90,6 +94,9 @@ export function emitSessionPreviewReady(sessionId: string) {
 }
 
 export function emitSessionPaidReady(sessionId: string) {
+  const message = JSON.stringify({ type: "session:paid-ready" });
+  publishToOtherInstances(sessionId, message);
+
   const sockets = getRoom(sessionId);
 
   if (!sockets) {
@@ -100,8 +107,17 @@ export function emitSessionPaidReady(sessionId: string) {
     return;
   }
 
-  const message = JSON.stringify({ type: "session:paid-ready" });
+  for (const ws of sockets) {
+    if (ws.readyState === ws.OPEN) {
+      ws.send(message);
+    }
+  }
+}
 
+/** Sends an event that arrived from another instance to this instance's sockets for the session. */
+export function sendToLocalRoom(sessionId: string, message: string) {
+  const sockets = getRoom(sessionId);
+  if (!sockets) return;
   for (const ws of sockets) {
     if (ws.readyState === ws.OPEN) {
       ws.send(message);

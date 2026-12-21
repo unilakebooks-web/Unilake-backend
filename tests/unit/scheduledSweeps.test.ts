@@ -17,6 +17,10 @@ const sweeps = vi.hoisted(() => ({
   previews: vi.fn(),
   previewRefunds: vi.fn(),
 }));
+// The lock is covered in crossInstanceSafety.test.ts; here every sweep just runs.
+vi.mock("../../src/utils/sweepLock.js", () => ({
+  withSweepLock: (_name: string, run: () => Promise<number>) => run(),
+}));
 vi.mock("../../src/services/paidPreviewSweep.service.js", () => ({
   sweepPaidPreviews: sweeps.previews,
 }));

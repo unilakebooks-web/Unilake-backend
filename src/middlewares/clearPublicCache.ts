@@ -6,7 +6,8 @@ import { publicCache } from "../utils/publicCache.js";
  * It empties everything rather than one list, so that a new admin action cannot be forgotten. It empties
  * when the request starts and again when the answer is sent or the connection closes, whatever the status,
  * since a failed request may still have saved part of its work. If the admin's browser drops the request,
- * the change can be saved after both, and then shows only once the kept time runs out.
+ * the change can be saved after both, and then shows only once the kept time runs out. It also tells the other
+ * server instances to empty theirs (see cacheVersion.ts); if that fails they catch up when the kept time runs out.
  */
 export function clearPublicCacheAfterWrite(
   req: Request,
@@ -20,7 +21,7 @@ export function clearPublicCacheAfterWrite(
     // Marking an admin list as seen changes nothing a visitor reads.
     !req.path?.startsWith("/unread/")
   ) {
-    const clear = () => publicCache.clear();
+    const clear = () => publicCache.clearEverywhere();
     clear();
     res.on("finish", clear);
     res.on("close", clear);

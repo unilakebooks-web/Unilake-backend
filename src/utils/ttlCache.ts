@@ -21,9 +21,9 @@ type Entry = {
  * `get` can be given its own stale window for one key (0 turns it off for that key), for answers that must
  * not be served long past their expiry.
  *
- * The cache lives in the memory of one server instance. An admin change empties it only on the instance that
- * handled the change, so the stale window assumes a single instance, or accepts that another instance may
- * show an older answer for up to the time to live plus the stale window.
+ * The cache lives in the memory of one server instance. `clear` empties only that instance; publicCache.ts
+ * tells the other instances through Redis, and if that is unreachable another instance may show an older
+ * answer for up to the time to live plus the stale window.
  */
 export function createTtlCache(
   ttlMs: number,

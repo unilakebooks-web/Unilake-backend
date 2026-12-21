@@ -435,8 +435,8 @@ export type RegenerateResult = {
   message: string | null;
 };
 
-// One restart request per order per minute. In memory: the service runs as one instance
-// (Cloud Run max 1), and a restart of the process forgetting it is harmless.
+// One restart request per order per minute. In memory and so per server instance: a restart of the process
+// forgetting it is harmless, and with two instances a second request may get through, which an admin repeating a click does.
 const lastPostAt = new Map<string, number>();
 
 function claimOrderSlot(orderId: string): void {

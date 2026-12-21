@@ -13,6 +13,7 @@ import { sweepRefunds } from "./refund.service.js";
 import { sweepExtraPaymentRefunds } from "./extraPayment.service.js";
 import { sweepPaidPreviews } from "./paidPreviewSweep.service.js";
 import { sweepPreviewRefunds } from "./paidPreviewRefund.service.js";
+import { withSweepLock } from "../utils/sweepLock.js";
 import { config } from "../config/env.js";
 import { logger } from "../lib/logger.js";
 
@@ -65,7 +66,8 @@ const SWEEPS: { name: string; run: () => Promise<number> }[] = [
   },
 ];
 
-// One run at a time per instance: a second call while one is running is a no-op.
+// One run at a time per instance: a second call while one is running is a no-op. Across instances each sweep
+// takes a short Redis lock (see sweepLock.ts), which the timers in jobs/workers/index.ts share.
 let running = false;
 
 // A sweep that never answers (Redis or the database unreachable) must not keep "running" set for ever: after
@@ -96,7 +98,9 @@ export async function runScheduledSweeps(): Promise<{
     for (const sweep of SWEEPS) {
       const startedAt = Date.now();
       try {
-        const count = await withTimeout(sweep.run());
+        const count = await withTimeout(
+          withSweepLock(sweep.name, sweep.run)
+        );
         results.push({
           name: sweep.name,
           count,

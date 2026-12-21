@@ -1,6 +1,7 @@
 // The public lists (books, reviews, FAQs, settings and the like) are read on every visit and change rarely,
 // so each answer is kept in memory for a short time. Any change made in the admin empties it at once on the
-// instance that handled the change; the time below bounds how old an answer can be on any other one.
+// instance that handled the change, and other instances follow within about a second (see the version check
+// below); the time below bounds how old an answer can be on another instance when Redis cannot be reached.
 // Set the time to 0 to switch the cache off.
 export const PUBLIC_CACHE_TTL_MS = 30_000;
 
@@ -24,3 +25,12 @@ export const PUBLIC_CACHE_MAX_ENTRIES = 200;
 // Lets a visitor's own browser reuse a list while moving between pages. Kept very short, because an admin
 // change cannot empty a browser's copy.
 export const PUBLIC_LIST_CACHE_CONTROL = "public, max-age=15";
+
+// With more than one server instance, an admin change must reach the other instances too. The admin change
+// raises this number in Redis, and each instance looks at it (at most once per check time) and empties its own
+// kept answers when it moved. When Redis is slow or down the check is skipped and each instance falls back to
+// the time to live above.
+export const PUBLIC_CACHE_VERSION_KEY = "public-cache:version";
+export const PUBLIC_CACHE_VERSION_CHECK_MS = 1_000;
+export const PUBLIC_CACHE_VERSION_WAIT_MS = 150;
+export const PUBLIC_CACHE_VERSION_BACKOFF_MS = 5_000;

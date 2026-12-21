@@ -7,6 +7,7 @@ import { sweepExpiredSessions } from "../../services/session.service.js";
 import { sweepStuckPageVersions } from "./stuckPageSweeper.js";
 import { sweepExpiredCoupons } from "../../services/coupon.service.js";
 import { sweepSampleSessions } from "./sampleSweeper.js";
+import { withSweepLock } from "../../utils/sweepLock.js";
 
 // Hourly expiry sweep - audit 11.1.
 const EXPIRY_SWEEP_INTERVAL_MS = 60 * 60 * 1000; // 1 hour
@@ -34,9 +35,10 @@ export const initJobs = () => {
 
   logger.info(`All ${workers.length} workers are actively listening to their respective queues.`);
 
-  // First run fires after the interval, not on boot. Overlapping runs across instances are safe (updateMany no-ops duplicates).
+  // First run fires after the interval, not on boot. Overlapping runs across instances are safe (updateMany no-ops duplicates), and each sweep also takes a Redis lock
+  // with the name used in scheduledSweeps.service.ts so that one instance runs it at a time.
   const expirySweepTimer = setInterval(() => {
-    sweepExpiredSessions().catch((err) => {
+    withSweepLock("expired sessions", sweepExpiredSessions).catch((err) => {
       logger.error({ err }, "[Expiry Sweeper] Sweep failed");
     });
   }, EXPIRY_SWEEP_INTERVAL_MS);
@@ -47,7 +49,7 @@ export const initJobs = () => {
   );
 
   const runStuckPageSweep = () => {
-    sweepStuckPageVersions().catch((err) => {
+    withSweepLock("stuck pages", sweepStuckPageVersions).catch((err) => {
       logger.error({ err }, "[Stuck Page Sweeper] Sweep failed");
     });
   };
@@ -67,7 +69,7 @@ export const initJobs = () => {
   );
 
   const runCouponExpirySweep = () => {
-    sweepExpiredCoupons().catch((err) => {
+    withSweepLock("expired coupons", sweepExpiredCoupons).catch((err) => {
       logger.error({ err }, "[Coupon Expiry Sweeper] Sweep failed");
     });
   };
@@ -87,7 +89,7 @@ export const initJobs = () => {
   );
 
   const sampleSweepTimer = setInterval(() => {
-    sweepSampleSessions().catch((err) => {
+    withSweepLock("sample books", sweepSampleSessions).catch((err) => {
       logger.error({ err }, "[Sample Sweeper] Sweep failed");
     });
   }, SAMPLE_SWEEP_INTERVAL_MS);
