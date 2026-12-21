@@ -3,6 +3,8 @@ import { z } from "zod";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { ForbiddenError, ValidationError } from "../utils/errors.js";
 import { sendSuccess } from "../utils/response.js";
+import { PUBLIC_CACHE_NO_STALE_MS } from "../config/publicCache.js";
+import { publicCache } from "../utils/publicCache.js";
 import { retryFailedFeeRefund } from "../services/paidPreviewRefund.service.js";
 import { taxReportQuerySchema } from "../validators/paidPreview.schema.js";
 import { checkoutParamsSchema } from "../validators/checkout.schema.js";
@@ -49,7 +51,17 @@ function paidPreviewIdOf(req: Request): string {
 
 export const getPublicPaidPreviewSettingsHandler = asyncHandler(
   async (_req: Request, res: Response) => {
-    sendSuccess(res, 200, await getPublicPaidPreviewSettings());
+    // Only the offer shown to visitors is kept. Checkout reads the settings from the database itself, so a
+    // switched-off offer is refused at once whatever this holds.
+    sendSuccess(
+      res,
+      200,
+      await publicCache.get(
+        "paid-preview-settings",
+        getPublicPaidPreviewSettings,
+        PUBLIC_CACHE_NO_STALE_MS
+      )
+    );
   }
 );
 

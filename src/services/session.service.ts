@@ -657,25 +657,29 @@ export const getOrderSessionId = async (sessionId: string) => {
   //
   // The dimensions travel with it so the client can reserve the correct
   // aspect-ratio box for a locked page instead of guessing at a square.
-  const allPages = await getSessionPages(sessionId);
-
-  // Fetch every PageVersion for this session - includes all variants of
-  // all pages that have been generated (or attempted) so far.
-  const pageVersions = await prisma.pageVersion.findMany({
-    where: { orderSessionId: sessionId },
-    orderBy: { variantIndex: "asc" },
-    select: {
-      id: true,
-      pageId: true,
-      variantIndex: true,
-      status: true,
-      finalImageUrl: true,
-      displayImageUrl: true,
-      retryCount: true,
-      isSelected: true,
-      errorMessage: true,
-    },
-  });
+  //
+  // Fetch every PageVersion for this session too - includes all variants of
+  // all pages that have been generated (or attempted) so far. The two reads do
+  // not depend on each other, so they run together: this is the screen that
+  // is polled while a book is being made.
+  const [allPages, pageVersions] = await Promise.all([
+    getSessionPages(sessionId),
+    prisma.pageVersion.findMany({
+      where: { orderSessionId: sessionId },
+      orderBy: { variantIndex: "asc" },
+      select: {
+        id: true,
+        pageId: true,
+        variantIndex: true,
+        status: true,
+        finalImageUrl: true,
+        displayImageUrl: true,
+        retryCount: true,
+        isSelected: true,
+        errorMessage: true,
+      },
+    }),
+  ]);
 
   const preview = await getSessionPreviewView(session, pageVersions);
 
