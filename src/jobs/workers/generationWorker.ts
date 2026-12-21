@@ -34,7 +34,8 @@ import {
 } from "../../websocket/event.js";
 import { stampTextOnPage } from "./sd/textStamp.js";
 import { buildWorkflow } from "./sd/workflow.js";
-import { isUnusableJobError, resumableJobId, submitAndAwaitResult } from "./sd/runpodClient.js";
+import { forgetFailedJob } from "./sd/forgetFailedJob.js";
+import { resumableJobId, submitAndAwaitResult } from "./sd/runpodClient.js";
 import { acquirePhoto, releasePhoto } from "./sd/photoCache.js";
 import { decodeChildPhoto } from "../../utils/childPhoto.js";
 import { buildDisplayImage } from "../../lib/image.js";
@@ -123,10 +124,9 @@ async function markPageVersionFailed(
   try {
     await prisma.pageVersion.update({
       where: { id: pageVersionId },
-      // A job that gave no image is forgotten, so this attempt's retry submits a new one; a job whose image
-      // came back (the failure was after it) is kept, so the retry does not pay for it again.
-      data: isUnusableJobError(err) ? { errorMessage, comfyJobId: null } : { errorMessage },
+      data: { errorMessage },
     });
+    await forgetFailedJob(pageVersionId, err);
   } catch (dbErr) {
     logger.error(
       { pageVersionId, isFinal, dbErr },

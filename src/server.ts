@@ -4,14 +4,14 @@ import { config } from './config/env.js';
 import { logger } from './lib/logger.js';
 import { setupWebSocket } from './websocket/wsServer.js';
 import { initJobs } from './jobs/workers/index.js';
-import { runGracefulShutdown } from './lib/gracefulShutdown.js';
+import { closeWebSocketClients, drainHttpServer, runGracefulShutdown } from './lib/gracefulShutdown.js';
 import { prisma } from './lib/prisma.js';
 import { redisClient } from './lib/redis.js';
 import "./lib/razorpay.js";
 
 
 const server = http.createServer(app) 
-setupWebSocket(server)
+const wss = setupWebSocket(server)
 const closeJobs = initJobs();
 
 server.listen(config.port, () => {
@@ -25,25 +25,26 @@ let shuttingDown = false;
 const shutDown = (signal: string) => {
   if (shuttingDown) return;
   shuttingDown = true;
+  // The workers stop taking new jobs at once and finish the running ones while the requests drain, so the two
+  // waits overlap. The step below only waits for the result; a failure is reported there, not as an unhandled one.
+  const jobsClosed = Promise.resolve().then(closeJobs);
+  jobsClosed.catch(() => {});
   void runGracefulShutdown(
     signal,
     [
       {
-        // No new visitors. Requests already being answered finish before Redis and the database go away; idle
-        // connections are closed so the wait does not hang on them. A request still busy after the limit is cut.
+        // No new visitors; requests being answered finish, WebSocket visitors are told to leave and idle
+        // connections are closed, all before Redis and the database go away. Anything still busy is cut by the limit.
         name: "http server",
-        limitMs: 3000,
-        run: () =>
-          new Promise<void>((resolve) => {
-            server.close(() => resolve());
-            server.closeIdleConnections();
-          }),
+        limitMs: 2500,
+        run: () => drainHttpServer(server, () => closeWebSocketClients(wss)),
       },
-      // Running page jobs get the time that is left. One that is not done by then keeps its place in the queue until
-      // its lock lapses and is then picked up again, waiting for the image job it already paid for.
-      { name: "workers", limitMs: 3000, run: closeJobs },
-      { name: "redis", limitMs: 1000, run: () => redisClient.quit() },
-      { name: "database", limitMs: 1000, run: () => prisma.$disconnect() },
+      // Running page jobs get the time that is left (they have been finishing since the signal arrived, so up to
+      // about 6 seconds in all). One that is not done by then keeps its place in the queue until its lock lapses and
+      // is then picked up again, waiting for the image job it already paid for.
+      { name: "workers", limitMs: 3500, run: () => jobsClosed },
+      { name: "redis", limitMs: 700, run: () => redisClient.quit() },
+      { name: "database", limitMs: 500, run: () => prisma.$disconnect() },
     ],
     SHUTDOWN_HARD_LIMIT_MS
   );

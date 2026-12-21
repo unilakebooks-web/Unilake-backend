@@ -332,15 +332,24 @@ function isDeadJob(err: unknown): boolean {
 }
 
 /**
- * True when the job an error came from is of no use to a run that starts again: it is dead (see isDeadJob), or it
- * hung until our polling limit. In both cases the next run must submit a new job, so the worker forgets the id.
- * Any other error (R2 or the database failing after the image came back, a RunPod outage) says nothing against the
- * job, so its id is kept and the next run waits for it instead of paying twice.
+ * True when the job an error came from is dead (see isDeadJob): the next run must submit a new job, so the worker
+ * forgets the id. Any other error (R2 or the database failing after the image came back, a RunPod outage, our own
+ * polling limit while the job may still be queued or running and billed) says nothing against the job, so its id is
+ * kept and the next run waits for it instead of paying twice.
  */
 export function isUnusableJobError(err: unknown): boolean {
-  return (
-    isDeadJob(err) || (err instanceof AppError && err.code === "RUNPOD_POLL_TIMEOUT")
-  );
+  return isDeadJob(err);
+}
+
+/** Notes on an error which RunPod job it came from, so a late failure can only forget that job's id. */
+function tagJob(err: unknown, jobId: string | null): unknown {
+  if (jobId && err instanceof Error) (err as Error & { runpodJobId?: string }).runpodJobId = jobId;
+  return err;
+}
+
+/** The RunPod job an error came from, when known. */
+export function failedJobId(err: unknown): string | null {
+  return (err as { runpodJobId?: string } | null)?.runpodJobId ?? null;
 }
 
 /**
@@ -372,7 +381,7 @@ export async function submitAndAwaitResult(
       finalResponse = await pollUntilDone(jobId);
       imageBuffer = decodeResultImage(finalResponse);
     } catch (err) {
-      if (!isDeadJob(err)) throw err;
+      if (!isDeadJob(err)) throw tagJob(err, jobId);
       logger.warn({ jobId, err }, "[RunPod] The earlier job is gone, submitting a new one");
       finalResponse = undefined;
     }
@@ -381,8 +390,12 @@ export async function submitAndAwaitResult(
   if (!finalResponse || !imageBuffer) {
     jobId = await submit(params);
     await options.onSubmitted?.(jobId);
-    finalResponse = await pollUntilDone(jobId);
-    imageBuffer = decodeResultImage(finalResponse);
+    try {
+      finalResponse = await pollUntilDone(jobId);
+      imageBuffer = decodeResultImage(finalResponse);
+    } catch (err) {
+      throw tagJob(err, jobId);
+    }
   }
 
   return {

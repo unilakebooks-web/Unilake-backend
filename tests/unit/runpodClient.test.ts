@@ -9,6 +9,7 @@ vi.mock("../../src/config/env.js", () => ({
 
 import { AppError } from "../../src/utils/errors.js";
 import {
+  failedJobId,
   isUnusableJobError,
   resumableJobId,
   submitAndAwaitResult,
@@ -191,15 +192,51 @@ describe("resumableJobId", () => {
 
 describe("isUnusableJobError", () => {
   const err = (code: string, message = "x") => new AppError(message, 502, code);
-  it("forgets a job that failed, gave no image, hung past the limit or is unknown to RunPod", () => {
+  it("forgets a job that failed, gave no image or is unknown to RunPod", () => {
     expect(isUnusableJobError(err("RUNPOD_JOB_FAILED"))).toBe(true);
     expect(isUnusableJobError(err("RUNPOD_MALFORMED_OUTPUT"))).toBe(true);
-    expect(isUnusableJobError(err("RUNPOD_POLL_TIMEOUT"))).toBe(true);
     expect(isUnusableJobError(err("RUNPOD_STATUS_FAILED", "RunPod status check failed with HTTP 404"))).toBe(true);
+  });
+  it("keeps a job that hit the polling limit: it may still be queued or running, and billed", () => {
+    expect(isUnusableJobError(err("RUNPOD_POLL_TIMEOUT"))).toBe(false);
   });
   it("keeps a job when the failure came after its image, or from an outage", () => {
     expect(isUnusableJobError(new Error("R2 upload failed"))).toBe(false);
     expect(isUnusableJobError(err("RUNPOD_STATUS_FAILED", "RunPod status check failed with HTTP 503"))).toBe(false);
     expect(isUnusableJobError("string")).toBe(false);
+  });
+});
+
+describe("failedJobId", () => {
+  it("names the job a failure came from, for a new job and for a resumed one", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url.endsWith("/run")
+          ? json({ id: "job-new", status: "IN_QUEUE" })
+          : json({ id: "x", status: "FAILED", error: "boom" })
+      )
+    );
+    await expect(submitAndAwaitResult(PARAMS)).rejects.toSatisfy((e) => failedJobId(e) === "job-new");
+    // the resumed job cannot be reached, so the error names it
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) =>
+        url.endsWith("/run")
+          ? json({ id: "job-new", status: "IN_QUEUE" })
+          : url.endsWith("/status/job-old")
+            ? new Response("x", { status: 503 })
+            : json({ id: "job-new", status: "FAILED" })
+      )
+    );
+    const pending = submitAndAwaitResult(PARAMS, { resumeJobId: "job-old" });
+    const failure = expect(pending).rejects.toSatisfy((e) => failedJobId(e) === "job-old");
+    await vi.advanceTimersByTimeAsync(5000);
+    await failure;
+  });
+
+  it("is null for an error with no job, such as a rejected submission", () => {
+    expect(failedJobId(new Error("x"))).toBeNull();
+    expect(failedJobId(null)).toBeNull();
   });
 });

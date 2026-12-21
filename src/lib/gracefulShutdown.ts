@@ -54,3 +54,31 @@ export async function runGracefulShutdown(
   logger.info("Shutdown complete.");
   exit(0);
 }
+
+/** The part of a ws server the shutdown needs. */
+type ClientSet = { clients: Set<{ close: (code?: number, reason?: string) => void; terminate: () => void }> };
+
+/**
+ * Tells every WebSocket visitor the server is going away (close code 1001), then cuts the ones that did not leave
+ * within `graceMs`. An open WebSocket keeps `server.close` from ever calling back, so this runs before it.
+ */
+export async function closeWebSocketClients(wss: ClientSet, graceMs = 300): Promise<void> {
+  for (const client of wss.clients) client.close(1001, "Server shutting down");
+  await new Promise((resolve) => setTimeout(resolve, graceMs));
+  for (const client of wss.clients) client.terminate();
+}
+
+/**
+ * Stops accepting visitors and resolves when every request being answered has finished. Idle connections are
+ * closed so the wait does not hang on them. The step limit in the caller cuts anything still busy.
+ */
+export async function drainHttpServer(
+  server: { close: (cb: () => void) => unknown; closeIdleConnections?: () => void },
+  closeClients: () => Promise<void>
+): Promise<void> {
+  const closed = new Promise<void>((resolve) => server.close(() => resolve()));
+  server.closeIdleConnections?.();
+  await closeClients();
+  server.closeIdleConnections?.();
+  await closed;
+}
