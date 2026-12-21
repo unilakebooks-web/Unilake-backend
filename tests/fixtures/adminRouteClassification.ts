@@ -37,6 +37,7 @@ export const MASTER_ROUTES: string[] = [
   "GET /paid-preview/settings",
   "PUT /paid-preview/settings",
   "POST /paid-preview/:paidPreviewId/refund",
+  "POST /paid-preview/:paidPreviewId/retry-refund",
   "GET /comics",
   "GET /comics/:comicId",
   "POST /comics/thumbnails/upload-urls",

@@ -27,9 +27,13 @@ import {
   bookIsPaid,
   canReceivePreview,
   fillPlaceholders,
+  feeRefundState,
   lowestPaidPages,
   pickPreviewPages,
+  rebuyGuard,
 } from "../utils/paidPreview.js";
+
+export { feeRefundState };
 import { paymentMadeAt, type PaymentFields } from "../utils/paymentMatch.js";
 import { OPEN_DISPUTE_STATUSES } from "../config/refunds.js";
 import { acquireSlot } from "../utils/keyedQueue.js";
@@ -377,14 +381,6 @@ async function startCheckout(sessionId: string, userId: string) {
     notificationEmail: session.notificationEmail,
   };
 }
-
-/** A purchase refunded in full and paid out: not lost in a dispute, no refund still open or failed. */
-const rebuyGuard: Prisma.PaidPreviewWhereInput = {
-  status: "REFUNDED",
-  // No dispute, or one that is over without being lost: reopening never wipes an open dispute.
-  OR: [{ disputeStatus: null }, { disputeStatus: { in: ["won", "closed"] } }],
-  refunds: { some: {}, none: { status: { not: "PROCESSED" } } },
-};
 
 async function canBuyAgain(existing: PaidPreview): Promise<boolean> {
   return (
@@ -871,7 +867,7 @@ export async function listPaidPreviews({
       skip: (page - 1) * pageSize,
       take: pageSize,
       include: {
-        refunds: { select: { status: true, razorpayPaymentId: true } },
+        refunds: { select: { status: true, razorpayPaymentId: true, createdAt: true } },
         orderSession: {
           select: {
             childName: true,
@@ -919,6 +915,11 @@ export async function listPaidPreviews({
       // For a refunded fee: DONE (accepted by Razorpay), LOST_DISPUTE (taken back by the bank),
       // FAILED, or WAITING (asked for, not sent yet).
       feeRefund: row.status !== "REFUNDED" ? null : feeRefundState(row),
+      // When the refund of this fee was asked for, for a "pending since" label.
+      feeRefundAt:
+        row.status === "REFUNDED"
+          ? (row.refunds.find((r) => r.razorpayPaymentId === row.razorpayPaymentId)?.createdAt ?? row.refundedAt)
+          : null,
       invoiceNumber: row.invoiceNumber,
       // The tax inside a lapsed fee, as on its invoice.
       invoiceGst:
@@ -942,22 +943,6 @@ export async function listPaidPreviews({
       totalPages: Math.ceil(total / pageSize),
     },
   };
-}
-
-/**
- * The state of the refund of the fee payment of a refunded purchase. Only the refund of that
- * payment counts: an earlier refund (before the purchase was bought again) or a refund of an
- * extra payment says nothing about it.
- */
-export function feeRefundState(row: {
-  razorpayPaymentId: string | null;
-  disputeStatus: string | null;
-  refunds: { razorpayPaymentId: string; status: string }[];
-}): "DONE" | "LOST_DISPUTE" | "FAILED" | "WAITING" {
-  const own = row.refunds.filter((r) => r.razorpayPaymentId === row.razorpayPaymentId);
-  if (own.some((r) => r.status === "PENDING" || r.status === "PROCESSED")) return "DONE";
-  if (row.disputeStatus === "lost") return "LOST_DISPUTE";
-  return own.some((r) => r.status === "FAILED") ? "FAILED" : "WAITING";
 }
 
 export async function refundUnusedPreview(paidPreviewId: string) {

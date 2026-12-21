@@ -343,6 +343,7 @@ import {
   exportPreviewTaxReportHandler,
   listPaidPreviewsHandler,
   refundPaidPreviewHandler,
+  retryPreviewFeeRefundHandler,
   updatePaidPreviewSettingsHandler,
 } from "../controllers/paidPreview.controller.js";
 import { paidPreviewSettingsSchema } from "../validators/paidPreview.schema.js";
@@ -869,6 +870,7 @@ router.put(
 router.get("/paid-preview", listPaidPreviewsHandler);
 router.get("/paid-preview/tax-report", exportPreviewTaxReportHandler);
 router.post("/paid-preview/:paidPreviewId/refund", refundPaidPreviewHandler);
+router.post("/paid-preview/:paidPreviewId/retry-refund", retryPreviewFeeRefundHandler);
 
 // coupons
 // NOTE: GET /coupons/customers must stay above GET /coupons/:id, or "customers"

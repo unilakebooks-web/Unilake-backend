@@ -321,50 +321,54 @@ describe("the day of an order on the chart", () => {
 });
 
 describe("the tax report", () => {
-  it("lists lapsed invoices with the split and a total, and asks for the India days", async () => {
-    prismaMock.paidPreview.findMany.mockResolvedValue([
-      {
-        fee: D(49),
-        invoiceNumber: "PRV-26-00001",
-        invoiceIssuedAt: at("2027-01-02T08:00:00Z"),
-        buyerState: "Kerala",
-        ...GST,
-      },
-      {
-        fee: D(49),
-        invoiceNumber: "PRV-26-00002",
-        invoiceIssuedAt: at("2027-01-03T08:00:00Z"),
-        buyerState: "Uttar Pradesh",
-        ...GST,
-      },
-    ]);
+  const invoice = (over: Record<string, unknown>) => ({
+    fee: D(49),
+    invoiceNumber: "PRV-26-00001",
+    invoiceIssuedAt: at("2027-01-02T08:00:00Z"),
+    buyerState: "Kerala",
+    ...GST,
+    ...over,
+  });
+  const read = async (rows: Record<string, unknown>[]) => {
+    prismaMock.paidPreview.findMany.mockResolvedValue(rows);
     const csv = await exportPreviewTaxReportCsv("2027-01-01", "2027-01-31");
-    const lines = csv.replace("\uFEFF", "").trim().split("\r\n");
+    return csv.replace("\uFEFF", "").trim().split("\r\n");
+  };
+
+  it("lists invoices and receipts in invoice order with a totals row, and asks for the India days", async () => {
+    const lines = await read([
+      invoice({}),
+      invoice({ invoiceNumber: "PRV-26-00002", invoiceIssuedAt: at("2027-01-03T08:00:00Z"), buyerState: "Uttar Pradesh" }),
+      invoice({ invoiceNumber: "PRV-26-00003", invoiceGstin: null, invoiceGstRate: null, buyerState: null }),
+    ]);
     expect(lines[0]).toBe(
-      "Invoice number,Issue date,Buyer state,Taxable value,CGST,SGST,IGST,Total"
+      "Invoice number,Type,Issue date,Buyer state,Place of supply note,Taxable value,CGST,SGST,IGST,Total"
     );
-    expect(lines[1]).toBe("PRV-26-00001,2027-01-02,Kerala,41.53,0.00,0.00,7.47,49.00");
-    expect(lines[2]).toBe(
-      "PRV-26-00002,2027-01-03,Uttar Pradesh,41.52,3.74,3.74,0.00,49.00"
+    expect(lines[1]).toBe("PRV-26-00001,Tax invoice,2027-01-02,Kerala,,41.53,0.00,0.00,7.47,49.00");
+    expect(lines[2]).toBe("PRV-26-00002,Tax invoice,2027-01-03,Uttar Pradesh,,41.52,3.74,3.74,0.00,49.00");
+    // A receipt has no tax and says why its place of supply is blank.
+    expect(lines[3]).toBe(
+      'PRV-26-00003,Receipt,2027-01-02,,"State not given, treated as Uttar Pradesh",49.00,0.00,0.00,0.00,49.00'
     );
-    const where = prismaMock.paidPreview.findMany.mock.calls[0]![0].where;
-    expect(where.status).toBe("LAPSED");
-    expect(where.invoiceIssuedAt.gte).toEqual(at("2026-12-31T18:30:00Z"));
-    expect(where.invoiceIssuedAt.lt).toEqual(at("2027-01-31T18:30:00Z"));
+    // Taxable value, taxes and total add up over the documents.
+    expect(lines[4]).toBe("Total,3 documents,,,,132.05,3.74,3.74,7.47,147.00");
+    const call = prismaMock.paidPreview.findMany.mock.calls[0]![0];
+    expect(call.orderBy).toEqual({ invoiceNumber: "asc" });
+    expect(call.where.status).toBe("LAPSED");
+    // Receipts are in: no GSTIN condition.
+    expect(call.where).not.toHaveProperty("invoiceGstin");
+    expect(call.where.invoiceIssuedAt.gte).toEqual(at("2026-12-31T18:30:00Z"));
+    expect(call.where.invoiceIssuedAt.lt).toEqual(at("2027-01-31T18:30:00Z"));
+  });
+
+  it("has only a totals row when nothing was issued", async () => {
+    const lines = await read([]);
+    expect(lines[1]).toBe("Total,0 documents,,,,0.00,0.00,0.00,0.00,0.00");
   });
 
   it("quotes a buyer state that could be read as a formula", async () => {
-    prismaMock.paidPreview.findMany.mockResolvedValue([
-      {
-        fee: D(49),
-        invoiceNumber: "PRV-26-00003",
-        invoiceIssuedAt: at("2027-01-02T08:00:00Z"),
-        buyerState: "=cmd",
-        ...GST,
-      },
-    ]);
-    const csv = await exportPreviewTaxReportCsv("2027-01-01", "2027-01-31");
-    expect(csv).toContain(",'=cmd,");
+    const lines = await read([invoice({ buyerState: "=cmd" })]);
+    expect(lines[1]).toContain(",'=cmd,");
   });
 });
 
@@ -383,7 +387,7 @@ describe("the tax report dates", () => {
   });
 
   it("refuses a backwards range and one over 400 days", () => {
-    expect(message("2027-02-01", "2027-01-01")).toBe("from must not be after to");
+    expect(message("2027-02-01", "2027-01-01")).toBe("The first day cannot be after the last day");
     expect(ok("2026-01-01", "2027-02-05").success).toBe(true);
     expect(message("2026-01-01", "2027-02-06")).toBe("Choose at most 400 days at a time");
   });

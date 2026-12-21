@@ -173,3 +173,29 @@ export function declaredValue(order: {
 }): number {
   return Number(order.amount) + Number(order.previewAdvance ?? 0);
 }
+
+/** A purchase refunded in full and paid out: not lost in a dispute, no refund still open or failed. */
+export const rebuyGuard: Prisma.PaidPreviewWhereInput = {
+  status: "REFUNDED",
+  // No dispute, or one that is over without being lost: reopening never wipes an open dispute.
+  OR: [{ disputeStatus: null }, { disputeStatus: { in: ["won", "closed"] } }],
+  refunds: { some: {}, none: { status: { not: "PROCESSED" } } },
+};
+
+/**
+ * The state of the refund of the fee payment of a refunded purchase. Only the refund of that
+ * payment counts: an earlier refund (before the purchase was bought again) or a refund of an
+ * extra payment says nothing about it. PENDING is accepted by the payment provider and not yet
+ * paid out; DONE is paid out.
+ */
+export function feeRefundState(row: {
+  razorpayPaymentId: string | null;
+  disputeStatus: string | null;
+  refunds: { razorpayPaymentId: string; status: string }[];
+}): "DONE" | "PENDING" | "LOST_DISPUTE" | "FAILED" | "WAITING" {
+  const own = row.refunds.filter((r) => r.razorpayPaymentId === row.razorpayPaymentId);
+  if (own.some((r) => r.status === "PROCESSED")) return "DONE";
+  if (own.some((r) => r.status === "PENDING")) return "PENDING";
+  if (row.disputeStatus === "lost") return "LOST_DISPUTE";
+  return own.some((r) => r.status === "FAILED") ? "FAILED" : "WAITING";
+}

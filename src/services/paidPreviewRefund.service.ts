@@ -9,6 +9,7 @@ import type {
 } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
+import { ConflictError, NotFoundError } from "../utils/errors.js";
 import {
   createRazorpayRefund,
   listPaymentRefunds,
@@ -136,6 +137,50 @@ export async function refundExtraPreviewPayment(payment: {
   await sendPreviewRefundSafely(row);
 }
 
+/**
+ * Staff start the refund of a fee again after Razorpay gave up on it. Only a failed refund of the
+ * fee payment of a refunded purchase; the claim is one guarded write, so a second click or a
+ * second admin changes nothing, and a refund that is pending or paid out is never sent again.
+ */
+export async function retryFailedFeeRefund(paidPreviewId: string) {
+  const preview = await prisma.paidPreview.findUnique({
+    where: { id: paidPreviewId },
+    select: { status: true, razorpayPaymentId: true },
+  });
+  if (!preview) throw new NotFoundError("Paid preview not found");
+  const row = preview.razorpayPaymentId
+    ? await prisma.paidPreviewRefund.findUnique({
+        where: { razorpayPaymentId: preview.razorpayPaymentId },
+      })
+    : null;
+  if (preview.status !== "REFUNDED" || !row || row.paidPreviewId !== paidPreviewId) {
+    throw new ConflictError("There is no refund of this fee to retry.");
+  }
+  if (row.status !== "FAILED") {
+    throw new ConflictError(
+      row.status === "PENDING" || row.status === "PROCESSED"
+        ? "This refund is already on its way or paid out."
+        : "Only a failed refund can be retried."
+    );
+  }
+  const { count } = await prisma.paidPreviewRefund.updateMany({
+    where: { id: row.id, status: "FAILED" },
+    data: { status: "REQUESTED", failureReason: null },
+  });
+  if (count !== 1) {
+    throw new ConflictError("This refund changed. Reload the page.");
+  }
+  await sendPreviewRefund({ ...row, status: "REQUESTED", failureReason: null }, true).catch(
+    (err) => {
+      logger.error(
+        { err, paidPreviewId },
+        "Retrying a preview refund failed, the sweep will try again"
+      );
+    }
+  );
+  return { id: paidPreviewId };
+}
+
 /** The row is stored: whatever fails here, the sweep finishes it. */
 export async function sendPreviewRefundSafely(
   row: PaidPreviewRefund
@@ -223,15 +268,27 @@ async function keepWaiting(
   if (giveUp && count === 1) await tellTeam(row);
 }
 
-/** Sends the refund unless Razorpay already holds it; only the unrefunded rest is sent. */
-async function sendPreviewRefund(row: PaidPreviewRefund): Promise<void> {
+/** Our refunds of this row at Razorpay: the first has the row id as receipt, a retry has a suffix. */
+const isOwnReceipt = (receipt: string | null | undefined, rowId: string) =>
+  receipt === rowId || !!receipt?.startsWith(`${rowId}-`);
+
+/**
+ * Sends the refund unless Razorpay already holds it; only the unrefunded rest is sent. After a
+ * retry was asked for, an earlier failed refund of this row is not taken as the answer: a new one
+ * is sent with its own receipt, which is the same for every caller in the same state.
+ */
+async function sendPreviewRefund(
+  row: PaidPreviewRefund,
+  retry = false
+): Promise<void> {
   let listed: RazorpayRefund[];
   try {
     listed = await listPaymentRefunds(row.razorpayPaymentId);
   } catch (err) {
     return keepWaiting(row, err instanceof Error ? err.message : String(err));
   }
-  const own = listed.find((r) => r.receipt === row.id);
+  const mine = listed.filter((r) => isOwnReceipt(r.receipt, row.id));
+  const own = mine.find((r) => r.status !== "failed") ?? (retry ? undefined : mine[0]);
   if (own) return applyRazorpayRefund(row, own.id, refundStatusOf(own.status));
 
   const counted = listed.filter((r) => r.status !== "failed");
@@ -249,10 +306,10 @@ async function sendPreviewRefund(row: PaidPreviewRefund): Promise<void> {
     {
       amount: left,
       speed: "normal",
-      receipt: row.id,
+      receipt: mine.length === 0 ? row.id : `${row.id}-${mine.length + 1}`,
       notes: { paidPreviewId: row.paidPreviewId },
     },
-    `${row.id}-${left}`
+    mine.length === 0 ? `${row.id}-${left}` : `${row.id}-${left}-${mine.length}`
   );
   if (result.kind === "accepted") {
     return applyRazorpayRefund(
@@ -277,7 +334,7 @@ export async function recordPreviewRefundEvent(
     where: { razorpayPaymentId: paymentId },
   });
   if (row) {
-    if (refund.receipt === row.id || refund.id === row.razorpayRefundId) {
+    if (isOwnReceipt(refund.receipt, row.id) || refund.id === row.razorpayRefundId) {
       await applyRazorpayRefund(row, refund.id, status);
     }
     return true;

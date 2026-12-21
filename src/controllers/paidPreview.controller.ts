@@ -3,6 +3,7 @@ import { z } from "zod";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { ForbiddenError, ValidationError } from "../utils/errors.js";
 import { sendSuccess } from "../utils/response.js";
+import { retryFailedFeeRefund } from "../services/paidPreviewRefund.service.js";
 import { taxReportQuerySchema } from "../validators/paidPreview.schema.js";
 import { checkoutParamsSchema } from "../validators/checkout.schema.js";
 import {
@@ -161,5 +162,12 @@ export const getPaidPreviewInvoiceHandler = asyncHandler(
     );
     res.setHeader("Cache-Control", "no-store");
     res.send(Buffer.from(bytes));
+  }
+);
+
+export const retryPreviewFeeRefundHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const result = await retryFailedFeeRefund(paidPreviewIdOf(req));
+    sendSuccess(res, 200, result, "The refund of the preview fee is being sent again");
   }
 );

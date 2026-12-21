@@ -335,5 +335,13 @@ describe("the admin purchases list", () => {
     expect(
       feeRefundState({ razorpayPaymentId: "pay_old", disputeStatus: null, refunds })
     ).toBe("DONE");
+    // Accepted by Razorpay but not paid out yet is its own state.
+    expect(
+      feeRefundState({
+        razorpayPaymentId: "pay_1",
+        disputeStatus: null,
+        refunds: [{ razorpayPaymentId: "pay_1", status: "PENDING" }],
+      })
+    ).toBe("PENDING");
   });
 });

@@ -146,14 +146,14 @@ function isRealDate(value: string): boolean {
 
 export const taxReportQuerySchema = z
   .object({
-    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "from must be YYYY-MM-DD"),
-    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "to must be YYYY-MM-DD"),
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose the first day of the report"),
+    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Choose the last day of the report"),
   })
   .refine(
     ({ from, to }) => isRealDate(from) && isRealDate(to),
     "Enter real dates, for example 2027-01-31"
   )
-  .refine(({ from, to }) => from <= to, "from must not be after to")
+  .refine(({ from, to }) => from <= to, "The first day cannot be after the last day")
   .refine(
     ({ from, to }) =>
       Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) <=

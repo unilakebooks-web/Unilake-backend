@@ -224,8 +224,10 @@ export function buildReconciliation(input: {
 
 const REPORT_HEADERS = [
   "Invoice number",
+  "Type",
   "Issue date",
   "Buyer state",
+  "Place of supply note",
   "Taxable value",
   "CGST",
   "SGST",
@@ -243,8 +245,9 @@ function csvCell(value: string): string {
 }
 
 /**
- * The invoices of fees that lapsed, issued from `from` to `to` (inclusive India days), as CSV text.
- * Receipts without a GSTIN have no invoice number and are left out: they carry no tax.
+ * The invoices and receipts of fees that lapsed, issued from `from` to `to` (inclusive India days),
+ * in invoice number order, as CSV text with a totals row. A receipt (no GSTIN) is a row of its own
+ * with no tax, so the numbers do not jump when the GSTIN setting changes.
  */
 export async function exportPreviewTaxReportCsv(
   from: string,
@@ -254,13 +257,12 @@ export async function exportPreviewTaxReportCsv(
     where: {
       status: "LAPSED",
       invoiceNumber: { not: null },
-      invoiceGstin: { not: null },
       invoiceIssuedAt: {
         gte: new Date(`${from}T00:00:00+05:30`),
         lt: new Date(new Date(`${to}T00:00:00+05:30`).getTime() + 86_400_000),
       },
     },
-    orderBy: { invoiceIssuedAt: "asc" },
+    orderBy: { invoiceNumber: "asc" },
     select: {
       fee: true,
       invoiceNumber: true,
@@ -270,23 +272,48 @@ export async function exportPreviewTaxReportCsv(
       buyerState: true,
     },
   });
-  const lines = [
-    REPORT_HEADERS.join(","),
-    ...rows.map((row) => {
-      const tax = taxOfLapsedFee(row);
-      return [
-        row.invoiceNumber ?? "",
-        row.invoiceIssuedAt ? toIstDate(row.invoiceIssuedAt) : "",
-        row.buyerState ?? "",
-        tax.taxable.toFixed(2),
-        tax.cgst.toFixed(2),
-        tax.sgst.toFixed(2),
-        tax.igst.toFixed(2),
-        row.fee.toFixed(2),
-      ]
-        .map(csvCell)
-        .join(",");
-    }),
-  ];
-  return "﻿" + lines.join("\r\n") + "\r\n";
+  const total = {
+    taxable: ZERO(),
+    cgst: ZERO(),
+    sgst: ZERO(),
+    igst: ZERO(),
+    fee: ZERO(),
+  };
+  const lines = rows.map((row) => {
+    const tax = taxOfLapsedFee(row);
+    total.taxable = total.taxable.plus(tax.taxable);
+    total.cgst = total.cgst.plus(tax.cgst);
+    total.sgst = total.sgst.plus(tax.sgst);
+    total.igst = total.igst.plus(tax.igst);
+    total.fee = total.fee.plus(row.fee);
+    return [
+      row.invoiceNumber ?? "",
+      row.invoiceGstin ? "Tax invoice" : "Receipt",
+      row.invoiceIssuedAt ? toIstDate(row.invoiceIssuedAt) : "",
+      row.buyerState ?? "",
+      row.buyerState?.trim() ? "" : "State not given, treated as Uttar Pradesh",
+      tax.taxable.toFixed(2),
+      tax.cgst.toFixed(2),
+      tax.sgst.toFixed(2),
+      tax.igst.toFixed(2),
+      row.fee.toFixed(2),
+    ]
+      .map(csvCell)
+      .join(",");
+  });
+  const totals = [
+    "Total",
+    `${rows.length} documents`,
+    "",
+    "",
+    "",
+    total.taxable.toFixed(2),
+    total.cgst.toFixed(2),
+    total.sgst.toFixed(2),
+    total.igst.toFixed(2),
+    total.fee.toFixed(2),
+  ]
+    .map(csvCell)
+    .join(",");
+  return "\uFEFF" + [REPORT_HEADERS.join(","), ...lines, totals].join("\r\n") + "\r\n";
 }
