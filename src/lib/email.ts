@@ -145,7 +145,7 @@ function isRetryableError(err: unknown): boolean {
  * mail clients (screen readers, some corporate filters) see something
  * readable instead of raw markup.
  */
-function htmlToPlainText(html: string): string {
+export function htmlToPlainText(html: string): string {
   return html
     // <head> holds only the <title>, which would otherwise print as a
     // duplicate first line above the visible header.
@@ -215,6 +215,8 @@ export type SendEmailParams = {
   idempotencyKey?: string;
   /** Files to attach. Sent only when given. */
   attachments?: { filename: string; content: Buffer }[];
+  /** A full "Name <address>" sender. Omitted = the order sender from the environment (every existing caller). */
+  from?: string;
 };
 
 export type SendEmailResult = {
@@ -256,7 +258,8 @@ export async function sendEmail(
     throw new EmailGuardRefusal();
   }
 
-  const from = `${config.email.fromName} <${config.email.fromAddress}>`;
+  const from =
+    params.from ?? `${config.email.fromName} <${config.email.fromAddress}>`;
   const text = params.text ?? htmlToPlainText(params.html);
 
   let lastError: unknown;

@@ -98,6 +98,9 @@ export const config = {
     fromAddress: process.env.EMAIL_FROM_ADDRESS!,
     fromName: process.env.EMAIL_FROM_NAME!,
   },
+  // Optional. The signing secret of the email provider's webhook (Svix, starts with "whsec_"). Empty: POST /api/webhooks/resend
+  // answers 404 and bounces and complaints are not recorded.
+  resendWebhookSecret: process.env.RESEND_WEBHOOK_SECRET?.trim() || undefined,
   // Optional. "on" also counts failed coupon attempts per IP address (utils/attemptLimiter.ts). Leave it off until
   // the address the server reads from the proxy has been checked to be the visitor's own; otherwise every visitor
   // would share one counter. Anything else means off.

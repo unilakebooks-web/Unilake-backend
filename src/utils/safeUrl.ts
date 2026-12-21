@@ -5,7 +5,7 @@
 // are replaced and only the shape of the address is kept.
 import { LOG_CENSOR as CENSOR } from "../lib/logCensor.js";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-const TOKEN_PATH = /\/(shares|unsubscribe)\/[^/?#]+/gi;
+const TOKEN_PATH = /\/(shares|unsubscribe|confirm|click)\/[^/?#]+/gi;
 
 export function safeUrl(url: string | undefined | null): string {
   if (!url) return "";

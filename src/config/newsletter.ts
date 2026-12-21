@@ -1,0 +1,67 @@
+// Newsletter signup and advertising campaigns. Constants on purpose (see config/reminders.ts): a value that can be
+// misconfigured in one environment gives behaviour that is wrong but never errors.
+//
+// ⚠️ The signup form's wording and the age bands are repeated in the frontend (the newsletter form component).
+// Change the text and NEWSLETTER_WORDING_VERSION together, or a consent record names wording that was never shown.
+
+import { DAY_MS } from "./reminders.js";
+
+/** Tag stored with a confirmed signup: which text the visitor saw next to the form. */
+export const NEWSLETTER_WORDING_VERSION = "newsletter-v1";
+
+/** The child's age bands a visitor may pick (optional). */
+export const NEWSLETTER_AGE_BANDS = [
+  "0-2",
+  "3-5",
+  "6-8",
+  "9-12",
+  "13+",
+] as const;
+
+/** An unconfirmed signup is deleted after this long and is never mailed a promotion. */
+export const NEWSLETTER_CONFIRM_EXPIRY_DAYS = 7;
+export const NEWSLETTER_CONFIRM_EXPIRY_MS =
+  NEWSLETTER_CONFIRM_EXPIRY_DAYS * DAY_MS;
+
+/** The same address gets a new confirmation mail at most this often, so a form cannot be used to mail someone over and over. */
+export const NEWSLETTER_CONFIRM_RESEND_GAP_MS = 10 * 60 * 1000;
+
+/**
+ * Confirmation mails sent in one India day. They are sent from the order sender and are counted in the same
+ * daily budget as reminders and broadcasts (services/reminder.service.ts countBudgetUsed), so a flood of signups
+ * cannot use up the day's mail. Past this the signup is kept and the person can ask again later.
+ */
+export const NEWSLETTER_CONFIRM_DAILY_CAP = 25;
+export const NEWSLETTER_CONFIRM_KEY_PREFIX = "newsletter_confirm_count:";
+
+/** Domains whose mail we have verified with the email provider: a campaign may only be sent from one of these. */
+export const VERIFIED_SENDER_DOMAINS = [
+  "news.unilakekids.com",
+  "unilakekids.com",
+];
+
+/** Used until an admin saves a sender. Promotions go from the news subdomain; orders and reminders stay on the order sender. */
+export const DEFAULT_SENDER = {
+  fromAddress: "hello@news.unilakekids.com",
+  fromName: "UniLake Kids",
+};
+
+/** The email plan we are on today (Resend Free). Shown in the capacity warning; buying a larger plan is the owner's step. */
+export const EMAIL_PLAN = {
+  name: "Resend Free",
+  dailyLimit: 100,
+  monthlyLimit: 3000,
+};
+
+/** Content limits of a campaign. */
+export const MAX_CAMPAIGN_BLOCKS = 30;
+export const MAX_CAMPAIGN_TEXT_CHARS = 12000;
+export const PREHEADER_MAX_CHARS = 110;
+
+/** A scheduled start must be at least this far ahead and at most this far ahead. */
+export const SCHEDULE_MIN_LEAD_MS = 10 * 60 * 1000;
+export const SCHEDULE_MAX_LEAD_MS = 30 * DAY_MS;
+
+/** Link tags added to links on our own site in every campaign. */
+export const UTM_SOURCE = "email";
+export const UTM_MEDIUM = "broadcast";

@@ -52,6 +52,13 @@ import {
   getPublicPaidPreviewSettingsHandler,
   movePaidPreviewHandler,
 } from "../controllers/paidPreview.controller.js";
+import {
+  clickRedirectHandler,
+  confirmSubscriptionHandler,
+  describeConfirmationHandler,
+  subscribeHandler,
+} from "../controllers/newsletter.controller.js";
+import { subscribeSchema } from "../validators/newsletter.schema.js";
 const router = Router();
 
 // This will give the public comic
@@ -161,5 +168,12 @@ router.post(
 // anyone); POST does it, and is also the one-click POST named in the List-Unsubscribe header.
 router.get("/email/unsubscribe/:token", getUnsubscribeInfoHandler);
 router.post("/email/unsubscribe/:token", applyUnsubscribeHandler);
+
+// newsletter signup (double opt-in): the form only asks for a confirmation mail and always answers the same; GET describes the
+// confirm link, POST confirms. The click route is the redirect behind every button in a campaign mail.
+router.post("/newsletter/subscribe", validateBody(subscribeSchema), guardForm("newsletterForm"), subscribeHandler);
+router.get("/newsletter/confirm/:token", describeConfirmationHandler);
+router.post("/newsletter/confirm/:token", confirmSubscriptionHandler);
+router.get("/email/click/:token", clickRedirectHandler);
 
 export default router;

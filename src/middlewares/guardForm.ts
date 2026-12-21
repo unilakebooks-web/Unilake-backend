@@ -37,7 +37,7 @@ import { hitLimit, normaliseAddress } from "../utils/usageLimiter.js";
  * address is never stuck.
  */
 export const guardForm = (
-  name: Extract<UsageLimitName, "feedbackForm" | "contactForm">
+  name: Extract<UsageLimitName, "feedbackForm" | "contactForm" | "newsletterForm">
 ) => {
   const middleware = async (
     req: Request,
