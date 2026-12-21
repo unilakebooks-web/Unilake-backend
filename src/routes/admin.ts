@@ -340,6 +340,7 @@ import {
 
 import {
   getAdminPaidPreviewSettingsHandler,
+  listPaidPreviewsHandler,
   refundPaidPreviewHandler,
   updatePaidPreviewSettingsHandler,
 } from "../controllers/paidPreview.controller.js";
@@ -864,6 +865,7 @@ router.put(
   validateBody(paidPreviewSettingsSchema),
   updatePaidPreviewSettingsHandler
 );
+router.get("/paid-preview", listPaidPreviewsHandler);
 router.post("/paid-preview/:paidPreviewId/refund", refundPaidPreviewHandler);
 
 // coupons

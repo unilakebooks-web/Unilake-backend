@@ -490,7 +490,7 @@ model PageVersion {
   comfyJobId      String? // RunPod job ID for the face-swap job
   displayImageUrl String? // for storing the display URL that ougth to be displayed in the browser
   finalImageUrl   String? // ComfyUI output - face-swapped + text-stamped, shown to user & used in PDF
-  // Watermarked small copy of a page bought as paid preview: all the customer gets until the book is paid.
+  // No longer written or shown. Kept so the files of rows that have one are still deleted with the book.
   previewImageUrl String?
 
   isSelected   Boolean           @default(false) // chosen by user at confirm step
@@ -1827,6 +1827,10 @@ model PaidPreview {
   hardcoverAdjustment Decimal           @db.Decimal(10, 2)
   pageIds             String[]          @default([]) // the extra pages this purchase unlocks
 
+  // Set when an unused purchase was moved to another book of the same comic. Possible once.
+  movedFromSessionId String?
+  movedAt            DateTime?
+
   razorpayOrderId            String   @unique
   supersededRazorpayOrderIds String[] @default([])
   razorpayPaymentId          String?  @unique
@@ -1865,6 +1869,7 @@ model PaidPreview {
 
   @@index([userId, comicId, status])
   @@index([status, expiresAt])
+  @@index([movedFromSessionId])
   @@map("paid_previews")
 }
 

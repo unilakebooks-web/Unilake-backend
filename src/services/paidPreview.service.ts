@@ -1,6 +1,6 @@
 // Paid preview: the customer pays a fee to see more of the book. The fee is an advance on that
 // book. The free preview is untouched; the extra pages are made after the fee is received and are
-// shown only as watermarked copies until the book is paid.
+// shown like the free ones.
 
 import { Prisma } from "../generated/prisma/client.js";
 import type { PaidPreview } from "../generated/prisma/client.js";
@@ -25,10 +25,13 @@ import {
 import { DAY_MS } from "../config/reminders.js";
 import {
   bookIsPaid,
+  canReceivePreview,
   fillPlaceholders,
+  lowestPaidPages,
   pickPreviewPages,
 } from "../utils/paidPreview.js";
 import { paymentMadeAt, type PaymentFields } from "../utils/paymentMatch.js";
+import { OPEN_DISPUTE_STATUSES } from "../config/refunds.js";
 import { acquireSlot } from "../utils/keyedQueue.js";
 import { reservationCutoff } from "../utils/couponPricing.js";
 import { RESERVATION_WINDOW_MINUTES } from "../config/coupon.js";
@@ -39,7 +42,13 @@ import {
   enqueuePaidGenerationJobs,
   EXPIRY_EXEMPT_STATUSES,
 } from "./session.service.js";
-import { findUsableCredit } from "./paidPreviewCredit.service.js";
+import {
+  findMovableCredit,
+  findUsableCredit,
+  notDisputed,
+  notHeld,
+  previewPageProgress,
+} from "./paidPreviewCredit.service.js";
 import {
   refundExtraPreviewPayment,
   refundPreviewFee,
@@ -328,6 +337,125 @@ async function loadForCheckout(sessionId: string) {
   return session;
 }
 
+// -- Moving to another book ---------------------------------------------------
+
+/**
+ * Shows the extra pages of an unused purchase on another book of the same comic (a new photo), with
+ * no second fee. Once per purchase. The book it leaves shows those pages as locked again.
+ */
+export async function movePaidPreview(sessionId: string, userId: string) {
+  // The same queue as checkout: a fee is not asked for while the pages are being moved here.
+  const release = await acquireSlot(`paid-preview:${sessionId}`);
+  try {
+    return await moveToSession(sessionId, userId);
+  } finally {
+    release();
+  }
+}
+
+async function moveToSession(sessionId: string, userId: string) {
+  const session = await loadForCheckout(sessionId);
+  if (session.userId !== userId) {
+    throw new ForbiddenError("This book belongs to another account.");
+  }
+  await assertNotExpired(session);
+  const unavailable = new ConflictError(
+    "The extra pages cannot be moved to this book. Reload the page and try again."
+  );
+  if (!canReceivePreview(session)) throw unavailable;
+  // An unpaid attempt to buy the preview of this book, if there is one.
+  const attempt = await prisma.paidPreview.findUnique({
+    where: { orderSessionId: sessionId },
+  });
+  if (attempt && attempt.status !== "PENDING") throw unavailable;
+  const credit = await findMovableCredit(session);
+  if (!credit) throw unavailable;
+  const pageIds = lowestPaidPages(
+    session.sessionPages.map((p) => ({
+      pageId: p.pageId,
+      pageNumber: p.page.pageNumber,
+      isPreviewPage: p.isPreviewPage,
+    })),
+    credit.pageIds.length
+  );
+  if (pageIds.length === 0) throw unavailable;
+
+  const now = new Date();
+  await prisma.$transaction(async (tx) => {
+    // The attempt changes places with the purchase, so a payment made on it late is still known.
+    // Its refund rows, if any, may not be left without it: they wait on the moved purchase.
+    const refunds = attempt
+      ? await tx.paidPreviewRefund.findMany({
+          where: { paidPreviewId: attempt.id },
+          select: { id: true, updatedAt: true },
+        })
+      : [];
+    const hand = async (paidPreviewId: string) => {
+      for (const { id, updatedAt } of refunds) {
+        await tx.paidPreviewRefund.update({
+          where: { id },
+          data: { paidPreviewId, updatedAt },
+        });
+      }
+    };
+    if (attempt) {
+      await hand(credit.id);
+      await tx.paidPreview.delete({
+        where: { id: attempt.id, status: "PENDING" },
+      });
+    }
+    const { count } = await tx.paidPreview.updateMany({
+      where: {
+        id: credit.id,
+        orderSessionId: credit.orderSessionId,
+        status: "PAID",
+        movedAt: null,
+        expiresAt: { gt: now },
+        AND: [notDisputed, notHeld(now)],
+      },
+      data: {
+        orderSessionId: sessionId,
+        movedFromSessionId: credit.orderSessionId,
+        movedAt: now,
+        pageIds,
+        staffAlertedAt: null,
+        notificationEmail:
+          session.notificationEmail ?? credit.notificationEmail,
+      },
+    });
+    if (count !== 1) throw unavailable;
+    if (attempt) {
+      await tx.paidPreview.create({
+        data: { ...attempt, orderSessionId: credit.orderSessionId },
+      });
+      await hand(attempt.id);
+    }
+    // Kept as long as the credit lasts, as at payment.
+    await tx.orderSession.updateMany({
+      where: { id: sessionId, expiresAt: { lt: credit.expiresAt! } },
+      data: { expiresAt: credit.expiresAt! },
+    });
+  });
+  logger.info(
+    { paidPreviewId: credit.id, from: credit.orderSessionId, to: sessionId },
+    "Paid preview moved to another book"
+  );
+  try {
+    await queuePreviewPages({
+      id: credit.id,
+      orderSessionId: sessionId,
+      pageIds,
+    });
+  } catch (err) {
+    // The sweep queues them.
+    logger.error(
+      { err, paidPreviewId: credit.id },
+      "Could not queue the pages of a moved preview"
+    );
+  }
+  return { status: "PAID" as const };
+}
+
 // -- Payment ------------------------------------------------------------------
 
 /** Asks Razorpay for a captured payment on the purchase's order and records it. */
@@ -571,7 +699,14 @@ export async function settlePreviewPageFailures(
   if (preview.pageIds.some((id) => !versions.some((v) => v.pageId === id)))
     return;
 
-  if (!versions.some((v) => v.status === "SD_READY")) {
+  let noneReceived = !versions.some((v) => v.status === "SD_READY");
+  // A moved purchase may have been seen on the book it came from: then the fee is not sent back.
+  if (noneReceived && preview.movedAt) {
+    const { made, queued } = await previewPageProgress(preview);
+    if (made === 0 && queued > 0) return;
+    noneReceived = made === 0;
+  }
+  if (noneReceived) {
     logger.error(
       { paidPreviewId: preview.id },
       "Every paid preview page failed, refunding the fee"
@@ -604,6 +739,7 @@ export async function listUserPaidPreviews(userId: string) {
     select: {
       id: true,
       orderSessionId: true,
+      comicId: true,
       status: true,
       fee: true,
       paidAt: true,
@@ -620,6 +756,73 @@ export async function listUserPaidPreviews(userId: string) {
 }
 
 // -- Admin --------------------------------------------------------------------
+
+/** Every purchase that was paid for, newest first. */
+export async function listPaidPreviews({
+  page,
+  pageSize,
+}: {
+  page: number;
+  pageSize: number;
+}) {
+  const where: Prisma.PaidPreviewWhereInput = { status: { not: "PENDING" } };
+  const [total, rows] = await Promise.all([
+    prisma.paidPreview.count({ where }),
+    prisma.paidPreview.findMany({
+      where,
+      orderBy: [{ paidAt: "desc" }, { id: "desc" }],
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+      include: {
+        orderSession: {
+          select: {
+            childName: true,
+            notificationEmail: true,
+            comic: { select: { title: true } },
+            order: { select: { id: true } },
+          },
+        },
+      },
+    }),
+  ]);
+  const users = await prisma.user.findMany({
+    where: { id: { in: rows.map((r) => r.userId) } },
+    select: { id: true, name: true, email: true },
+  });
+  const userById = new Map(users.map((u) => [u.id, u]));
+  const heldAfter = reservationCutoff(new Date());
+  return {
+    entries: rows.map((row) => ({
+      id: row.id,
+      customerName: userById.get(row.userId)?.name ?? null,
+      customerEmail:
+        userById.get(row.userId)?.email ?? row.orderSession.notificationEmail,
+      childName: row.orderSession.childName,
+      comicTitle: row.orderSession.comic.title,
+      fee: row.fee.toString(),
+      status: row.status,
+      paidAt: row.paidAt,
+      expiresAt: row.expiresAt,
+      // The order that used the credit, otherwise the book's own order if it has one.
+      orderId:
+        (row.status === "APPLIED" ? row.heldOrderId : null) ??
+        row.orderSession.order?.id ??
+        null,
+      refundable:
+        row.status === "PAID" &&
+        !(row.heldOrderId && row.heldAt && row.heldAt > heldAfter) &&
+        !(
+          row.disputeStatus && OPEN_DISPUTE_STATUSES.includes(row.disputeStatus)
+        ),
+    })),
+    pagination: {
+      page,
+      pageSize,
+      total,
+      totalPages: Math.ceil(total / pageSize),
+    },
+  };
+}
 
 export async function refundUnusedPreview(paidPreviewId: string) {
   const preview = await prisma.paidPreview.findUnique({
@@ -639,10 +842,7 @@ export async function refundUnusedPreview(paidPreviewId: string) {
     );
   }
   // Guarded again in the write: a checkout may have taken the hold since it was read.
-  const free = {
-    OR: [{ heldAt: null }, { heldAt: { lte: reservationCutoff(new Date()) } }],
-  };
-  if (!(await refundPreviewFee(paidPreviewId, ["PAID"], free))) {
+  if (!(await refundPreviewFee(paidPreviewId, ["PAID"], notHeld(new Date())))) {
     throw new ConflictError("This preview fee changed, reload the page.");
   }
   return { id: paidPreviewId, status: "REFUNDED" as const };

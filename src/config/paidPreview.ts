@@ -19,11 +19,6 @@ export const MIN_PREVIEW_FEE = 1;
 /** A page bought as preview that failed can be retried this often. */
 export const MAX_PREVIEW_PAGE_RETRIES = 3;
 
-/** The watermarked copy: small enough that a print of it is no use. */
-export const PREVIEW_IMAGE_MAX_EDGE = 1000;
-export const PREVIEW_IMAGE_QUALITY = 70;
-export const PREVIEW_WATERMARK_TEXT = "UNILAKE KIDS PREVIEW";
-
 export const DEFAULT_PAID_PREVIEW_SETTINGS = {
   enabled: false,
   fee: "49",

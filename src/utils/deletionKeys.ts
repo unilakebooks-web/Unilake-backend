@@ -111,7 +111,7 @@ export const IGNORED_URL_COLUMNS: Record<string, string> = {
     "customer photos under sessions/, never a comic key (the allow-list refuses that folder)",
   "OrderSession.bestPhotoUrl": "customer photo under sessions/",
   "PageVersion.textStampedUrl": "generated page under sessions/",
-  "PageVersion.previewImageUrl": "watermarked page under sessions/",
+  "PageVersion.previewImageUrl": "older reduced page copy under sessions/",
   "PageVersion.displayImageUrl": "generated page under sessions/",
   "PageVersion.finalImageUrl": "generated page under sessions/",
   "Order.pdfUrl": "the book PDF under pdfs/",

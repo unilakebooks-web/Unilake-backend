@@ -3,6 +3,7 @@
 import { Prisma } from "../generated/prisma/client.js";
 import type { CoverType } from "../generated/prisma/client.js";
 import { MIN_PAYABLE_MAJOR_UNITS } from "../config/coupon.js";
+import { PAID_PREVIEW_COUNTRY } from "../config/paidPreview.js";
 
 export interface PreviewValues {
   fee: Prisma.Decimal;
@@ -41,18 +42,69 @@ export function pickPreviewPages(
   const free = pages.filter((p) => p.isPreviewPage).length;
   const extra = Math.ceil((percent * pages.length) / 100) - free;
   if (extra <= 0) return [];
+  return lowestPaidPages(pages, extra);
+}
+
+/** The `count` lowest page numbers that are not free. */
+export function lowestPaidPages(
+  pages: { pageId: string; pageNumber: number; isPreviewPage: boolean }[],
+  count: number
+): string[] {
   return pages
     .filter((p) => !p.isPreviewPage)
     .sort((a, b) => a.pageNumber - b.pageNumber)
-    .slice(0, extra)
+    .slice(0, count)
     .map((p) => p.pageId);
 }
+
+/** Whether the pages of a preview bought for another book can be shown on this one. */
+export const canReceivePreview = (
+  session: {
+    isSample: boolean;
+    status: string;
+    shippingCountry: string | null;
+    expiresAt: Date;
+    filesDeletedAt: Date | null;
+    photoDeletedAt: Date | null;
+    order: { status: string } | null;
+  },
+  now = new Date()
+): boolean =>
+  !session.isSample &&
+  (session.status === "PREVIEW_READY" ||
+    session.status === "AWAITING_PAYMENT") &&
+  (!session.shippingCountry ||
+    session.shippingCountry === PAID_PREVIEW_COUNTRY) &&
+  !session.filesDeletedAt &&
+  !session.photoDeletedAt &&
+  session.expiresAt > now &&
+  (!session.order || session.order.status === "CREATED");
 
 /** True when the book itself has been paid for: the originals of its pages may be shown. */
 export const bookIsPaid = (
   order: { status: string } | null | undefined
 ): boolean =>
   !!order && order.status !== "CREATED" && order.status !== "CANCELLED";
+
+/**
+ * Whether the pictures of a page are kept from the customer: the page is not free, the book is not
+ * paid for, and no purchase of this book unlocks it. A cancelled order's book keeps showing what it
+ * showed, less the pages of a purchase that no longer counts. When the purchase was moved away from
+ * it, all its pages that are not free stay hidden.
+ */
+export function hidesPage(
+  page: { pageId: string; isPreviewPage: boolean },
+  order: { status: string } | null | undefined,
+  purchase: { status: string; pageIds: string[] } | null | undefined,
+  movedAway = false
+): boolean {
+  if (page.isPreviewPage || bookIsPaid(order)) return false;
+  const bought = !!purchase?.pageIds.includes(page.pageId);
+  if (bought && !["PENDING", "REFUNDED"].includes(purchase!.status)) {
+    return false;
+  }
+  return order?.status === "CANCELLED" ? bought || movedAway : true;
+}
 
 /** "49" or "49.50": no trailing zeros in customer texts. */
 export const plainAmount = (amount: Prisma.Decimal): string =>

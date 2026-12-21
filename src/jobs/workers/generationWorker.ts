@@ -37,8 +37,8 @@ import {
 } from "../../services/notification.service.js";
 import { failPageVersionIfFilesDeleted } from "../../services/pageVersionDeletionGuard.js";
 import { settlePreviewPageFailures } from "../../services/paidPreview.service.js";
-import { bookIsPaid } from "../../utils/paidPreview.js";
-import { buildPreviewImage } from "../../lib/previewImage.js";
+import { hidesPage } from "../../utils/paidPreview.js";
+import { booksMovedFrom } from "../../services/paidPreviewView.service.js";
 
 type GeneratePageJobData = {
   pageVersionId: string;
@@ -200,43 +200,41 @@ async function buildAndUploadDisplayImage(
   }
 }
 
-/** True for a page unlocked by a paid preview: its originals go to addresses nobody can guess. */
-async function isPaidPreviewPage(sessionId: string, pageId: string): Promise<boolean> {
-  const preview = await prisma.paidPreview.findUnique({
-    where: { orderSessionId: sessionId },
-    select: { pageIds: true },
-  });
-  return !!preview?.pageIds.includes(pageId);
-}
-
 /**
- * The watermarked small copy, which is all the customer gets until the book is paid. Unlike the
- * display image it may not be skipped: a failure fails the attempt, so it is made again.
+ * True for a page unlocked by a paid preview: its originals go to addresses nobody can guess. Also
+ * on the book a purchase was moved away from, where a page may still be in the queue.
  */
-async function uploadPreviewImage(sessionId: string, sourceBuffer: Buffer): Promise<string> {
-  const key = `sessions/${sessionId}/preview/${randomUUID()}.webp`;
-  await uploadFile("public", key, await buildPreviewImage(sourceBuffer), "image/webp");
-  return getPublicUrl(key);
+async function isPaidPreviewPage(sessionId: string, pageId: string): Promise<boolean> {
+  const preview = await prisma.paidPreview.findFirst({
+    where: {
+      OR: [{ orderSessionId: sessionId }, { movedFromSessionId: sessionId }],
+      pageIds: { has: pageId },
+    },
+    select: { id: true },
+  });
+  return !!preview;
 }
 
-/** The addresses the open page may be sent: the watermarked copy while the book is unpaid. */
-async function liveImages(
-  sessionId: string,
-  images: {
-    finalImageUrl: string;
-    displayImageUrl: string | null;
-    previewImageUrl?: string | null;
-  }
-) {
-  const copy = images.previewImageUrl;
-  if (copy) {
-    const order = await prisma.order.findUnique({
+/** Whether the open page may be sent the pictures of this page now. */
+async function mayShowLive(sessionId: string, pageId: string): Promise<boolean> {
+  const [page, order] = await Promise.all([
+    prisma.sessionPage.findFirst({
+      where: { orderSessionId: sessionId, pageId },
+      select: { isPreviewPage: true },
+    }),
+    prisma.order.findUnique({
       where: { orderSessionId: sessionId },
       select: { status: true },
-    });
-    if (!bookIsPaid(order)) return { imageUrl: copy, displayImageUrl: copy };
-  }
-  return { imageUrl: images.finalImageUrl, displayImageUrl: images.displayImageUrl };
+    }),
+  ]);
+  if (page?.isPreviewPage) return true;
+  const purchase = await prisma.paidPreview.findUnique({
+    where: { orderSessionId: sessionId },
+    select: { status: true, pageIds: true },
+  });
+  const movedAway =
+    order?.status === "CANCELLED" && (await booksMovedFrom([sessionId])).has(sessionId);
+  return !hidesPage({ pageId, isPreviewPage: false }, order, purchase, movedAway);
 }
 
 /**
@@ -383,18 +381,17 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       { jobId: job.id, pageVersionId },
       "[SD Worker] Already SD_READY, re-emitting and skipping"
     );
-    emitPageReady(sessionId, {
-      pageNumber: page.pageNumber,
-      variantIndex: pageVersion.variantIndex,
-      // May be null on rows written before this field existed, or where the
-      // derivative failed. The client falls back to imageUrl.
-      ...(await liveImages(sessionId, {
-        finalImageUrl: pageVersion.finalImageUrl,
+    if (await mayShowLive(sessionId, page.id)) {
+      emitPageReady(sessionId, {
+        pageNumber: page.pageNumber,
+        variantIndex: pageVersion.variantIndex,
+        imageUrl: pageVersion.finalImageUrl,
+        // May be null on rows written before this field existed, or where the
+        // derivative failed. The client falls back to imageUrl.
         displayImageUrl: pageVersion.displayImageUrl,
-        previewImageUrl: pageVersion.previewImageUrl,
-      })),
-      pageVersionId: pageVersion.id,
-    });
+        pageVersionId: pageVersion.id,
+      });
+    }
     return;
   }
 
@@ -516,7 +513,6 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
     let finalImageUrl: string;
     // Null when the derivative could not be built - see buildAndUploadDisplayImage.
     let displayImageUrl: string | null = null;
-    let previewImageUrl: string | null = null;
     let comfyJobId: string | null = null;
 
     if (!page.hasFace) {
@@ -545,7 +541,6 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
         stampedBuffer,
         fileName
       );
-      if (secret) previewImageUrl = await uploadPreviewImage(sessionId, stampedBuffer);
     } else {
       // === 5a. GATHER INPUTS FOR COMFYUI ===
       const stampedBufferForComfy = await downloadFileToBuffer(
@@ -664,7 +659,6 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
         result.imageBuffer,
         fileName
       );
-      if (secret) previewImageUrl = await uploadPreviewImage(sessionId, result.imageBuffer);
     }
 
     /// === 6. MARK SD_READY ===
@@ -682,7 +676,6 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
         status: "SD_READY",
         finalImageUrl,
         displayImageUrl,
-        ...(previewImageUrl && { previewImageUrl }),
         comfyJobId,
         errorMessage: null,
       },
@@ -693,12 +686,15 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
     // Both URLs go out. `imageUrl` stays the print master so the event shape
     // remains backward compatible; `displayImageUrl` is what a browser should
     // actually render, and is null when the derivative could not be built.
-    emitPageReady(sessionId, {
-      pageNumber: page.pageNumber,
-      variantIndex: pageVersion.variantIndex,
-      ...(await liveImages(sessionId, { finalImageUrl, displayImageUrl, previewImageUrl })),
-      pageVersionId: pageVersion.id,
-    });
+    if (await mayShowLive(sessionId, page.id)) {
+      emitPageReady(sessionId, {
+        pageNumber: page.pageNumber,
+        variantIndex: pageVersion.variantIndex,
+        imageUrl: finalImageUrl,
+        displayImageUrl,
+        pageVersionId: pageVersion.id,
+      });
+    }
 
     // === 8. CHECK IF THIS WAS THE LAST PREVIEW PAGE ===
     //

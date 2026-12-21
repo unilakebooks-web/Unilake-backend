@@ -9,7 +9,9 @@ import {
   confirmPaidPreview,
   getAdminPaidPreviewSettings,
   getPublicPaidPreviewSettings,
+  listPaidPreviews,
   listUserPaidPreviews,
+  movePaidPreview,
   refundUnusedPreview,
   updatePaidPreviewSettings,
 } from "../services/paidPreview.service.js";
@@ -60,6 +62,31 @@ export const confirmPaidPreviewHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const result = await confirmPaidPreview(sessionIdOf(req), req.user!.id);
     sendSuccess(res, 200, result, "Payment status");
+  }
+);
+
+export const movePaidPreviewHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const result = await movePaidPreview(sessionIdOf(req), req.user!.id);
+    sendSuccess(res, 200, result, "The extra pages are on this book now");
+  }
+);
+
+const listQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(100).default(20),
+});
+
+export const listPaidPreviewsHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const parsed = listQuerySchema.safeParse(req.query);
+    if (!parsed.success) {
+      throw new ValidationError(
+        parsed.error.issues[0]?.message ?? "Invalid page"
+      );
+    }
+    res.setHeader("Cache-Control", "no-store");
+    sendSuccess(res, 200, await listPaidPreviews(parsed.data));
   }
 );
 

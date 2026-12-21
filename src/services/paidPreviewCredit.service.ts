@@ -26,6 +26,11 @@ export const notDisputed: Prisma.PaidPreviewWhereInput = {
   ],
 };
 
+/** No book payment holding the credit can still be in progress. */
+export const notHeld = (now: Date): Prisma.PaidPreviewWhereInput => ({
+  OR: [{ heldAt: null }, { heldAt: { lte: reservationCutoff(now) } }],
+});
+
 /**
  * Unexpired, or expired moments ago while this order held it: a payment window opened before the
  * expiry is still honoured.
@@ -66,6 +71,53 @@ export async function findUsableCredit(
     orderBy: { expiresAt: "asc" },
   });
   return rows.find((r) => r.orderSessionId === session.id) ?? rows[0] ?? null;
+}
+
+/**
+ * The unused purchase of another book of the same comic whose pages may still be moved to this
+ * one. Once per purchase.
+ */
+export async function findMovableCredit(session: Owner, now = new Date()) {
+  if (!session.userId) return null;
+  return prisma.paidPreview.findFirst({
+    where: {
+      userId: session.userId,
+      comicId: session.comicId,
+      orderSessionId: { not: session.id },
+      status: "PAID",
+      movedAt: null,
+      expiresAt: { gt: now },
+      AND: [notDisputed, notHeld(now)],
+    },
+    orderBy: { expiresAt: "asc" },
+    include: { orderSession: { select: { childName: true } } },
+  });
+}
+
+/**
+ * How far the pages of a purchase got, on its book and, when it was moved, on the book it came
+ * from: the buyer who saw them there has had what was paid for.
+ */
+export async function previewPageProgress(preview: {
+  orderSessionId: string;
+  movedFromSessionId: string | null;
+  pageIds: string[];
+}) {
+  const where = {
+    orderSessionId: {
+      in: [preview.orderSessionId, preview.movedFromSessionId].filter(
+        (id): id is string => !!id
+      ),
+    },
+    pageId: { in: preview.pageIds },
+  };
+  const made = await prisma.pageVersion.count({
+    where: { ...where, status: "SD_READY" },
+  });
+  const queued = await prisma.pageVersion.count({
+    where: { ...where, status: { notIn: ["SD_READY", "FAILED"] } },
+  });
+  return { made, queued };
 }
 
 /** The credit worked out for one book price (after any coupon), or null when none applies. */

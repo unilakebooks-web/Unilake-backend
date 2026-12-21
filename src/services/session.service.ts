@@ -49,6 +49,7 @@ import {
   customerImages,
   getSessionPreviewView,
 } from "./paidPreviewView.service.js";
+import { hidesPage } from "../utils/paidPreview.js";
 import { SAMPLE_REFUSAL_MESSAGE } from "../config/sample.js";
 import {
   buildAttachmentContentDisposition,
@@ -670,7 +671,6 @@ export const getOrderSessionId = async (sessionId: string) => {
       status: true,
       finalImageUrl: true,
       displayImageUrl: true,
-      previewImageUrl: true,
       retryCount: true,
       isSelected: true,
       errorMessage: true,
@@ -702,8 +702,16 @@ export const getOrderSessionId = async (sessionId: string) => {
       // web derivative and is what clients should render. Null on rows generated
       // before the derivative existed, or where building it failed - fall back
       // to finalImageUrl in that case.
-      // A page bought as preview: only its watermarked copy until the book is paid.
-      ...customerImages(pv, preview.paid, preview.unlockedPageIds.has(page.id)),
+      // A page that is not free has no pictures until it is bought, as preview or with the book.
+      ...customerImages(
+        pv,
+        hidesPage(
+          { pageId: page.id, isPreviewPage: page.isPreviewPage },
+          session.order,
+          session.paidPreview,
+          preview.movedAway
+        )
+      ),
       isSelected: pv.isSelected,
       errorMessage: pv.errorMessage,
     }));
@@ -778,6 +786,7 @@ export const getOrderSessionId = async (sessionId: string) => {
     // ⚠️ Both are shown by the frontend (app/types/paidPreview.ts).
     paidPreview: preview.paidPreview,
     previewCredit: preview.previewCredit,
+    previewMove: preview.previewMove,
     // ⚠️ Both are shown by the frontend (app/types/session.ts).
     cancellation:
       session.order?.status === "CANCELLED"

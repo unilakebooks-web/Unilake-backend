@@ -6,7 +6,8 @@ import { NotFoundError } from "../utils/errors.js";
 import { publicUrlToKey } from "../utils/deletionKeys.js";
 import { SHARE_NAME_MAX_CHARS, SHARE_TOKEN_SHAPE } from "../config/share.js";
 import { EXPIRY_EXEMPT_STATUSES } from "./session.service.js";
-import { bookIsPaid } from "../utils/paidPreview.js";
+import { hidesPage } from "../utils/paidPreview.js";
+import { booksMovedFrom } from "./paidPreviewView.service.js";
 
 // The view-only share link of a customer's book (feature 14). Plan: docs/phase2/features/09-sharing/PLAN.md.
 //
@@ -233,6 +234,7 @@ const shareViewSelect = (pageNumber?: number) =>
         ...sessionFactsSelect,
         childName: true,
         comic: { select: { id: true, title: true } },
+        paidPreview: { select: { status: true, pageIds: true } },
         sessionPages: {
           where: pageNumber === undefined ? {} : { page: { pageNumber } },
           select: {
@@ -250,7 +252,7 @@ const shareViewSelect = (pageNumber?: number) =>
             isSelected: true,
             variantIndex: true,
             displayImageUrl: true,
-            previewImageUrl: true,
+            pageId: true,
             page: { select: { pageNumber: true } },
           },
         },
@@ -287,14 +289,35 @@ type LiveShareSession = NonNullable<
   Awaited<ReturnType<typeof loadLiveShare>>
 >["orderSession"];
 
+/** Only a cancelled book needs to be asked about, see hidesPage. */
+const wasMovedFrom = async (session: LiveShareSession): Promise<boolean> =>
+  session.order?.status === "CANCELLED" &&
+  (await booksMovedFrom([session.id])).has(session.id);
+
 /** The pages of a live share's book that can be shown, as [pageNumber, variant] pairs in page order. */
-function listablePages(session: LiveShareSession) {
+function listablePages(session: LiveShareSession, movedAway: boolean) {
   const unpaid = isUnpaid(session);
+  const freePages = new Set(
+    session.sessionPages
+      .filter((p) => p.isPreviewPage)
+      .map((p) => p.page.pageNumber)
+  );
   const byPage = new Map<number, typeof session.pageVersions>();
   for (const version of session.pageVersions) {
     // Only a variant whose image the image route can serve counts: the list and the route must agree.
-    // A page bought as preview is shared only once the book is paid.
-    if (version.previewImageUrl && !bookIsPaid(session.order)) continue;
+    // A page that is not free is shared only once the book is paid: bought as preview does not count.
+    if (
+      hidesPage(
+        {
+          pageId: version.pageId,
+          isPreviewPage: freePages.has(version.page.pageNumber),
+        },
+        session.order,
+        session.paidPreview && { ...session.paidPreview, status: "REFUNDED" },
+        movedAway
+      )
+    )
+      continue;
     if (
       !version.displayImageUrl ||
       !sharedImageKey(session.id, version.displayImageUrl)
@@ -330,7 +353,10 @@ export async function getSharedBook(
 ): Promise<SharedBook> {
   const share = await loadLiveShare(token, undefined, now);
   if (!share) throw new NotFoundError(SHARE_NOT_FOUND_MESSAGE);
-  const { pages, lockedCount, total } = listablePages(share.orderSession);
+  const { pages, lockedCount, total } = listablePages(
+    share.orderSession,
+    await wasMovedFrom(share.orderSession)
+  );
   const book: SharedBook = {
     comic: {
       id: share.orderSession.comic.id,
@@ -354,7 +380,10 @@ export async function resolveSharedImageKey(
 ): Promise<string | null> {
   const share = await loadLiveShare(token, pageNumber, now);
   if (!share) return null;
-  const { pages } = listablePages(share.orderSession);
+  const { pages } = listablePages(
+    share.orderSession,
+    await wasMovedFrom(share.orderSession)
+  );
   const page = pages.find((p) => p.pageNumber === pageNumber);
   if (!page?.variant.displayImageUrl) return null;
   return sharedImageKey(share.orderSession.id, page.variant.displayImageUrl);
