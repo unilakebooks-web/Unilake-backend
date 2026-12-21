@@ -266,6 +266,19 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
           select: { email: true, optedInAt: true, withdrawnAt: true },
         })
       : null,
+    newsletterSignups: await prisma.newsletterSubscriber.findMany({
+      where: { email: { in: addresses } },
+      select: {
+        email: true,
+        status: true,
+        consentedAt: true,
+        sourcePage: true,
+        wordingVersion: true,
+        firstName: true,
+        ageBand: true,
+        createdAt: true,
+      },
+    }),
     stoppedEmails: await prisma.emailOptOut.findMany({
       where: { email: { in: addresses } },
       select: { email: true, createdAt: true },

@@ -121,6 +121,10 @@ vi.mock("../../src/lib/prisma.js", () => {
     },
     reminderSend: { updateMany: write("reminderSend.updateMany") },
     broadcastRecipient: { deleteMany: write("broadcastRecipient.deleteMany") },
+    newsletterSubscriber: {
+      deleteMany: write("newsletterSubscriber.deleteMany"),
+      count: vi.fn(async () => 0),
+    },
     emailUnsubscribeToken: {
       deleteMany: write("emailUnsubscribeToken.deleteMany"),
     },
@@ -371,6 +375,10 @@ describe("runErasure: the whole run", () => {
     expect(writesOf("broadcastRecipient.deleteMany")[0].where.email.in).toEqual(
       ["parent@example.com", "offers@example.com"]
     );
+    // The newsletter signup (consent record and pending confirmation link) of both addresses is deleted too.
+    expect(writesOf("newsletterSubscriber.deleteMany")).toEqual([
+      { where: { email: { in: ["parent@example.com", "offers@example.com"] } } },
+    ]);
   });
 
   it("cuts stored payment messages down and clears the address history", async () => {
@@ -645,6 +653,9 @@ describe("preview and blockers", () => {
     Object.assign((prisma as any).broadcastRecipient, {
       count: vi.fn(async () => 1),
     });
+    Object.assign((prisma as any).newsletterSubscriber, {
+      count: vi.fn(async () => 2),
+    });
     world.left = 2;
     const preview = await previewErasure(
       { userId: "user-1", email: "parent@example.com", emailConfirmed: true },
@@ -653,7 +664,7 @@ describe("preview and blockers", () => {
     expect(preview.changes).toMatchObject({
       books: 2,
       ordersAnonymised: 1,
-      emailRecords: 4,
+      emailRecords: 6, // reminders 3, broadcast mails 1, newsletter signups 2
     });
     expect(preview.files).toEqual({ photos: 4, pages: 4, pdfs: 0 });
     expect(preview.blockers).toEqual([]);
@@ -742,6 +753,9 @@ describe("an address that was never verified", () => {
     world.request = request({ emailConfirmed: false });
     await runErasure("req-1", deps);
     expect(writesOf("broadcastRecipient.deleteMany")[0].where.email.in).toEqual(
+      []
+    );
+    expect(writesOf("newsletterSubscriber.deleteMany")[0].where.email.in).toEqual(
       []
     );
     expect(writesOf("reminderSend.updateMany")[0].where.OR[1].email.in).toEqual(

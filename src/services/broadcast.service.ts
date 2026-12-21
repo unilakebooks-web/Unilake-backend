@@ -479,33 +479,44 @@ export async function deleteBroadcastDraft(id: string) {
 /** The footer link of a preview or a test goes to the unsubscribe page without a token: it does nothing. */
 const inertStopUrl = () => `${config.frontendUrl}/unsubscribe`;
 
-export async function previewBroadcast(id: string) {
+/** The email of a stored broadcast as it is rendered for a preview or a test: the campaign template when it has blocks, else the old one. */
+async function renderPreviewEmail(id: string): Promise<{
+  subject: string;
+  html: string;
+  text?: string;
+}> {
   const b = await prisma.broadcast.findUnique({ where: { id } });
   if (!b) throw new NotFoundError("Broadcast not found");
-  const sender = await getSender();
-  const email = b.blocks
-    ? renderCampaignEmail({
-        subject: b.subject,
-        blocks: campaignBlocksSchema.parse(b.blocks),
-        headerImageUrl: b.headerImageUrl,
-        preheader: b.preheader,
-        optedIn: true,
-        stopUrl: inertStopUrl(),
-        slug: b.slug ?? "preview",
-      })
-    : (() => {
-        const legacy = renderBroadcastEmail({
-          subject: b.subject,
-          heading: b.heading,
-          message: b.message,
-          buttonText: b.buttonText,
-          buttonUrl: b.buttonUrl,
-          optedIn: true,
-          stopUrl: inertStopUrl(),
-        });
-        return { ...legacy, text: htmlToPlainText(legacy.html) };
-      })();
-  return { ...email, ...sender };
+  if (b.blocks) {
+    return renderCampaignEmail({
+      subject: b.subject,
+      blocks: campaignBlocksSchema.parse(b.blocks),
+      headerImageUrl: b.headerImageUrl,
+      preheader: b.preheader,
+      optedIn: true,
+      stopUrl: inertStopUrl(),
+      slug: b.slug ?? "preview",
+    });
+  }
+  return renderBroadcastEmail({
+    subject: b.subject,
+    heading: b.heading,
+    message: b.message,
+    buttonText: b.buttonText,
+    buttonUrl: b.buttonUrl,
+    optedIn: true,
+    stopUrl: inertStopUrl(),
+  });
+}
+
+/** Subject, HTML, plain text and the sender a campaign would go out from. */
+export async function previewBroadcast(id: string) {
+  const email = await renderPreviewEmail(id);
+  return {
+    ...email,
+    text: email.text ?? htmlToPlainText(email.html),
+    ...(await getSender()),
+  };
 }
 
 /**
@@ -759,12 +770,12 @@ export async function claimBroadcastBatch(
         })
       ).map((r) => r.email)
     );
-    const consentedEmailSet = new Set([
-      ...users
+    const consentedEmailSet = new Set(
+      users
         .filter((u) => isTrustedAddressUser(u) && consentedUserIds.has(u.id))
-        .map((u) => clean(u.email)),
-      ...confirmedSignups,
-    ]);
+        .map((u) => clean(u.email))
+    );
+    for (const e of confirmedSignups) consentedEmailSet.add(e);
     const withdrawnEmailSet = new Set(
       users
         .filter((u) => withdrawnUserIdSet.has(u.id))
@@ -931,18 +942,20 @@ async function sendClaimedRecipient(
       null,
       true
     );
-    const email = claim.blocks
+    const campaignEmail = claim.blocks
       ? await renderTrackedCampaign(claim, unsubscribe.stopUrl)
-      : renderBroadcastEmail({
-          subject: claim.subject,
-          heading: claim.heading,
-          message: claim.message,
-          buttonText: claim.buttonText,
-          buttonUrl: claim.buttonUrl,
-          optedIn: claim.optedIn,
-          stopUrl: unsubscribe.stopUrl,
-        });
-    prepared = { ...email, headers: unsubscribe.headers };
+      : null;
+    const email = renderBroadcastEmail({
+      subject: claim.subject,
+      heading: claim.heading,
+      message: claim.message,
+      buttonText: claim.buttonText,
+      buttonUrl: claim.buttonUrl,
+      optedIn: claim.optedIn,
+      stopUrl: unsubscribe.stopUrl,
+    });
+    // A campaign (blocks) is rendered with tracked links; the old template above is cheap and used for the rest.
+    prepared = { ...(campaignEmail ?? email), headers: unsubscribe.headers };
   } catch (err) {
     logger.error(
       { err },

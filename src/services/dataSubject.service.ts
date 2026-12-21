@@ -85,6 +85,7 @@ export async function hasRecordsForAddress(
   return (
     (await db.reminderSend.count({ where })) > 0 ||
     (await db.broadcastRecipient.count({ where })) > 0 ||
+    (await db.newsletterSubscriber.count({ where })) > 0 ||
     (await db.emailOptOut.count({ where })) > 0
   );
 }

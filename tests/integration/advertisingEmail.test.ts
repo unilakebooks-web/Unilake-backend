@@ -472,6 +472,14 @@ describe("sending a campaign", () => {
     expect(stats.links).toEqual([
       { url: "https://example.test/books", clicks: 2 },
     ]);
+    // An erasure deletes the recipient rows of an address: the tracked links and clicks go with them.
+    expect(
+      await prisma.emailLink.count({ where: { recipientId: rec.id } })
+    ).toBe(1);
+    await prisma.broadcastRecipient.deleteMany({ where: { id: rec.id } });
+    expect(
+      await prisma.emailLink.count({ where: { recipientId: rec.id } })
+    ).toBe(0);
   });
 
   it("uses the sender an admin saved, and the same sender in the test send", async () => {

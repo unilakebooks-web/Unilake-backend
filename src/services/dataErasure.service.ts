@@ -423,6 +423,9 @@ export async function previewErasure(
         })) +
         (await prisma.broadcastRecipient.count({
           where: { email: { in: addresses } },
+        })) +
+        (await prisma.newsletterSubscriber.count({
+          where: { email: { in: addresses } },
         })),
     },
     files: { photos: photoFiles, pages: pageFiles, pdfs: pdfFiles },
@@ -748,7 +751,12 @@ async function eraseRecords(
       },
       data: { email: placeholder },
     });
+    // The tracked links and clicks of these mails go with their recipient rows (they are deleted with them).
     await tx.broadcastRecipient.deleteMany({
+      where: { email: { in: addresses } },
+    });
+    // A newsletter signup, with its pending confirmation link and consent record. The opt-out below keeps the address from being mailed.
+    await tx.newsletterSubscriber.deleteMany({
       where: { email: { in: addresses } },
     });
     await tx.emailUnsubscribeToken.deleteMany({
