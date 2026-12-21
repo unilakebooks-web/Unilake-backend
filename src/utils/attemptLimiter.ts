@@ -67,7 +67,6 @@ export async function recordFailedCouponAttempt(
   userId: string,
   ip?: string | null
 ): Promise<void> {
-  if (redisLooksDown(redisClient)) return;
   try {
     // The key is created with its expiry in one command (NX: only when it does
     // not exist yet), so a crash between two calls can never leave a counter

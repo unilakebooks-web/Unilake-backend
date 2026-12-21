@@ -25,7 +25,7 @@ import type {
   OrderSessionStatus,
 } from "../generated/prisma/client.js";
 import { sdGenerationQueue } from "../jobs/queues.js";
-import { withinLimit } from "../utils/queueWait.js";
+import { QueueTimeoutError, withinLimit } from "../utils/queueWait.js";
 import {
   MAX_VARIANTS_BEFORE_PAYMENT,
   MAX_VARIANTS_AFTER_PAYMENT,
@@ -1113,17 +1113,28 @@ async function enqueuePreviewGenerationJobs(
 
   // Free preview pages share one daily allowance. A refusal here leaves the
   // rows QUEUED and the session status unchanged, so the customer can retry.
-  // If the queue itself then fails, the allowance is not handed back: counting
+  // If the queue itself then fails, the allowance is not handed back (except on a time-out, below): counting
   // too much for a day is the safe side, and the count expires on its own.
   // An admin's sample book is not a visitor's free preview, so it is not counted.
-  if (!isSample) await reservePreviewJobs(rowsToEnqueue.length);
+  const countedDay = isSample
+    ? null
+    : await reservePreviewJobs(rowsToEnqueue.length);
 
-  await addPageJobs(
-    rowsToEnqueue.map((row) => ({
-      pageVersionId: row.id,
-      pageNumber: pageById.get(row.pageId)!.pageNumber,
-    }))
-  );
+  try {
+    await addPageJobs(
+      rowsToEnqueue.map((row) => ({
+        pageVersionId: row.id,
+        pageNumber: pageById.get(row.pageId)!.pageNumber,
+      }))
+    );
+  } catch (err) {
+    // The queue did not answer in time: the customer is told to try again, and that try counts again, so the
+    // allowance is handed back (the jobs may still land later; counting a little too little is the safe side here).
+    if (err instanceof QueueTimeoutError) {
+      await releasePreviewJobs(rowsToEnqueue.length, countedDay);
+    }
+    throw err;
+  }
 
   logger.info(
     {
@@ -1363,9 +1374,15 @@ export async function regeneratePage(sessionId: string, pageNumber: number) {
     }
   }
 
-  await addPageJobs([
-    { pageVersionId: newRow.id, pageNumber: page.pageNumber },
-  ]);
+  try {
+    await addPageJobs([
+      { pageVersionId: newRow.id, pageNumber: page.pageNumber },
+    ]);
+  } catch (err) {
+    // Same as the preview path: the try again counts again, so the allowance is handed back on a time-out.
+    if (err instanceof QueueTimeoutError) await releasePreviewJobs(1, countedDay);
+    throw err;
+  }
 
   logger.info(
     { sessionId, pageNumber, variantIndex: newRow.variantIndex },

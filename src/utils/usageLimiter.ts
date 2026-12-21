@@ -96,7 +96,6 @@ async function alertOnce(
   used: number,
   cap: number
 ): Promise<void> {
-  if (redisLooksDown(redisClient)) return;
   try {
     const first = await withinLimit(
       redisClient.set(
@@ -132,7 +131,6 @@ export async function reservePreviewJobs(
   now: Date = new Date()
 ): Promise<string | null> {
   if (jobs <= 0) return null;
-  if (redisLooksDown(redisClient)) return null;
   const cap = config.dailyPreviewJobCap;
   const day = utcDay(now);
   const key = `usage:preview-jobs:${day}`;
@@ -176,7 +174,7 @@ export async function releasePreviewJobs(
   jobs: number,
   day: string | null
 ): Promise<void> {
-  if (jobs <= 0 || !day || redisLooksDown(redisClient)) return;
+  if (jobs <= 0 || !day) return;
   const key = `usage:preview-jobs:${day}`;
   try {
     const left = await withinLimit(redisClient.decrby(key, jobs));
