@@ -572,6 +572,7 @@ export async function getStatsSummary(range: StatsRange) {
       lapsed: previews.lapsed,
       refunded: previews.refunded,
       revenue: toMoneyString(previews.revenue),
+      lifetimeRevenue: toMoneyString(previews.lifetimeRevenue),
     },
 
     refunded: refundedGroups.map((group) => ({
@@ -638,6 +639,7 @@ type TimeseriesRawRow = {
   currency: string;
   orders: number;
   revenue: Prisma.Decimal | string | null;
+  previewFees: Prisma.Decimal | string | null;
 };
 
 export async function getStatsTimeseries(range: StatsRange) {
@@ -665,7 +667,8 @@ export async function getStatsTimeseries(range: StatsRange) {
     ? Prisma.sql`AND p."paidAt" >= ${since}`
     : Prisma.empty;
   const rows = await prisma.$queryRaw<TimeseriesRawRow[]>(Prisma.sql`
-    SELECT "bucket", "currency", SUM("orders")::int AS "orders", SUM("revenue") AS "revenue"
+    SELECT "bucket", "currency", SUM("orders")::int AS "orders", SUM("revenue") AS "revenue",
+      SUM("previewFees") AS "previewFees"
     FROM (
       SELECT
         to_char(
@@ -674,7 +677,8 @@ export async function getStatsTimeseries(range: StatsRange) {
         )               AS "bucket",
         o.currency      AS "currency",
         1               AS "orders",
-        o.amount - o."refundedAmount" AS "revenue"
+        o.amount - o."refundedAmount" AS "revenue",
+        0               AS "previewFees"
       FROM orders o
       WHERE ${revenueStatusFilter}
       AND o."refundedAmount" < o.amount
@@ -687,6 +691,7 @@ export async function getStatsTimeseries(range: StatsRange) {
         ),
         'INR',
         0,
+        p.fee,
         p.fee
       FROM paid_previews p
       WHERE p."paidAt" IS NOT NULL AND p.status::text <> 'REFUNDED'
@@ -734,6 +739,8 @@ export async function getStatsTimeseries(range: StatsRange) {
         currency,
         orders: row?.orders ?? 0,
         revenue: toMoneyString(row?.revenue),
+        // The part of `revenue` that is paid preview fees.
+        previewFees: toMoneyString(row?.previewFees),
       };
     })
   );
