@@ -265,7 +265,7 @@ async function getTopComics(since: Date | null) {
       c."coverThumbnailUrls" AS "coverThumbnailUrls",
       o.currency             AS "currency",
       COUNT(*)::int          AS "orderCount",
-      SUM(o.amount - o."refundedAmount") AS "revenue"
+      SUM(o.amount - o."refundedAmount" + o."previewAdvance") AS "revenue"
     FROM orders o
     JOIN order_sessions os ON os.id = o."orderSessionId"
     JOIN comics c          ON c.id  = os."comicId"
@@ -289,35 +289,19 @@ async function getTopComics(since: Date | null) {
   }));
 }
 
-/** Purchases by the day they were paid, and the fee money kept from them. */
+/** Purchases by the day they were paid, counted by the status they have now. */
 async function getPaidPreviewStats(since: Date | null) {
-  const [groups, lifetime, lapsed] = await Promise.all([
-    prisma.paidPreview.groupBy({
-      by: ["status"],
-      where: { paidAt: since ? { gte: since } : { not: null } },
-      _count: true,
-      _sum: { fee: true },
-    }),
-    prisma.paidPreview.aggregate({
-      where: { paidAt: { not: null }, status: { not: "REFUNDED" } },
-      _sum: { fee: true },
-    }),
-    // By the day it lapsed: that is 30 days after the payment.
-    prisma.paidPreview.aggregate({
-      where: { status: "LAPSED", lapsedAt: since ? { gte: since } : { not: null } },
-      _count: true,
-    }),
-  ]);
+  const groups = await prisma.paidPreview.groupBy({
+    by: ["status"],
+    where: { paidAt: since ? { gte: since } : { not: null } },
+    _count: true,
+  });
   const count = (status: string) => groups.find((g) => g.status === status)?._count ?? 0;
   return {
     sold: groups.reduce((sum, g) => sum + g._count, 0),
     usedOnBooks: count("APPLIED"),
-    lapsed: lapsed._count ?? 0,
+    lapsed: count("LAPSED"),
     refunded: count("REFUNDED"),
-    revenue: groups
-      .filter((g) => g.status !== "REFUNDED")
-      .reduce((sum, g) => sum.plus(g._sum.fee ?? 0), new Prisma.Decimal(0)),
-    lifetimeRevenue: lifetime._sum.fee ?? new Prisma.Decimal(0),
   };
 }
 
@@ -335,6 +319,14 @@ function previewBucketsOut(buckets: PreviewMoneyBuckets) {
     refunded: {
       count: buckets.refunded.count,
       amount: toMoneyString(buckets.refunded.amount),
+    },
+    refundPending: {
+      count: buckets.refundPending.count,
+      amount: toMoneyString(buckets.refundPending.amount),
+    },
+    lostDispute: {
+      count: buckets.lostDispute.count,
+      amount: toMoneyString(buckets.lostDispute.amount),
     },
   };
 }
@@ -594,8 +586,6 @@ export async function getStatsSummary(range: StatsRange) {
       usedOnBooks: previews.usedOnBooks,
       lapsed: previews.lapsed,
       refunded: previews.refunded,
-      revenue: toMoneyString(previews.revenue),
-      lifetimeRevenue: toMoneyString(previews.lifetimeRevenue),
       money: {
         range: previewBucketsOut(previewMoney.range),
         lifetime: previewBucketsOut(previewMoney.lifetime),
@@ -708,7 +698,7 @@ export async function getStatsTimeseries(range: StatsRange) {
     FROM (
       SELECT
         to_char(
-          date_trunc(${truncUnit}, o."createdAt" AT TIME ZONE ${REPORTING_TIMEZONE}),
+          date_trunc(${truncUnit}, (o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE ${REPORTING_TIMEZONE}),
           'YYYY-MM-DD'
         )               AS "bucket",
         o.currency      AS "currency",

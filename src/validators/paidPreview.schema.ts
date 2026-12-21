@@ -105,3 +105,29 @@ export const paidPreviewSettingsSchema = z
 export type PaidPreviewSettingsInput = z.infer<
   typeof paidPreviewSettingsSchema
 >;
+
+// Query of the tax report: real days, in order, and not more than 400 days apart.
+const MAX_TAX_REPORT_DAYS = 400;
+
+/** 2026-02-31 matches the pattern but is not a day. */
+function isRealDate(value: string): boolean {
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+export const taxReportQuerySchema = z
+  .object({
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "from must be YYYY-MM-DD"),
+    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "to must be YYYY-MM-DD"),
+  })
+  .refine(
+    ({ from, to }) => isRealDate(from) && isRealDate(to),
+    "Enter real dates, for example 2027-01-31"
+  )
+  .refine(({ from, to }) => from <= to, "from must not be after to")
+  .refine(
+    ({ from, to }) =>
+      Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) <=
+      MAX_TAX_REPORT_DAYS * 86_400_000,
+    `Choose at most ${MAX_TAX_REPORT_DAYS} days at a time`
+  );

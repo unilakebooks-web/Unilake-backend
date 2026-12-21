@@ -33,104 +33,103 @@ import {
   getPaidPreviewMoney,
   taxOfLapsedFee,
 } from "../../src/services/paidPreviewFinance.service.js";
-import { getStatsSummary } from "../../src/services/stats.service.js";
+import { getStatsSummary, getStatsTimeseries } from "../../src/services/stats.service.js";
+import { taxReportQuerySchema } from "../../src/validators/paidPreview.schema.js";
 import { splitInclusiveTax } from "../../src/utils/paidPreview.js";
 
 const D = (n: number | string) => new Prisma.Decimal(n);
 const at = (iso: string) => new Date(iso);
 const GST = { invoiceGstin: "09AAAAA0000A1Z5", invoiceGstRate: D(18) };
 
-const row = (over: Record<string, unknown>) => ({
-  status: "PAID",
+// A row of the grouped query: how many purchases of this fee are in a bucket, in the range and all time.
+const group = (
+  bucket: string,
+  allCount: number,
+  rangeCount = allCount,
+  over: Record<string, unknown> = {}
+) => ({
+  bucket,
   fee: D(49),
-  paidAt: at("2027-01-05T06:00:00Z"),
-  lapsedAt: null,
-  refundedAt: null,
-  invoiceGstin: null,
-  invoiceGstRate: null,
-  buyerState: null,
+  hasGstin: false,
+  rate: null,
+  state: null,
+  allCount,
+  rangeCount,
   ...over,
 });
+const TAXED = { hasGstin: true, rate: D(18) };
+
+/** The SQL text of the grouped query, to check the rules written in it. */
+async function moneySql() {
+  prismaMock.$queryRaw.mockResolvedValue([]);
+  await getPaidPreviewMoney(at("2027-01-01T00:00:00Z"));
+  return (prismaMock.$queryRaw.mock.calls[0]![0] as Prisma.Sql).sql.replace(/\s+/g, " ");
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
-  prismaMock.paidPreview.aggregate.mockResolvedValue({
-    _sum: { fee: null },
-    _min: { expiresAt: null },
-  });
+  prismaMock.paidPreview.aggregate.mockResolvedValue({ _min: { expiresAt: null } });
   prismaMock.paidPreview.groupBy.mockResolvedValue([]);
+  prismaMock.$queryRaw.mockResolvedValue([]);
 });
 
-describe("the four buckets", () => {
-  it("puts each purchase in one bucket, by that bucket's own date", async () => {
-    const since = at("2027-01-01T00:00:00Z");
-    prismaMock.paidPreview.findMany.mockResolvedValue([
-      row({ status: "PAID", paidAt: at("2027-01-05T00:00:00Z") }),
-      row({ status: "PAID", paidAt: at("2026-12-01T00:00:00Z") }),
-      row({ status: "APPLIED", paidAt: at("2027-01-06T00:00:00Z") }),
-      // Paid long ago, lapsed in the range: counts in the range as taxable, by the lapse day.
-      row({
-        status: "LAPSED",
-        paidAt: at("2026-12-01T00:00:00Z"),
-        lapsedAt: at("2027-01-02T00:00:00Z"),
-        ...GST,
-      }),
-      // Paid in the range, refunded after it: by the refund day only.
-      row({
-        status: "REFUNDED",
-        paidAt: at("2026-12-20T00:00:00Z"),
-        refundedAt: at("2027-01-08T00:00:00Z"),
-      }),
-      row({
-        status: "REFUNDED",
-        paidAt: at("2027-01-03T00:00:00Z"),
-        refundedAt: at("2026-12-31T00:00:00Z"),
-      }),
+describe("the buckets", () => {
+  it("counts the range and all time apart and returns the next hold to end", async () => {
+    prismaMock.$queryRaw.mockResolvedValue([
+      group("held", 2, 1),
+      group("used", 1),
+      group("taxable", 1, 1, { ...TAXED, state: "Kerala" }),
+      group("refunded", 2, 1),
+      group("refundPending", 1, 0),
+      group("lostDispute", 1, 0),
     ]);
     prismaMock.paidPreview.aggregate.mockResolvedValue({
       _min: { expiresAt: at("2027-02-04T00:00:00Z") },
     });
-
-    const money = await getPaidPreviewMoney(since);
+    const money = await getPaidPreviewMoney(at("2027-01-01T00:00:00Z"));
     expect(money.range.held).toEqual({ count: 1, amount: D(49) });
-    expect(money.range.used.count).toBe(1);
-    expect(money.range.taxable.count).toBe(1);
+    expect(money.lifetime.held).toEqual({ count: 2, amount: D(98) });
     expect(money.range.refunded.count).toBe(1);
-    expect(money.lifetime.held.count).toBe(2);
-    expect(money.lifetime.refunded.count).toBe(2);
-    // Every purchase is counted once across the buckets.
-    const total = (b: typeof money.lifetime) =>
-      b.held.count + b.used.count + b.taxable.count + b.refunded.count;
-    expect(total(money.lifetime)).toBe(6);
+    expect(money.range.refundPending.count).toBe(0);
+    expect(money.lifetime.refundPending.count).toBe(1);
+    expect(money.lifetime.lostDispute.amount.toFixed(2)).toBe("49.00");
     expect(money.nextHeldUntil).toEqual(at("2027-02-04T00:00:00Z"));
   });
 
-  it("follows a purchase from held to used, to lapsed, to refunded", async () => {
-    const stages = [
-      row({ status: "PAID" }),
-      row({ status: "APPLIED" }),
-      row({ status: "LAPSED", lapsedAt: at("2027-02-04T00:00:00Z"), ...GST }),
-      row({ status: "REFUNDED", refundedAt: at("2027-02-05T00:00:00Z") }),
-    ];
-    const keys = [];
-    for (const stage of stages) {
-      prismaMock.paidPreview.findMany.mockResolvedValue([stage]);
-      const { lifetime } = await getPaidPreviewMoney(null);
-      keys.push(
-        (["held", "used", "taxable", "refunded"] as const).filter(
-          (k) => lifetime[k].count === 1
-        )
-      );
-    }
-    expect(keys).toEqual([["held"], ["used"], ["taxable"], ["refunded"]]);
+  it("asks only for the paid statuses and dates each bucket by its own day", async () => {
+    const sql = await moneySql();
+    expect(sql).toContain("p.status::text IN ('PAID', 'APPLIED', 'LAPSED', 'REFUNDED')");
+    expect(sql).toContain(`WHEN 'LAPSED' THEN p."lapsedAt" WHEN 'REFUNDED' THEN p."refundedAt" ELSE p."paidAt"`);
+    // One bucket per purchase: a CASE with a single result, never a join that repeats rows.
+    expect(sql).toContain("LEFT JOIN orders o ON o.id = p.\"heldOrderId\" AND p.status::text = 'APPLIED'");
   });
 
-  it("leaves out a row with no date for its bucket", async () => {
-    prismaMock.paidPreview.findMany.mockResolvedValue([
-      row({ status: "LAPSED", lapsedAt: null }),
-    ]);
-    const { lifetime } = await getPaidPreviewMoney(null);
-    expect(lifetime.taxable.count).toBe(0);
+  it("counts a fee as refunded only once the provider accepted the refund", async () => {
+    const sql = await moneySql();
+    expect(sql).toContain(
+      `r."paidPreviewId" = p.id AND r.status::text IN ('PENDING', 'PROCESSED') ) THEN 'refunded' WHEN p."disputeStatus" = 'lost' THEN 'lostDispute' ELSE 'refundPending'`
+    );
+  });
+
+  it("keeps a fee used on a book that is out of the book sales in held, so the line ties", async () => {
+    const sql = await moneySql();
+    // The same rule the book sales use: a paid status and not refunded in full (an amount of 0
+    // with a fee already paid counts as refunded in full).
+    expect(sql).toContain(`AND o."refundedAmount" < o.amount THEN 'used' ELSE 'held'`);
+    expect(sql).toContain("o.status::text IN (?");
+  });
+
+  it("follows a purchase from held to used, to lapsed, to refunded", async () => {
+    const stages = ["held", "used", "taxable", "refunded"];
+    const seen = [];
+    for (const bucket of stages) {
+      prismaMock.$queryRaw.mockResolvedValue([group(bucket, 1)]);
+      const { lifetime } = await getPaidPreviewMoney(null);
+      seen.push(
+        (Object.keys(lifetime) as (keyof typeof lifetime)[]).filter((k) => lifetime[k].count === 1)
+      );
+    }
+    expect(seen).toEqual([["held"], ["used"], ["taxable"], ["refunded"]]);
   });
 });
 
@@ -160,27 +159,28 @@ describe("the tax of lapsed fees", () => {
     expect(plain.taxable.toFixed(2)).toBe("49.00");
   });
 
-  it("totals taxable value and GST per purchase", async () => {
-    prismaMock.paidPreview.findMany.mockResolvedValue([
-      row({ status: "LAPSED", lapsedAt: at("2027-01-02T00:00:00Z"), buyerState: "Kerala", ...GST }),
-      row({ status: "LAPSED", lapsedAt: at("2027-01-03T00:00:00Z"), buyerState: null, ...GST }),
-      row({ status: "LAPSED", lapsedAt: at("2027-01-04T00:00:00Z") }),
+  it("totals taxable value and GST per purchase, counting each group", async () => {
+    prismaMock.$queryRaw.mockResolvedValue([
+      group("taxable", 2, 2, { ...TAXED, state: "Kerala" }),
+      group("taxable", 1, 1, { ...TAXED, state: null }),
+      group("taxable", 1, 1),
     ]);
     const { lifetime } = await getPaidPreviewMoney(null);
-    expect(lifetime.taxable.count).toBe(3);
-    expect(lifetime.taxable.amount.toFixed(2)).toBe("147.00");
-    expect(lifetime.taxable.gst.toFixed(2)).toBe("14.95");
-    expect(lifetime.taxable.taxableValue.toFixed(2)).toBe("132.05");
+    expect(lifetime.taxable.count).toBe(4);
+    expect(lifetime.taxable.amount.toFixed(2)).toBe("196.00");
+    // 2 x 7.47 (IGST) + 7.48 (CGST + SGST); the receipt without GSTIN carries none.
+    expect(lifetime.taxable.gst.toFixed(2)).toBe("22.42");
+    expect(lifetime.taxable.taxableValue.toFixed(2)).toBe("173.58");
   });
 });
 
 describe("the reconciliation", () => {
   it("ties cash less refunds to book sales plus the fees kept", async () => {
-    prismaMock.paidPreview.findMany.mockResolvedValue([
-      row({ status: "PAID" }),
-      row({ status: "APPLIED" }),
-      row({ status: "LAPSED", lapsedAt: at("2027-01-02T00:00:00Z"), ...GST }),
-      row({ status: "REFUNDED", refundedAt: at("2027-01-08T00:00:00Z") }),
+    prismaMock.$queryRaw.mockResolvedValue([
+      group("held", 1),
+      group("used", 1),
+      group("taxable", 1, 1, TAXED),
+      group("refunded", 1),
     ]);
     const { lifetime } = await getPaidPreviewMoney(null);
     // One book: Rs 500 paid now plus the Rs 49 fee used on it, Rs 100 of it refunded.
@@ -193,6 +193,20 @@ describe("the reconciliation", () => {
     expect(rec.received.toFixed(2)).toBe("696.00");
     expect(rec.refunds.toFixed(2)).toBe("149.00");
     expect(rec.feesKept.toFixed(2)).toBe("98.00");
+    expect(rec.difference.toFixed(2)).toBe("0.00");
+  });
+
+  it("keeps a refund that failed or is only requested in what is kept, and a lost dispute in refunds", async () => {
+    prismaMock.$queryRaw.mockResolvedValue([group("refundPending", 1), group("lostDispute", 1)]);
+    const { lifetime } = await getPaidPreviewMoney(null);
+    const rec = buildReconciliation({
+      orderCash: D(0),
+      orderRefunds: D(0),
+      bookSales: D(0),
+      lifetime,
+    });
+    expect(rec.feesKept.toFixed(2)).toBe("49.00");
+    expect(rec.refunds.toFixed(2)).toBe("49.00");
     expect(rec.difference.toFixed(2)).toBe("0.00");
   });
 });
@@ -233,13 +247,18 @@ describe("the overview figures", () => {
 
   it("shows the money buckets and refunded fees beside the order refunds", async () => {
     setUpSummary();
-    prismaMock.paidPreview.findMany.mockResolvedValue([
-      row({ status: "REFUNDED", refundedAt: at("2027-01-08T00:00:00Z") }),
-      row({ status: "LAPSED", lapsedAt: at("2027-01-02T00:00:00Z"), buyerState: "Kerala", ...GST }),
-    ]);
+    const rows = [
+      group("refunded", 1),
+      group("refundPending", 1, 1),
+      group("taxable", 1, 1, { ...TAXED, state: "Kerala" }),
+    ];
+    prismaMock.$queryRaw.mockImplementation(async (query: Prisma.Sql) =>
+      query.sql.includes("allCount") ? rows : []
+    );
     const { paidPreviews, refunded } = await getStatsSummary("all" as never);
     expect(refunded).toEqual([]);
     expect(paidPreviews.money.lifetime.refunded).toEqual({ count: 1, amount: "49.00" });
+    expect(paidPreviews.money.lifetime.refundPending).toEqual({ count: 1, amount: "49.00" });
     expect(paidPreviews.money.lifetime.taxable).toEqual({
       count: 1,
       amount: "49.00",
@@ -247,6 +266,26 @@ describe("the overview figures", () => {
       gst: "7.47",
     });
     expect(paidPreviews.money.reconciliation.difference).toBeDefined();
+  });
+
+  it("has no fee revenue fields any more", async () => {
+    setUpSummary();
+    const { paidPreviews } = await getStatsSummary("all" as never);
+    expect(paidPreviews).not.toHaveProperty("revenue");
+    expect(paidPreviews).not.toHaveProperty("lifetimeRevenue");
+  });
+});
+
+describe("the day of an order on the chart", () => {
+  it("turns the stored UTC time into India time before cutting the day, as the fees do", async () => {
+    prismaMock.$queryRaw.mockResolvedValue([]);
+    await getStatsTimeseries("30d" as never);
+    const sql = (prismaMock.$queryRaw.mock.calls[0]![0] as Prisma.Sql).sql.replace(/\s+/g, " ");
+    // 18:33 UTC is 00:03 the next day in India: the stored value must be read as UTC first.
+    expect(sql).toContain(`(o."createdAt" AT TIME ZONE 'UTC') AT TIME ZONE ?`);
+    expect(sql).toContain(`o.amount - o."refundedAmount" + o."previewAdvance" AS "revenue"`);
+    // A fee is no part of the book sales bar.
+    expect(sql).toContain("0, 0, p.fee");
   });
 });
 
@@ -295,5 +334,26 @@ describe("the tax report", () => {
     ]);
     const csv = await exportPreviewTaxReportCsv("2027-01-01", "2027-01-31");
     expect(csv).toContain(",'=cmd,");
+  });
+});
+
+describe("the tax report dates", () => {
+  const ok = (from: string, to: string) => taxReportQuerySchema.safeParse({ from, to });
+  const message = (from: string, to: string) => {
+    const result = ok(from, to);
+    return result.success ? null : result.error.issues[0]!.message;
+  };
+
+  it("accepts a real range and refuses days that do not exist", () => {
+    expect(ok("2027-01-01", "2027-01-31").success).toBe(true);
+    expect(ok("2028-02-29", "2028-03-01").success).toBe(true);
+    expect(message("2026-02-31", "2026-03-05")).toBe("Enter real dates, for example 2027-01-31");
+    expect(message("2027-01-01", "2027-13-01")).toBe("Enter real dates, for example 2027-01-31");
+  });
+
+  it("refuses a backwards range and one over 400 days", () => {
+    expect(message("2027-02-01", "2027-01-01")).toBe("from must not be after to");
+    expect(ok("2026-01-01", "2027-02-05").success).toBe(true);
+    expect(message("2026-01-01", "2027-02-06")).toBe("Choose at most 400 days at a time");
   });
 });

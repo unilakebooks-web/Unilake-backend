@@ -1,13 +1,18 @@
 // The paid preview money, split by what it is for the books and for tax. A purchase sits in exactly
 // one bucket, the one of its status now, and each bucket has one date:
-//   held     paid and unused, by the day it was paid
-//   used     used on a paid book, by the day it was paid (already inside the book sales)
-//   taxable  not used within the days, by the day it lapsed (its own tax invoice)
-//   refunded by the day the refund was made
-// A fee that was refunded is in no other bucket.
+//   held          paid and unused (also fees past their days that the daily sweep has not invoiced
+//                 yet, fees under dispute, and fees used on a book that was then taken out of the
+//                 book sales), by the day it was paid
+//   used          used on a book that is in the book sales, by the day it was paid
+//   taxable       not used within the days, by the day it lapsed (its own tax invoice)
+//   refunded      given back to the customer: the refund was accepted by the payment provider
+//   refundPending a refund that was asked for but is only requested or failed
+//   lostDispute   taken back by the bank after a lost dispute
+// The last three are dated by the day the fee was marked refunded.
 
 import { Prisma } from "../generated/prisma/client.js";
 import { prisma } from "../lib/prisma.js";
+import { REVENUE_STATUSES } from "../config/stats.js";
 import { splitInclusiveTax } from "../utils/paidPreview.js";
 
 const ZERO = () => new Prisma.Decimal(0);
@@ -18,6 +23,8 @@ export type PreviewMoneyBuckets = {
   used: Part;
   taxable: Part & { taxableValue: Prisma.Decimal; gst: Prisma.Decimal };
   refunded: Part;
+  refundPending: Part;
+  lostDispute: Part;
 };
 
 type LapsedRow = {
@@ -63,74 +70,103 @@ export function moneyPartOut(part: Part) {
   return { count: part.count, amount: part.amount.toFixed(2) };
 }
 
-function inRange(date: Date | null, since: Date | null): boolean {
-  return date !== null && (since === null || date >= since);
-}
+type MoneyRawRow = {
+  bucket: keyof PreviewMoneyBuckets;
+  fee: Prisma.Decimal | string;
+  hasGstin: boolean;
+  rate: Prisma.Decimal | string | null;
+  state: string | null;
+  allCount: number;
+  rangeCount: number;
+};
 
-/** The four buckets for the range (`since` to now) and for all time, and the next hold to end. */
+const emptyBuckets = (): PreviewMoneyBuckets => ({
+  held: { count: 0, amount: ZERO() },
+  used: { count: 0, amount: ZERO() },
+  taxable: { count: 0, amount: ZERO(), taxableValue: ZERO(), gst: ZERO() },
+  refunded: { count: 0, amount: ZERO() },
+  refundPending: { count: 0, amount: ZERO() },
+  lostDispute: { count: 0, amount: ZERO() },
+});
+
+/**
+ * The buckets for the range (`since` to now) and for all time, and the next hold to end. One
+ * grouped query: fees are grouped by value (and, for taxable ones, by state and rate) so that the
+ * tax of each purchase is worked out once per group exactly as the invoice does it.
+ */
 export async function getPaidPreviewMoney(since: Date | null) {
+  const inRange = since ? Prisma.sql`d >= ${since}` : Prisma.sql`TRUE`;
   const [rows, held] = await Promise.all([
-    prisma.paidPreview.findMany({
-      where: { status: { in: ["PAID", "APPLIED", "LAPSED", "REFUNDED"] } },
-      select: {
-        status: true,
-        fee: true,
-        paidAt: true,
-        lapsedAt: true,
-        refundedAt: true,
-        invoiceGstin: true,
-        invoiceGstRate: true,
-        buyerState: true,
-      },
-    }),
+    prisma.$queryRaw<MoneyRawRow[]>(Prisma.sql`
+      SELECT bucket, fee, "hasGstin", rate, state,
+        COUNT(*)::int AS "allCount",
+        (COUNT(*) FILTER (WHERE ${inRange}))::int AS "rangeCount"
+      FROM (
+        SELECT
+          p.fee,
+          (p."invoiceGstin" IS NOT NULL AND p.status::text = 'LAPSED') AS "hasGstin",
+          CASE WHEN p.status::text = 'LAPSED' THEN p."invoiceGstRate" END AS rate,
+          CASE WHEN p.status::text = 'LAPSED' THEN p."buyerState" END AS state,
+          CASE p.status::text
+            WHEN 'PAID' THEN 'held'
+            WHEN 'APPLIED' THEN
+              CASE WHEN o.id IS NOT NULL
+                AND o.status::text IN (${Prisma.join(REVENUE_STATUSES)})
+                AND o."refundedAmount" < o.amount
+              THEN 'used' ELSE 'held' END
+            WHEN 'LAPSED' THEN 'taxable'
+            ELSE
+              CASE
+                WHEN EXISTS (
+                  SELECT 1 FROM paid_preview_refunds r
+                  WHERE r."paidPreviewId" = p.id AND r.status::text IN ('PENDING', 'PROCESSED')
+                ) THEN 'refunded'
+                WHEN p."disputeStatus" = 'lost' THEN 'lostDispute'
+                ELSE 'refundPending'
+              END
+          END AS bucket,
+          CASE p.status::text
+            WHEN 'LAPSED' THEN p."lapsedAt"
+            WHEN 'REFUNDED' THEN p."refundedAt"
+            ELSE p."paidAt"
+          END AS d
+        FROM paid_previews p
+        LEFT JOIN orders o ON o.id = p."heldOrderId" AND p.status::text = 'APPLIED'
+        WHERE p.status::text IN ('PAID', 'APPLIED', 'LAPSED', 'REFUNDED')
+      ) x
+      WHERE d IS NOT NULL
+      GROUP BY bucket, fee, "hasGstin", rate, state
+    `),
     prisma.paidPreview.aggregate({
       where: { status: "PAID", expiresAt: { not: null } },
       _min: { expiresAt: true },
     }),
   ]);
 
-  const empty = (): PreviewMoneyBuckets => ({
-    held: { count: 0, amount: ZERO() },
-    used: { count: 0, amount: ZERO() },
-    taxable: {
-      count: 0,
-      amount: ZERO(),
-      taxableValue: ZERO(),
-      gst: ZERO(),
-    },
-    refunded: { count: 0, amount: ZERO() },
-  });
-  const range = empty();
-  const lifetime = empty();
-  const add = (part: Part, fee: Prisma.Decimal) => {
-    part.count += 1;
-    part.amount = part.amount.plus(fee);
-  };
-
+  const range = emptyBuckets();
+  const lifetime = emptyBuckets();
   for (const row of rows) {
-    const date =
-      row.status === "LAPSED"
-        ? row.lapsedAt
-        : row.status === "REFUNDED"
-          ? row.refundedAt
-          : row.paidAt;
-    if (!date) continue;
-    const key =
-      row.status === "PAID"
-        ? "held"
-        : row.status === "APPLIED"
-          ? "used"
-          : row.status === "LAPSED"
-            ? "taxable"
-            : "refunded";
-    const tax = key === "taxable" ? taxOfLapsedFee(row) : null;
-    for (const target of inRange(date, since) ? [range, lifetime] : [lifetime]) {
-      add(target[key], row.fee);
+    const fee = new Prisma.Decimal(row.fee);
+    const tax =
+      row.bucket === "taxable"
+        ? taxOfLapsedFee({
+            fee,
+            invoiceGstin: row.hasGstin ? "x" : null,
+            invoiceGstRate: row.rate === null ? null : new Prisma.Decimal(row.rate),
+            buyerState: row.state,
+          })
+        : null;
+    for (const [target, count] of [
+      [range, row.rangeCount],
+      [lifetime, row.allCount],
+    ] as const) {
+      if (count === 0) continue;
+      const part = target[row.bucket];
+      part.count += count;
+      part.amount = part.amount.plus(fee.times(count));
       if (tax) {
-        target.taxable.taxableValue = target.taxable.taxableValue.plus(
-          tax.taxable
-        );
-        target.taxable.gst = target.taxable.gst.plus(tax.gst);
+        target.taxable.taxableValue = target.taxable.taxableValue.plus(tax.taxable.times(count));
+        target.taxable.gst = target.taxable.gst.plus(tax.gst.times(count));
       }
     }
   }
@@ -138,9 +174,10 @@ export async function getPaidPreviewMoney(since: Date | null) {
 }
 
 /**
- * One line tying the books to the payment provider, all time: cash received less refunds, against
- * the book sales plus the fees kept (held and taxable; used fees are inside the book sales).
- * `difference` should be zero.
+ * One line tying the books to the payment provider, all time, for paid orders that still stand:
+ * cash received less refunds, against the book sales plus the fees kept (held, taxable, and
+ * refunds not yet paid out). Fees used on books are inside the book sales. Orders that were
+ * cancelled or refunded in full are left out on both sides. `difference` should be zero.
  */
 export function buildReconciliation(input: {
   orderCash: Prisma.Decimal;
@@ -152,11 +189,17 @@ export function buildReconciliation(input: {
   const feesReceived = lifetime.held.amount
     .plus(lifetime.used.amount)
     .plus(lifetime.taxable.amount)
-    .plus(lifetime.refunded.amount);
+    .plus(lifetime.refunded.amount)
+    .plus(lifetime.refundPending.amount)
+    .plus(lifetime.lostDispute.amount);
   const received = input.orderCash.plus(feesReceived);
-  const refunds = input.orderRefunds.plus(lifetime.refunded.amount);
+  const refunds = input.orderRefunds
+    .plus(lifetime.refunded.amount)
+    .plus(lifetime.lostDispute.amount);
   const net = received.minus(refunds);
-  const feesKept = lifetime.held.amount.plus(lifetime.taxable.amount);
+  const feesKept = lifetime.held.amount
+    .plus(lifetime.taxable.amount)
+    .plus(lifetime.refundPending.amount);
   const accounted = input.bookSales.plus(feesKept);
   return { received, refunds, net, bookSales: input.bookSales, feesKept, difference: net.minus(accounted) };
 }

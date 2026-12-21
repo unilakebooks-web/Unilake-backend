@@ -3,6 +3,7 @@ import { z } from "zod";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { ForbiddenError, ValidationError } from "../utils/errors.js";
 import { sendSuccess } from "../utils/response.js";
+import { taxReportQuerySchema } from "../validators/paidPreview.schema.js";
 import { checkoutParamsSchema } from "../validators/checkout.schema.js";
 import {
   checkoutPaidPreview,
@@ -90,18 +91,6 @@ export const listPaidPreviewsHandler = asyncHandler(
     sendSuccess(res, 200, await listPaidPreviews(parsed.data));
   }
 );
-
-const taxReportQuerySchema = z
-  .object({
-    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "from must be YYYY-MM-DD"),
-    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "to must be YYYY-MM-DD"),
-  })
-  .refine(({ from, to }) => from <= to, "from must not be after to")
-  .refine(
-    ({ from, to }) =>
-      !Number.isNaN(Date.parse(from)) && !Number.isNaN(Date.parse(to)),
-    "Invalid date"
-  );
 
 // GET /api/admin/paid-preview/tax-report?from=&to=
 // The invoices of lapsed fees issued in the range, as CSV for the accountant. A raw file response.

@@ -425,9 +425,8 @@ describe("paid preview fees and the book sales", () => {
     prismaMock.paidPreview.aggregate.mockResolvedValue({ _sum: { fee: D(147) }, _count: 0, _min: { expiresAt: null } } as never);
 
     const summary = await getStatsSummary("30d" as never);
-    // The older fee figures stay; the book sales carry no fee money.
-    expect(summary.paidPreviews.revenue).toBe("98.00");
-    expect(summary.paidPreviews.lifetimeRevenue).toBe("147.00");
+    // The counts of the purchases of the range stay; the book sales carry no fee money.
+    expect(summary.paidPreviews.sold).toBe(3);
     expect(summary.revenue).toEqual([]);
     expect(summary.lifetime).toEqual([]);
   });

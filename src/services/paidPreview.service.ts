@@ -779,6 +779,7 @@ export async function listPaidPreviews({
       skip: (page - 1) * pageSize,
       take: pageSize,
       include: {
+        refunds: { select: { status: true } },
         orderSession: {
           select: {
             childName: true,
@@ -807,6 +808,8 @@ export async function listPaidPreviews({
         gst: money.lifetime.taxable.gst.toFixed(2),
       },
       refunded: moneyPartOut(money.lifetime.refunded),
+      refundPending: moneyPartOut(money.lifetime.refundPending),
+      lostDispute: moneyPartOut(money.lifetime.lostDispute),
       nextHeldUntil: money.nextHeldUntil,
     },
     entries: rows.map((row) => ({
@@ -821,6 +824,18 @@ export async function listPaidPreviews({
       paidAt: row.paidAt,
       expiresAt: row.expiresAt,
       refundedAt: row.refundedAt,
+      // For a refunded fee: DONE (accepted by Razorpay), LOST_DISPUTE (taken back by the bank),
+      // FAILED, or WAITING (asked for, not sent yet).
+      feeRefund:
+        row.status !== "REFUNDED"
+          ? null
+          : row.refunds.some((r) => r.status === "PENDING" || r.status === "PROCESSED")
+            ? "DONE"
+            : row.disputeStatus === "lost"
+              ? "LOST_DISPUTE"
+              : row.refunds.some((r) => r.status === "FAILED")
+                ? "FAILED"
+                : "WAITING",
       invoiceNumber: row.invoiceNumber,
       // The tax inside a lapsed fee, as on its invoice.
       invoiceGst:
