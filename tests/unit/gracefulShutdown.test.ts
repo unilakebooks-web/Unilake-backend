@@ -68,6 +68,27 @@ describe("runGracefulShutdown", () => {
     expect(exit).toHaveBeenCalledExactlyOnceWith(0);
   });
 
+  it("holds the next step until a draining step is done, within its limit", async () => {
+    const order: string[] = [];
+    const exit = vi.fn();
+    let drained!: () => void;
+    const done = runGracefulShutdown(
+      "SIGTERM",
+      [
+        { name: "http server", limitMs: 3000, run: () => new Promise<void>((r) => (drained = r)) },
+        { name: "redis", limitMs: 1000, run: () => void order.push("redis") },
+      ],
+      8000,
+      exit
+    );
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(order).toEqual([]);
+    drained();
+    await done;
+    expect(order).toEqual(["redis"]);
+    expect(exit).toHaveBeenCalledExactlyOnceWith(0);
+  });
+
   it("ends the process with 1 when the steps together pass the hard limit", async () => {
     const exit = vi.fn();
     void runGracefulShutdown(

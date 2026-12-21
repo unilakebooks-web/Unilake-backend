@@ -324,7 +324,32 @@ function decodeResultImage(response: RunPodStatusResponse): Buffer {
  */
 function isDeadJob(err: unknown): boolean {
   if (!(err instanceof AppError)) return false;
-  return err.code === "RUNPOD_JOB_FAILED" || /HTTP 404/.test(err.message);
+  return (
+    err.code === "RUNPOD_JOB_FAILED" ||
+    err.code === "RUNPOD_MALFORMED_OUTPUT" ||
+    /HTTP 404/.test(err.message)
+  );
+}
+
+/**
+ * True when the job an error came from is of no use to a run that starts again: it is dead (see isDeadJob), or it
+ * hung until our polling limit. In both cases the next run must submit a new job, so the worker forgets the id.
+ * Any other error (R2 or the database failing after the image came back, a RunPod outage) says nothing against the
+ * job, so its id is kept and the next run waits for it instead of paying twice.
+ */
+export function isUnusableJobError(err: unknown): boolean {
+  return (
+    isDeadJob(err) || (err instanceof AppError && err.code === "RUNPOD_POLL_TIMEOUT")
+  );
+}
+
+/**
+ * The job a run may wait for instead of submitting another: only one of a page still GENERATING_SD, which means an
+ * earlier run started it and did not finish (a stall or a restart). A page waiting to be made again is QUEUED and
+ * never reuses an old id.
+ */
+export function resumableJobId(status: string, comfyJobId: string | null): string | null {
+  return status === "GENERATING_SD" ? comfyJobId : null;
 }
 
 /**
@@ -339,23 +364,26 @@ export async function submitAndAwaitResult(
 ): Promise<JobResult> {
   let jobId = options.resumeJobId ?? null;
   let finalResponse: RunPodStatusResponse | undefined;
+  let imageBuffer: Buffer | undefined;
 
   if (jobId) {
     logger.info({ jobId }, "[RunPod] Waiting for the job an earlier run submitted");
     try {
       finalResponse = await pollUntilDone(jobId);
+      imageBuffer = decodeResultImage(finalResponse);
     } catch (err) {
       if (!isDeadJob(err)) throw err;
       logger.warn({ jobId, err }, "[RunPod] The earlier job is gone, submitting a new one");
+      finalResponse = undefined;
     }
   }
 
-  if (!finalResponse) {
+  if (!finalResponse || !imageBuffer) {
     jobId = await submit(params);
     await options.onSubmitted?.(jobId);
     finalResponse = await pollUntilDone(jobId);
+    imageBuffer = decodeResultImage(finalResponse);
   }
-  const imageBuffer = decodeResultImage(finalResponse);
 
   return {
     imageBuffer,

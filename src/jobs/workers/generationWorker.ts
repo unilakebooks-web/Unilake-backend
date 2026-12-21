@@ -34,7 +34,7 @@ import {
 } from "../../websocket/event.js";
 import { stampTextOnPage } from "./sd/textStamp.js";
 import { buildWorkflow } from "./sd/workflow.js";
-import { submitAndAwaitResult } from "./sd/runpodClient.js";
+import { isUnusableJobError, resumableJobId, submitAndAwaitResult } from "./sd/runpodClient.js";
 import { acquirePhoto, releasePhoto } from "./sd/photoCache.js";
 import { decodeChildPhoto } from "../../utils/childPhoto.js";
 import { buildDisplayImage } from "../../lib/image.js";
@@ -123,7 +123,9 @@ async function markPageVersionFailed(
   try {
     await prisma.pageVersion.update({
       where: { id: pageVersionId },
-      data: { errorMessage },
+      // A job that gave no image is forgotten, so this attempt's retry submits a new one; a job whose image
+      // came back (the failure was after it) is kept, so the retry does not pay for it again.
+      data: isUnusableJobError(err) ? { errorMessage, comfyJobId: null } : { errorMessage },
     });
   } catch (dbErr) {
     logger.error(
@@ -613,12 +615,16 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       });
 
       // === 5c. MARK GENERATING_SD ===
+      //
+      // A page still GENERATING_SD that already has a job id was started before: this is a second run of it (the
+      // first lost its place in the queue, or the process restarted). That job is waited for, not paid for again,
+      // and the seed it was made with stays. A page waiting to be made again is QUEUED and never reuses an old id.
+      const resumeJobId = resumableJobId(pageVersion.status, pageVersion.comfyJobId);
       await prisma.pageVersion.update({
         where: { id: pageVersionId },
-        data: {
-          status: "GENERATING_SD",
-          seed: BigInt(seed),
-        },
+        data: resumeJobId
+          ? { status: "GENERATING_SD" }
+          : { status: "GENERATING_SD", seed: BigInt(seed) },
       });
 
       // === 5c.5. TRANSCODE TO JPEG FOR RUNPOD PAYLOAD ===
@@ -652,10 +658,6 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       );
 
       // === 5d. CALL RUNPOD ===
-      //
-      // A page still GENERATING_SD that already has a job id was started before: this is a second run of it (the
-      // first lost its place in the queue, or the process restarted). That job is waited for, not paid for again.
-      // A page waiting to be made again is QUEUED and never reuses an old id.
       const result = await submitAndAwaitResult(
         {
           workflow,
@@ -669,8 +671,7 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
           ],
         },
         {
-          resumeJobId:
-            pageVersion.status === "GENERATING_SD" ? pageVersion.comfyJobId : null,
+          resumeJobId,
           onSubmitted: (jobId) => recordSubmittedJob(pageVersionId, jobId),
         }
       );

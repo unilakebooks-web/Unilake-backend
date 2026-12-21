@@ -1091,7 +1091,7 @@ async function enqueuePreviewGenerationJobs(
   if (staleRowIds.length > 0) {
     await prisma.pageVersion.updateMany({
       where: { id: { in: staleRowIds } },
-      data: { status: "QUEUED", errorMessage: null },
+      data: { status: "QUEUED", errorMessage: null, comfyJobId: null },
     });
   }
 
@@ -1516,7 +1516,7 @@ async function enqueuePaidGenerationJobs(
   if (staleRowIds.length > 0) {
     await prisma.pageVersion.updateMany({
       where: { id: { in: staleRowIds } },
-      data: { status: "QUEUED", errorMessage: null },
+      data: { status: "QUEUED", errorMessage: null, comfyJobId: null },
     });
   }
 

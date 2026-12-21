@@ -29,17 +29,19 @@ const shutDown = (signal: string) => {
     signal,
     [
       {
-        // No new visitors; a connection that is open and idle is closed, a busy one is cut by the hard limit.
+        // No new visitors. Requests already being answered finish before Redis and the database go away; idle
+        // connections are closed so the wait does not hang on them. A request still busy after the limit is cut.
         name: "http server",
-        limitMs: 500,
-        run: () => {
-          server.close();
-          server.closeIdleConnections();
-        },
+        limitMs: 3000,
+        run: () =>
+          new Promise<void>((resolve) => {
+            server.close(() => resolve());
+            server.closeIdleConnections();
+          }),
       },
       // Running page jobs get the time that is left. One that is not done by then keeps its place in the queue until
       // its lock lapses and is then picked up again, waiting for the image job it already paid for.
-      { name: "workers", limitMs: 5500, run: closeJobs },
+      { name: "workers", limitMs: 3000, run: closeJobs },
       { name: "redis", limitMs: 1000, run: () => redisClient.quit() },
       { name: "database", limitMs: 1000, run: () => prisma.$disconnect() },
     ],

@@ -7,7 +7,12 @@ vi.mock("../../src/config/env.js", () => ({
   config: { runpod: { endpointId: "test-endpoint", apiKey: "test-key" } },
 }));
 
-import { submitAndAwaitResult } from "../../src/jobs/workers/sd/runpodClient.js";
+import { AppError } from "../../src/utils/errors.js";
+import {
+  isUnusableJobError,
+  resumableJobId,
+  submitAndAwaitResult,
+} from "../../src/jobs/workers/sd/runpodClient.js";
 
 const PARAMS = { workflow: {}, images: [] } as never;
 
@@ -132,6 +137,13 @@ describe("submitAndAwaitResult with a job an earlier run submitted", () => {
     expect(result.jobId).toBe("job-new");
   });
 
+  it("submits a new job when the old one finished with no image", async () => {
+    const calls = stubByJob(() => json({ id: "job-old", status: "COMPLETED", output: { images: [] } }));
+    const result = await submitAndAwaitResult(PARAMS, { resumeJobId: "job-old" });
+    expect(result.jobId).toBe("job-new");
+    expect(calls.filter((url) => url.endsWith("/run"))).toHaveLength(1);
+  });
+
   it("does not pay again when the old job's state is unknown (RunPod unreachable)", async () => {
     const calls = stubByJob(() => new Response("down", { status: 503 }));
     const pending = submitAndAwaitResult(PARAMS, { resumeJobId: "job-old" });
@@ -157,5 +169,37 @@ describe("submitAndAwaitResult with a job an earlier run submitted", () => {
       },
     });
     expect(order).toEqual(["kept job-new", "status"]);
+  });
+});
+
+// Which job a page's next run may wait for, and which failures make the worker forget a job.
+describe("resumableJobId", () => {
+  it("never resumes a page waiting to be made again (QUEUED), even with an id", () => {
+    expect(resumableJobId("QUEUED", "job-old")).toBeNull();
+  });
+  it("resumes a GENERATING_SD page that has an id", () => {
+    expect(resumableJobId("GENERATING_SD", "job-old")).toBe("job-old");
+  });
+  it("has nothing to resume without an id", () => {
+    expect(resumableJobId("GENERATING_SD", null)).toBeNull();
+  });
+  it("does not resume from any other status", () => {
+    for (const status of ["TEXT_STAMPING", "TEXT_STAMPED", "SD_READY", "FAILED"])
+      expect(resumableJobId(status, "job-old")).toBeNull();
+  });
+});
+
+describe("isUnusableJobError", () => {
+  const err = (code: string, message = "x") => new AppError(message, 502, code);
+  it("forgets a job that failed, gave no image, hung past the limit or is unknown to RunPod", () => {
+    expect(isUnusableJobError(err("RUNPOD_JOB_FAILED"))).toBe(true);
+    expect(isUnusableJobError(err("RUNPOD_MALFORMED_OUTPUT"))).toBe(true);
+    expect(isUnusableJobError(err("RUNPOD_POLL_TIMEOUT"))).toBe(true);
+    expect(isUnusableJobError(err("RUNPOD_STATUS_FAILED", "RunPod status check failed with HTTP 404"))).toBe(true);
+  });
+  it("keeps a job when the failure came after its image, or from an outage", () => {
+    expect(isUnusableJobError(new Error("R2 upload failed"))).toBe(false);
+    expect(isUnusableJobError(err("RUNPOD_STATUS_FAILED", "RunPod status check failed with HTTP 503"))).toBe(false);
+    expect(isUnusableJobError("string")).toBe(false);
   });
 });
