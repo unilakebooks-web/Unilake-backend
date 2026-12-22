@@ -28,7 +28,11 @@ import {
 } from "../../src/config/usageLimits.js";
 
 const req = (ip: string | undefined, sessionId = "s1") =>
-  ({ ip, params: { sessionId } }) as never;
+  ({
+    headers: { "x-forwarded-for": ip },
+    socket: {},
+    params: { sessionId },
+  }) as never;
 
 describe("limitUsage (per visitor address)", () => {
   beforeEach(() => {
@@ -78,11 +82,11 @@ describe("limitUsage (per visitor address)", () => {
     expect(err.retryAfterSeconds).toBe(1200);
   });
 
-  it("ignores a forged header: only the address Express computed is used", async () => {
+  it("ignores a forged header: only the last forwarded address is used", async () => {
     const next = vi.fn();
     const forged = {
-      ip: "1.2.3.4",
-      headers: { "x-forwarded-for": "9.9.9.9" },
+      headers: { "x-forwarded-for": "9.9.9.9, 1.2.3.4" },
+      socket: {},
       params: {},
     } as never;
     await limitUsage("generate")(forged, {} as never, next);

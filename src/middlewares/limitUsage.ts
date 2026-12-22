@@ -5,6 +5,7 @@ import {
   USAGE_LIMITS,
   type UsageLimitName,
 } from "../config/usageLimits.js";
+import { resolveClientAddress } from "../utils/clientAddress.js";
 import { TooManyRequestsError } from "../utils/errors.js";
 import { hitLimit, normaliseAddress } from "../utils/usageLimiter.js";
 
@@ -18,7 +19,7 @@ export const limitUsage = (name: UsageLimitName) => {
   const middleware = async (req: Request, _res: Response, next: NextFunction) => {
     try {
       if (!config.usageLimitIpEnabled) return next();
-      const subject = normaliseAddress(req.ip);
+      const subject = normaliseAddress(resolveClientAddress(req));
       if (!subject) return next();
       const { max, windowSeconds } = USAGE_LIMITS[name];
       const result = await hitLimit(name, subject, max, windowSeconds);

@@ -7,6 +7,7 @@ import { isValidSweepSecret } from "../utils/sweepAuth.js";
 import {
   forwardedEntries,
   normaliseAddress,
+  resolveClientAddressWithRule,
   TRUSTED_PROXY_HOPS,
 } from "../utils/clientAddress.js";
 
@@ -27,9 +28,11 @@ export const addressCheckHandler = asyncHandler(
       throw new UnauthorizedError("Invalid sweep secret");
     }
     res.setHeader("Cache-Control", "no-store");
+    const { address, rule } = resolveClientAddressWithRule(req);
     sendSuccess(res, 200, {
-      address: req.ip ?? null,
-      countedAs: normaliseAddress(req.ip),
+      address,
+      countedAs: normaliseAddress(address),
+      rule,
       forwardedEntries: forwardedEntries(req.headers["x-forwarded-for"]).length,
       trustedProxyHops: TRUSTED_PROXY_HOPS,
     });

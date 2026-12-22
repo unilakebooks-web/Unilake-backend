@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
+import { resolveClientAddress } from "../utils/clientAddress.js";
 import {
   LOGGED_EXTRA_TARGET_KEYS,
   LOGGED_METHODS,
@@ -124,6 +125,7 @@ export const staffActivityLog = (
       if (!user?.id || typeof route !== "string") return;
       if (!isLoggedRequest(req.method, route)) return;
 
+      const clientIp = resolveClientAddress(req);
       void prisma.staffActionLog
         .create({
           data: {
@@ -139,7 +141,7 @@ export const staffActivityLog = (
               dropped && !res.headersSent
                 ? STATUS_CLIENT_CLOSED
                 : res.statusCode,
-            ip: req.ip ? req.ip.slice(0, MAX_IP_LENGTH) : null,
+            ip: clientIp ? clientIp.slice(0, MAX_IP_LENGTH) : null,
           },
         })
         .catch((err) => {

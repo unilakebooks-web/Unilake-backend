@@ -1,6 +1,7 @@
 import type { Request, Response } from "express";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { ValidationError } from "../utils/errors.js";
+import { resolveClientAddress } from "../utils/clientAddress.js";
 import { sendSuccess } from "../utils/response.js";
 import {
   listCouponOffers,
@@ -31,7 +32,7 @@ export const previewCouponHandler = asyncHandler(
       parsed.data.sessionId,
       req.user!.id,
       body.data.code,
-      req.ip
+      resolveClientAddress(req) ?? undefined
     );
 
     sendSuccess(res, 200, result);

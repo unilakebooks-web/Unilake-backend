@@ -1,4 +1,9 @@
 import type { IncomingMessage } from "node:http";
+import { BlockList, isIP } from "node:net";
+import {
+  CLOUDFLARE_IPV4_RANGES,
+  CLOUDFLARE_IPV6_RANGES,
+} from "../config/cloudflareRanges.js";
 
 /**
  * How the server learns which address a visitor comes from.
@@ -7,8 +12,8 @@ import type { IncomingMessage } from "node:http";
  * address it received the connection from to the END of X-Forwarded-For.
  * Anything before that was written by the caller and can be made up. So exactly
  * one hop is trusted: the last entry is the visitor, everything else is ignored.
- * If another proxy is ever put in front (for example Cloudflare's), this number
- * has to change, or every visitor will look like that proxy.
+ * When Cloudflare is in front, that last entry is a Cloudflare address, and the
+ * visitor is read from resolveClientAddress below instead.
  */
 export const TRUSTED_PROXY_HOPS = 1;
 
@@ -22,18 +27,78 @@ export function forwardedEntries(
     .filter(Boolean);
 }
 
+const cloudflareRanges = new BlockList();
+for (const range of CLOUDFLARE_IPV4_RANGES) {
+  const [net, bits] = range.split("/") as [string, string];
+  cloudflareRanges.addSubnet(net, Number(bits), "ipv4");
+}
+for (const range of CLOUDFLARE_IPV6_RANGES) {
+  const [net, bits] = range.split("/") as [string, string];
+  cloudflareRanges.addSubnet(net, Number(bits), "ipv6");
+}
+
+function isCloudflareAddress(ip: string | undefined): boolean {
+  if (!ip) return false;
+  const value = ip.trim();
+  // An IPv4-mapped IPv6 address is the IPv4 address it wraps.
+  const plain = normaliseAddress(value);
+  const candidate =
+    plain && isIP(plain) === 4 ? plain : (value.split("%")[0] ?? value);
+  const family = isIP(candidate);
+  if (family === 0) return false;
+  return cloudflareRanges.check(candidate, family === 4 ? "ipv4" : "ipv6");
+}
+
+export type ClientAddressRule = "direct" | "cloudflare";
+
 /**
- * The visitor address of a raw request (the live progress connection does not
- * go through Express), read the same way Express reads req.ip.
+ * Works out the visitor address of a request, and which rule found it.
+ *
+ * "cloudflare": the last X-Forwarded-For entry (written by Google's front end,
+ * so the caller cannot make it up) is a Cloudflare address. The visitor is then
+ * the single, well formed CF-Connecting-IP value Cloudflare sets, or, when that
+ * is missing or malformed, the entry before the last one.
+ *
+ * "direct": anything else, including a made up CF-Connecting-IP from a caller
+ * that did not come through Cloudflare. Exactly the one-hop rule above.
  */
+export function resolveClientAddressWithRule(req: IncomingMessage): {
+  address: string | null;
+  rule: ClientAddressRule;
+} {
+  const forwarded = forwardedEntries(req.headers?.["x-forwarded-for"]);
+  const chain = [...forwarded, req.socket?.remoteAddress];
+  const direct = chain[Math.max(chain.length - 1 - TRUSTED_PROXY_HOPS, 0)];
+
+  if (forwarded.length > 0 && isCloudflareAddress(forwarded.at(-1))) {
+    const header = req.headers?.["cf-connecting-ip"];
+    const claimed = typeof header === "string" ? header.trim() : "";
+    if (claimed && isIP(claimed) !== 0) {
+      return { address: claimed, rule: "cloudflare" };
+    }
+    // forwarded.at(-2) is the entry Cloudflare appended to; with only the
+    // Cloudflare entry there is nobody else to name.
+    const before = forwarded.length > 1 ? forwarded.at(-2) : undefined;
+    return {
+      address: before ?? forwarded.at(-1) ?? null,
+      rule: "cloudflare",
+    };
+  }
+  return { address: direct ?? null, rule: "direct" };
+}
+
+/**
+ * The visitor address of a request, for Express requests and for raw ones (the
+ * live progress connection does not go through Express). Use this and not
+ * req.ip, which is wrong behind Cloudflare.
+ */
+export function resolveClientAddress(req: IncomingMessage): string | null {
+  return resolveClientAddressWithRule(req).address;
+}
+
+// The same, as the key the limits count (see normaliseAddress).
 export function visitorAddress(req: IncomingMessage): string | null {
-  const chain = [
-    ...forwardedEntries(req.headers["x-forwarded-for"]),
-    req.socket.remoteAddress,
-  ];
-  return normaliseAddress(
-    chain[Math.max(chain.length - 1 - TRUSTED_PROXY_HOPS, 0)]
-  );
+  return normaliseAddress(resolveClientAddress(req));
 }
 
 /**

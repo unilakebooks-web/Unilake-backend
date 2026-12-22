@@ -11,6 +11,7 @@ import {
   USAGE_LIMITS,
   type UsageLimitName,
 } from "../config/usageLimits.js";
+import { resolveClientAddress } from "../utils/clientAddress.js";
 import { sendSuccess } from "../utils/response.js";
 import { TooManyRequestsError, ValidationError } from "../utils/errors.js";
 import { hitLimit, normaliseAddress } from "../utils/usageLimiter.js";
@@ -78,7 +79,7 @@ export const guardForm = (
       req.body = fields;
 
       if (config.usageLimitIpEnabled) {
-        const subject = normaliseAddress(req.ip);
+        const subject = normaliseAddress(resolveClientAddress(req));
         if (subject) {
           const { max, windowSeconds } = USAGE_LIMITS[name];
           const result = await hitLimit(name, subject, max, windowSeconds);
