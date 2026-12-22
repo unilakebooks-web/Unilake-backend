@@ -12,6 +12,10 @@ import { logger } from "./logger.js";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import fs from "fs/promises";
 
+// Longest an upload or a whole-object download may take. Without it a stalled connection holds the worker for good;
+// the keys are fixed, so the retry that follows a timeout writes the same object again.
+const TRANSFER_TIMEOUT_MS = 120_000;
+
 // This single S3 instace will bee able to deal with both the public and private bucketconfiguration
 export const r2Client = new S3Client({
   region: "auto", // this will automatically find the best region for the connections
@@ -65,7 +69,9 @@ export const uploadFile = async (
     ContentDisposition: options?.contentDisposition,
   });
 
-  await r2Client.send(command);
+  await r2Client.send(command, {
+    abortSignal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS),
+  });
 
   logger.info(
     { bucket: targetBucketName, key },
@@ -229,7 +235,8 @@ export const downloadFileToBuffer = async (
   );
 
   const response = await r2Client.send(
-    new GetObjectCommand({ Bucket: targetBucketName, Key: key })
+    new GetObjectCommand({ Bucket: targetBucketName, Key: key }),
+    { abortSignal: AbortSignal.timeout(TRANSFER_TIMEOUT_MS) }
   );
 
   const bodyBytes = await response.Body!.transformToByteArray();

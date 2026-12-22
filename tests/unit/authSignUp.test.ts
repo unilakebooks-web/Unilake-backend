@@ -14,6 +14,14 @@ const db = vi.hoisted(() => ({
 vi.mock("better-auth/adapters/prisma", async () => ({
   prismaAdapter: () => memoryAdapter(db),
 }));
+// Redis is not part of this test: the shared throttles answer "unavailable", so the in-memory behaviour applies.
+vi.mock("../../src/utils/sharedThrottle.js", () => ({
+  claimShared: async () => null,
+  countShared: async () => null,
+  isHeldShared: async () => null,
+  holdShared: () => {},
+  releaseShared: () => {},
+}));
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: {} }));
 vi.mock("../../src/config/env.js", () => ({
   config: {

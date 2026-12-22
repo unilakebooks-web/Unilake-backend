@@ -8,6 +8,12 @@ import { REVENUE_STATUSES } from "../config/stats.js";
 import { applyCapturedPayment } from "./webhook.service.js";
 import { refundReplacedPayment } from "./extraPayment.service.js";
 import { paymentMadeAt } from "../utils/paymentMatch.js";
+import {
+  claimShared,
+  holdShared,
+  isHeldShared,
+  releaseShared,
+} from "../utils/sharedThrottle.js";
 
 /**
  * Lets the customer's own page ask "was my payment received?", so an order is
@@ -39,7 +45,8 @@ const MAX_LOOKUPS_AT_ONCE = 5;
 const PRUNE_ABOVE = 1_000;
 const PRUNE_AFTER_MS = 60_000;
 
-// Per process: Cloud Run may run several instances, each with its own map.
+// Each map answers for this process alone: Cloud Run may run several instances. The same cooldowns are also held in
+// Redis, so they hold across instances; the maps are what applies when Redis is not ready or does not answer.
 const lastCheck = new Map<string, number>();
 // When each session's replaced Razorpay orders were last looked at.
 const supersededCheckedAt = new Map<string, number>();
@@ -69,6 +76,10 @@ export function withRazorpayTimeout<T>(
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
+const checkKey = (sessionId: string) => `payment-check:${sessionId}`;
+const supersededKey = (sessionId: string) =>
+  `payment-superseded:${sessionId}`;
+
 /** Logs an alert once per key in this process (the set is emptied when it grows past PRUNE_ABOVE). */
 function logOnce(key: string, log: () => void): void {
   if (alertsLogged.has(key)) return;
@@ -82,7 +93,7 @@ function logOnce(key: string, log: () => void): void {
  * last check. Called before the first await of a check, so two calls arriving together cannot
  * both reach Razorpay.
  */
-function isThrottled(sessionId: string): boolean {
+async function isThrottled(sessionId: string): Promise<boolean> {
   const now = Date.now();
   const last = lastCheck.get(sessionId);
   if (last !== undefined && now - last < MIN_INTERVAL_MS) return true;
@@ -92,7 +103,8 @@ function isThrottled(sessionId: string): boolean {
       if (now - at > PRUNE_AFTER_MS) lastCheck.delete(id);
     }
   }
-  return false;
+  // The local note above is made before this wait, so two calls arriving together here still cannot both pass.
+  return (await claimShared(checkKey(sessionId), MIN_INTERVAL_MS)) === false;
 }
 
 /**
@@ -106,6 +118,7 @@ async function refundSupersededPayments(
 ): Promise<void> {
   const last = supersededCheckedAt.get(sessionId);
   if (last !== undefined && Date.now() - last < SUPERSEDED_RECHECK_MS) return;
+  if ((await isHeldShared(supersededKey(sessionId))) === true) return;
   // The latest few only: each lookup can wait up to the Razorpay limit.
   for (const oldId of order.supersededRazorpayOrderIds.slice(
     -MAX_SUPERSEDED_LOOKUPS
@@ -138,6 +151,7 @@ async function refundSupersededPayments(
   // Marked only now, after every lookup succeeded (a failed one is tried again next time).
   if (supersededCheckedAt.size > PRUNE_ABOVE) supersededCheckedAt.clear();
   supersededCheckedAt.set(sessionId, Date.now());
+  holdShared(supersededKey(sessionId), SUPERSEDED_RECHECK_MS);
 }
 
 export async function confirmPaymentWithRazorpay(
@@ -181,7 +195,7 @@ export async function confirmPaymentWithRazorpay(
 
   if (order.status !== "CREATED" && !needsRerun) return known;
 
-  if (isThrottled(sessionId)) return known;
+  if (await isThrottled(sessionId)) return known;
 
   // The state after the work, read again: "confirmed" is what the database says, not what this call hoped for.
   const latest = async (): Promise<PaymentConfirmationResult> => {
@@ -224,6 +238,7 @@ export async function confirmPaymentWithRazorpay(
     if (lookupsRunning >= MAX_LOOKUPS_AT_ONCE) {
       // No lookup was made, so the customer's next check must not be held back by the throttle.
       lastCheck.delete(sessionId);
+      releaseShared(checkKey(sessionId));
       return { status: session.status, confirmed: false };
     }
 

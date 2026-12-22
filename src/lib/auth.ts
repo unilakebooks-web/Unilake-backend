@@ -2,6 +2,7 @@ import { betterAuth } from "better-auth";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { prisma } from "./prisma.js";
 import { config } from "../config/env.js";
+import { createAuthRateLimitStorage } from "../utils/authRateLimitStorage.js";
 
 const isProd = process.env.NODE_ENV === "production";
 
@@ -54,6 +55,8 @@ export const auth = betterAuth({
       ? { enabled: true, domain: ".unilakekids.com" }
       : { enabled: false },
   },
+  // The sign-in attempt limit is counted in Redis so every server instance shares it (in memory when Redis is down).
+  rateLimit: { customStorage: createAuthRateLimitStorage() },
   trustedOrigins: [
     ...(isProd ? [] : ["http://localhost:3000"]),
     "https://www.unilakekids.com",

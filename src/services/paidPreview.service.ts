@@ -38,6 +38,7 @@ export { feeRefundState };
 import { paymentMadeAt, type PaymentFields } from "../utils/paymentMatch.js";
 import { OPEN_DISPUTE_STATUSES } from "../config/refunds.js";
 import { acquireSlot } from "../utils/keyedQueue.js";
+import { claimShared } from "../utils/sharedThrottle.js";
 import { reservationCutoff } from "../utils/couponPricing.js";
 import { RESERVATION_WINDOW_MINUTES } from "../config/coupon.js";
 import {
@@ -83,7 +84,7 @@ function withRazorpayTimeout<T>(work: Promise<T>): Promise<T> {
   return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
 }
 
-/** A repeat confirmation inside this time answers without asking Razorpay. */
+/** A repeat confirmation inside this time answers without asking Razorpay (on any server instance). */
 const MIN_CONFIRM_INTERVAL_MS = 3_000;
 const lastConfirm = new Map<string, number>();
 
@@ -570,9 +571,18 @@ export async function confirmPaidPreview(sessionId: string, userId: string) {
     throw new NotFoundError("No preview purchase found for this book");
   }
   const now = Date.now();
-  if (now - (lastConfirm.get(sessionId) ?? 0) >= MIN_CONFIRM_INTERVAL_MS) {
+  const dueHere =
+    now - (lastConfirm.get(sessionId) ?? 0) >= MIN_CONFIRM_INTERVAL_MS;
+  if (dueHere) {
     if (lastConfirm.size > 1_000) lastConfirm.clear();
     lastConfirm.set(sessionId, now);
+  }
+  // Also held in Redis so another server instance does not ask Razorpay in the same moment; the map alone applies
+  // when Redis is not ready or does not answer.
+  if (
+    dueHere &&
+    (await claimShared(`paid-preview-confirm:${sessionId}`, MIN_CONFIRM_INTERVAL_MS)) !== false
+  ) {
     try {
       if (preview.status === "PENDING") await applyCapturedAtRazorpay(preview);
       else if (preview.status === "PAID") await queuePreviewPages(preview);

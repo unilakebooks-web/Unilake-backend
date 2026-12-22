@@ -10,6 +10,7 @@ import {
   notifyPaymentReceived,
 } from "./notification.service.js";
 import { emitSessionPaidReady } from "../websocket/event.js";
+import { claimShared, releaseShared } from "../utils/sharedThrottle.js";
 import { QueueTimeoutError, withinLimit } from "../utils/queueWait.js";
 import { AppError, ConflictError, NotFoundError } from "../utils/errors.js";
 import {
@@ -435,28 +436,44 @@ export type RegenerateResult = {
   message: string | null;
 };
 
-// One restart request per order per minute. In memory and so per server instance: a restart of the process
-// forgetting it is harmless, and with two instances a second request may get through, which an admin repeating a click does.
+// One restart request per order per minute. Held in Redis so every server instance shares it. The in-memory map is
+// kept too: it answers on its own when Redis is not ready or does not answer, as it did before Redis was used.
 const lastPostAt = new Map<string, number>();
+const orderSlotKey = (orderId: string) => `order-restart:${orderId}`;
+const tooSoonError = () =>
+  new AppError(
+    "A restart was just requested for this order. Wait a minute and look at the pages again.",
+    429,
+    "TOO_MANY_REQUESTS"
+  );
 
-function claimOrderSlot(orderId: string): void {
+async function claimOrderSlot(orderId: string): Promise<void> {
   const now = Date.now();
   for (const [id, at] of lastPostAt) {
     if (now - at >= ORDER_POST_COOLDOWN_MS) lastPostAt.delete(id);
   }
   const last = lastPostAt.get(orderId);
   if (last !== undefined && now - last < ORDER_POST_COOLDOWN_MS) {
-    throw new AppError(
-      "A restart was just requested for this order. Wait a minute and look at the pages again.",
-      429,
-      "TOO_MANY_REQUESTS"
-    );
+    throw tooSoonError();
   }
   lastPostAt.set(orderId, now);
+  if ((await claimShared(orderSlotKey(orderId), ORDER_POST_COOLDOWN_MS)) === false) {
+    lastPostAt.delete(orderId);
+    throw tooSoonError();
+  }
+}
+
+/** Gives the order's slot back: a try that changed nothing must not hold the next one back. */
+function releaseOrderSlot(orderId: string): void {
+  lastPostAt.delete(orderId);
+  releaseShared(orderSlotKey(orderId));
 }
 
 /** Test hook: forget the per-order limit. */
-export const _resetOrderSlots = () => lastPostAt.clear();
+export const _resetOrderSlots = () => {
+  for (const id of lastPostAt.keys()) releaseShared(orderSlotKey(id));
+  lastPostAt.clear();
+};
 
 const clock = (d: Date) => d.toISOString().slice(11, 16) + " UTC";
 
@@ -564,12 +581,12 @@ export async function regenerateOrderPages(
     throw new QueueDownBeforeWriteError();
   }
 
-  claimOrderSlot(orderId);
+  await claimOrderSlot(orderId);
   try {
     const result = await run(ctx, rule, adminId, input, now);
     // Nothing was restarted (all skipped, nothing to do): the admin may try again at once.
     if (result.queued.length === 0 && !result.repaired)
-      lastPostAt.delete(orderId);
+      releaseOrderSlot(orderId);
     return result;
   } catch (err) {
     // Refused or failed before anything was written: do not hold the next try back. An error
@@ -580,7 +597,7 @@ export async function regenerateOrderPages(
       err instanceof QueueDownBeforeWriteError ||
       !(err instanceof AppError)
     ) {
-      lastPostAt.delete(orderId);
+      releaseOrderSlot(orderId);
     }
     throw err;
   }

@@ -14,6 +14,7 @@
 import { logger } from "../../lib/logger.js";
 import { prisma } from "../../lib/prisma.js";
 import { sdGenerationQueue } from "../queues.js";
+import { withinLimit } from "../../utils/queueWait.js";
 import { settleTerminalPageFailure } from "./generationWorker.js";
 
 // Comfortably above the longest a healthy page goes without a status write
@@ -69,8 +70,9 @@ export async function sweepStuckPageVersions(): Promise<number> {
     for (const { id } of candidates) {
       try {
         // Every page job uses jobId = pageVersionId (see addPageJobs).
-        const job = await sdGenerationQueue.getJob(id);
-        const state = job ? await job.getState() : "missing";
+        // Bounded: a stalled Redis ends in the catch below (the page is left for the next sweep).
+        const job = await withinLimit(sdGenerationQueue.getJob(id));
+        const state = job ? await withinLimit(job.getState()) : "missing";
 
         if (LIVE_JOB_STATES.has(state)) {
           alive++;
