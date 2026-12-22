@@ -16,12 +16,16 @@ const sweeps = vi.hoisted(() => ({
   replacedRefunds: vi.fn(),
   previews: vi.fn(),
   previewRefunds: vi.fn(),
+  recovery: vi.fn(),
 }));
 // The lock is covered in crossInstanceSafety.test.ts; here every sweep just runs.
 const held = vi.hoisted(() => new Set<string>());
 vi.mock("../../src/utils/sweepLock.js", () => ({
   withSweepLock: (name: string, run: () => Promise<number>) =>
     held.has(name) ? Promise.resolve(null) : run(),
+}));
+vi.mock("../../src/services/paymentRecovery.service.js", () => ({
+  sweepPaymentRecovery: sweeps.recovery,
 }));
 vi.mock("../../src/services/paidPreviewSweep.service.js", () => ({
   sweepPaidPreviews: sweeps.previews,
@@ -99,6 +103,7 @@ beforeEach(() => {
   sweeps.replacedRefunds.mockReset().mockResolvedValue(0);
   sweeps.previews.mockReset().mockResolvedValue(0);
   sweeps.previewRefunds.mockReset().mockResolvedValue(0);
+  sweeps.recovery.mockReset().mockResolvedValue(0);
 });
 
 describe("runScheduledSweeps", () => {
@@ -135,6 +140,7 @@ describe("runScheduledSweeps", () => {
       ["stuck pages", 1, null],
       ["expired coupons", 0, null],
       ["sample books", 3, null],
+      ["payment recovery", 0, null],
       ["refunds", 0, null],
       ["replaced payment refunds", 0, null],
       ["paid preview refunds", 0, null],
@@ -167,7 +173,7 @@ describe("runScheduledSweeps", () => {
     expect(sweeps.samples).toHaveBeenCalledTimes(1);
     expect(sweeps.deletion).toHaveBeenCalledTimes(1);
     const before = out.results.filter((r) => r.name !== "reminder emails" && r.name !== "broadcast emails");
-    expect(before).toHaveLength(13);
+    expect(before).toHaveLength(14);
     expect(before.every((r) => r.error === null)).toBe(true);
     expect(out.results.find((r) => r.name === "reminder emails")).toMatchObject({ count: null, error: "failed" });
     expect(JSON.stringify(out)).not.toContain("resend is down");
@@ -243,6 +249,7 @@ describe("runScheduledSweeps", () => {
         ["stuck pages", "timed out"],
         ["expired coupons", null],
         ["sample books", null],
+        ["payment recovery", null],
         ["refunds", null],
         ["replaced payment refunds", null],
         ["paid preview refunds", null],
