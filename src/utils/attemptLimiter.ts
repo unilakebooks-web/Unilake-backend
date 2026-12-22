@@ -1,4 +1,5 @@
 import { redisClient } from "../lib/redis.js";
+import { redisLooksDown } from "./redisState.js";
 import { logger } from "../lib/logger.js";
 import { config } from "../config/env.js";
 import { normaliseAddress } from "./clientAddress.js";
@@ -44,6 +45,8 @@ export async function isCouponAttemptLimited(
   userId: string,
   ip?: string | null
 ): Promise<boolean> {
+  // Redis is known to be down: let the attempt through without waiting for it.
+  if (redisLooksDown(redisClient)) return false;
   try {
     const count = Number(await withinLimit(redisClient.get(key(userId))));
     if (count >= MAX_FAILED_COUPON_ATTEMPTS) return true;
