@@ -531,7 +531,7 @@ async function moveToSession(sessionId: string, userId: string) {
 // -- Payment ------------------------------------------------------------------
 
 /** Asks Razorpay for a captured payment on the purchase's order and records it. */
-async function applyCapturedAtRazorpay(preview: PaidPreview): Promise<boolean> {
+export async function applyCapturedAtRazorpay(preview: PaidPreview): Promise<boolean> {
   let items;
   try {
     ({ items } = await withRazorpayTimeout(
