@@ -15,6 +15,12 @@ const RUNPOD_BASE_URL = "https://api.runpod.ai/v2";
 const POLL_INTERVAL_MS = 5000;
 const MAX_POLL_ATTEMPTS = 200;
 
+// How long one call may take before it is given up. Without a limit a hung call held its worker for the platform
+// default (about 5 minutes). The submit carries three images as base64, so it gets longer than a status read;
+// it is also generous because giving up on a submit that did work leaves a paid job we cannot see (see submit).
+const SUBMIT_TIMEOUT_MS = 60_000;
+const STATUS_TIMEOUT_MS = 15_000;
+
 type RunPodStatus =
   | "IN_QUEUE"
   | "IN_PROGRESS"
@@ -88,6 +94,9 @@ const FETCH_STATUS_RETRY_DELAYS_MS = [500, 1000];
  * at both.
  */
 function isRetryableError(err: unknown): boolean {
+  // A status read that hit its time limit: reading is safe to repeat.
+  if (isTimeoutError(err)) return true;
+
   // Network-layer failure - fetch itself threw before we got any response.
   // TypeError is what native fetch throws on DNS/TCP/connection issues.
   if (err instanceof TypeError) return true;
@@ -102,13 +111,34 @@ function isRetryableError(err: unknown): boolean {
   // Unknown error shape - safer not to retry.
   return false;
 }
+function isTimeoutError(err: unknown): boolean {
+  return err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+// Network error codes that mean the request never reached RunPod, so no job can exist.
+const NOT_SENT_CODES = ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"];
+
+/**
+ * True when a failed submit may still have started a job: it timed out, or the connection broke in a way that
+ * does not prove the request was never sent. RunPod's API has no way to list or look up a job by what it was
+ * given (only by its id, which we get from the answer we never saw), so such a job cannot be found. Not verified
+ * against RunPod beyond reading its documented endpoints (/run, /status, /health, /cancel).
+ */
+export function isSubmitOutcomeUnknown(err: unknown): boolean {
+  return err instanceof AppError && err.code === "RUNPOD_SUBMIT_UNKNOWN";
 }
 
 /**
  * Send the job to RunPod's /run endpoint. Returns immediately with a jobId.
  * Does NOT wait for the job to complete - that's what pollUntilDone does.
+ *
+ * A time-out or a connection that broke after it may have been used throws RUNPOD_SUBMIT_UNKNOWN: the job may
+ * be running and paid for, with an id we never saw. The caller must not submit again for that page in the same
+ * run.
  */
 
 async function submit(params: SubmitParams): Promise<string> {
@@ -129,14 +159,28 @@ async function submit(params: SubmitParams): Promise<string> {
     "Submitting job to RunPod"
   );
 
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${config.runpod.apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(payload),
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${config.runpod.apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(SUBMIT_TIMEOUT_MS),
+    });
+  } catch (err) {
+    const code = (err as { cause?: { code?: string } } | null)?.cause?.code;
+    const neverSent = err instanceof TypeError && !!code && NOT_SENT_CODES.includes(code);
+    if (neverSent) throw err;
+    logger.error({ err }, "RunPod /run gave no answer, the job may exist");
+    throw new AppError(
+      "RunPod submission gave no answer, a job may have been started",
+      502,
+      "RUNPOD_SUBMIT_UNKNOWN"
+    );
+  }
 
   if (!res.ok) {
     const body = await res.text();
@@ -151,7 +195,25 @@ async function submit(params: SubmitParams): Promise<string> {
     );
   }
 
-  const data = (await res.json()) as RunPodSubmitResponse;
+  // The job exists once RunPod answered OK, so an answer we cannot read leaves a paid job with an id we never saw.
+  let data: RunPodSubmitResponse;
+  try {
+    data = (await res.json()) as RunPodSubmitResponse;
+  } catch (err) {
+    logger.error({ err }, "RunPod /run answered OK but the answer could not be read, the job exists");
+    throw new AppError(
+      "RunPod submission answer could not be read, a job may have been started",
+      502,
+      "RUNPOD_SUBMIT_UNKNOWN"
+    );
+  }
+  if (!data?.id) {
+    throw new AppError(
+      "RunPod submission answer had no job id, a job may have been started",
+      502,
+      "RUNPOD_SUBMIT_UNKNOWN"
+    );
+  }
 
   logger.info(
     { jobId: data.id, initialStatus: data.status },
@@ -173,6 +235,7 @@ async function fetchStatusOnce(jobId: string): Promise<RunPodStatusResponse> {
     headers: {
       Authorization: `Bearer ${config.runpod.apiKey}`,
     },
+    signal: AbortSignal.timeout(STATUS_TIMEOUT_MS),
   });
 
   if (!res.ok) {

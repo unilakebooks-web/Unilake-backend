@@ -6,7 +6,7 @@
 // releases the photo cache, then re-throws so BullMQ's retry policy applies.
 
 import { isCancelLocked } from "../../utils/refundState.js";
-import { Worker, type Job } from "bullmq";
+import { UnrecoverableError, Worker, type Job } from "bullmq";
 import { randomUUID } from "crypto";
 import { redisClient } from "../../lib/redis.js";
 import { logger } from "../../lib/logger.js";
@@ -35,7 +35,7 @@ import {
 import { stampTextOnPage } from "./sd/textStamp.js";
 import { buildWorkflow } from "./sd/workflow.js";
 import { forgetFailedJob } from "./sd/forgetFailedJob.js";
-import { resumableJobId, submitAndAwaitResult } from "./sd/runpodClient.js";
+import { isSubmitOutcomeUnknown, resumableJobId, submitAndAwaitResult } from "./sd/runpodClient.js";
 import { acquirePhoto, releasePhoto } from "./sd/photoCache.js";
 import { decodeChildPhoto } from "../../utils/childPhoto.js";
 import { buildDisplayImage } from "../../lib/image.js";
@@ -826,7 +826,10 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
     // `failed` handler below compares the un-incremented value instead, because
     // BullMQ has already bumped it by the time that event fires. Both are
     // correct in their own scope; do not unify them.
-    const isFinal = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
+    // A submit whose answer never came may have started a paid job we cannot find. Running the page again would
+    // pay for a second one, so this run ends the page: it is FAILED and the sweeper or an admin retry decides.
+    const submitUnknown = isSubmitOutcomeUnknown(err);
+    const isFinal = submitUnknown || job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
 
     const errorMessage = await markPageVersionFailed(pageVersionId, err, isFinal);
 
@@ -837,6 +840,8 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       isFinal,
     });
 
+    // UnrecoverableError makes BullMQ fail the job for good without another attempt.
+    if (submitUnknown) throw new UnrecoverableError(err instanceof Error ? err.message : String(err));
     throw err;
   } finally {
     // === CLEANUP ===
