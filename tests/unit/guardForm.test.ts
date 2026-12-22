@@ -50,7 +50,11 @@ function run(
   body: Record<string, unknown>,
   ip = "1.2.3.4"
 ) {
-  const req = { body, ip } as never as { body: Record<string, unknown> };
+  const req = {
+    body,
+    headers: { "x-forwarded-for": ip },
+    socket: {},
+  } as never as { body: Record<string, unknown> };
   const json = vi.fn();
   const res = { status: vi.fn(() => ({ json })) } as never;
   const next = vi.fn();

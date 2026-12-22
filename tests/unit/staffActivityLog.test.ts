@@ -57,7 +57,8 @@ async function run(reqParts: FakeReq, statusCode = 200) {
   staffActivityLog(
     {
       method: "PATCH",
-      ip: "203.0.113.9",
+      headers: { "x-forwarded-for": "203.0.113.9" },
+      socket: {},
       params: {},
       route: { path: "/orders/:orderId/sent-to-printer" },
       user: { id: "staff-1", role: "ADMIN" },
@@ -98,7 +99,8 @@ describe("staffActivityLog middleware", () => {
   it("keeps the record id when the router empties req.params on a failing request", async () => {
     const req: Record<string, unknown> = {
       method: "PATCH",
-      ip: "203.0.113.9",
+      headers: { "x-forwarded-for": "203.0.113.9" },
+      socket: {},
       params: {},
       route: { path: "/orders/:orderId/shipping-address" },
       user: { id: "staff-1", role: "ADMIN" },

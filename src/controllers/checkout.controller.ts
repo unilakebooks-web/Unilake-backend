@@ -6,6 +6,7 @@ import { asyncHandler } from "../utils/asyncHandler.js";
 import { ValidationError } from "../utils/errors.js";
 import { sendSuccess } from "../utils/response.js";
 import { initiateCheckout } from "../services/checkout.service.js";
+import { resolveClientAddress } from "../utils/clientAddress.js";
 import { readViewer, viewerCanSeeSession } from "../utils/sessionViewer.js";
 import {
   checkoutBodySchema,
@@ -46,7 +47,7 @@ export const initiateCheckoutHandler = asyncHandler(
     const result = await initiateCheckout(parsed.data.sessionId, {
       couponCode: body.data.couponCode,
       callerUserId,
-      callerIp: req.ip,
+      callerIp: resolveClientAddress(req) ?? undefined,
     });
 
     // The payment window prefills the email, so only the owner gets it back.

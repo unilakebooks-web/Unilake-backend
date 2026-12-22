@@ -101,6 +101,7 @@ describe("the address check", () => {
     expect(((await res.json()) as { data: unknown }).data).toEqual({
       address: "2001:db8:1:2::5",
       countedAs: "2001:db8:1:2::/64",
+      rule: "direct",
       forwardedEntries: 2,
       trustedProxyHops: 1,
     });
