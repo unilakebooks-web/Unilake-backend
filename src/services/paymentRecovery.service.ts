@@ -63,6 +63,14 @@ async function claim(kind: string, id: string, ttlMs: number): Promise<boolean> 
   return set === "OK";
 }
 
+/**
+ * Takes the marker back after a failed attempt, so the next run (5 minutes later) tries again instead of
+ * waiting out the full recheck time. Never throws: if Redis is down the marker simply runs out.
+ */
+async function release(kind: string, id: string): Promise<void> {
+  await withinLimit(redisClient.del(markerKey(kind, id))).catch(() => undefined);
+}
+
 type Counts = {
   unpaidChecked: number;
   unpaidRecovered: number;
@@ -103,9 +111,11 @@ async function recoverUnpaid(now: Date, deadline: number, counts: Counts) {
     if (stop()) return;
     const razorpayOrderId = order.razorpayOrderId!;
     const ttl = unpaidRecheckMs(now.getTime() - order.createdAt.getTime());
-    if (!(await claim("order", order.id, ttl))) continue;
-    lookups += 1;
+    let claimed = false;
     try {
+      if (!(await claim("order", order.id, ttl))) continue;
+      claimed = true;
+      lookups += 1;
       const result = await withRazorpayTimeout(
         razorpay.orders.fetchPayments(razorpayOrderId)
       );
@@ -117,7 +127,13 @@ async function recoverUnpaid(now: Date, deadline: number, counts: Counts) {
       const payment = captured.find((p) => paymentMatchesOrder(p, order));
       if (!payment) {
         // Money is there but it is not this order's amount: never applied, an admin looks at it.
-        if (captured.length > 0) counts.unpaidMismatched += 1;
+        if (captured.length > 0) {
+          counts.unpaidMismatched += 1;
+          logger.warn(
+            { orderId: order.id, razorpayPaymentId: captured[0]?.id },
+            "Payment recovery found a captured payment that does not match the Order's amount, currency or refund state, not applied, admin follow-up needed"
+          );
+        }
         continue;
       }
       await applyCapturedPayment(
@@ -133,8 +149,11 @@ async function recoverUnpaid(now: Date, deadline: number, counts: Counts) {
       });
       if (after && after.status !== "CREATED") counts.unpaidRecovered += 1;
     } catch (err) {
-      failuresInARow += 1;
-      counts.razorpayFailures += 1;
+      if (claimed) {
+        failuresInARow += 1;
+        counts.razorpayFailures += 1;
+        await release("order", order.id);
+      }
       logger.error({ err, orderId: order.id }, "Payment recovery could not check an unpaid order");
     }
   }
@@ -147,9 +166,11 @@ async function recoverUnpaid(now: Date, deadline: number, counts: Counts) {
   for (const preview of previews) {
     if (stop()) return;
     const ttl = unpaidRecheckMs(now.getTime() - preview.createdAt.getTime());
-    if (!(await claim("preview", preview.id, ttl))) continue;
-    lookups += 1;
+    let claimed = false;
     try {
+      if (!(await claim("preview", preview.id, ttl))) continue;
+      claimed = true;
+      lookups += 1;
       await applyCapturedAtRazorpay(preview);
       failuresInARow = 0;
       const after = await prisma.paidPreview.findUnique({
@@ -158,8 +179,11 @@ async function recoverUnpaid(now: Date, deadline: number, counts: Counts) {
       });
       if (after && after.status !== "PENDING") counts.previewsRecovered += 1;
     } catch (err) {
-      failuresInARow += 1;
-      counts.razorpayFailures += 1;
+      if (claimed) {
+        failuresInARow += 1;
+        counts.razorpayFailures += 1;
+        await release("preview", preview.id);
+      }
       logger.error({ err, paidPreviewId: preview.id }, "Payment recovery could not check a preview purchase");
     }
   }
@@ -187,9 +211,11 @@ async function rerunPaidNotStarted(now: Date, deadline: number, counts: Counts) 
   let worked = 0;
   for (const order of orders) {
     if (worked >= MAX_REPAIRS_PER_STEP || Date.now() > deadline) return;
-    if (!(await claim("rerun", order.id, REPAIR_RECHECK_MS))) continue;
-    worked += 1;
+    let claimed = false;
     try {
+      if (!(await claim("rerun", order.id, REPAIR_RECHECK_MS))) continue;
+      claimed = true;
+      worked += 1;
       await applyCapturedPayment(
         order,
         order.razorpayOrderId!,
@@ -204,6 +230,7 @@ async function rerunPaidNotStarted(now: Date, deadline: number, counts: Counts) 
         counts.paidRerun += 1;
       }
     } catch (err) {
+      if (claimed) await release("rerun", order.id);
       logger.error({ err, orderId: order.id }, "Payment recovery could not run a paid order's steps again");
     }
   }
@@ -225,9 +252,11 @@ async function markFinishedBooks(now: Date, deadline: number, counts: Counts) {
   let worked = 0;
   for (const { id } of sessions) {
     if (worked >= MAX_REPAIRS_PER_STEP || Date.now() > deadline) return;
-    if (!(await claim("ready", id, REPAIR_RECHECK_MS))) continue;
-    worked += 1;
+    let claimed = false;
     try {
+      if (!(await claim("ready", id, REPAIR_RECHECK_MS))) continue;
+      claimed = true;
+      worked += 1;
       // A no-op while any page is still being made, exactly as the worker calls it.
       const result = await maybeMarkPaidReady(id);
       if (result === "ready") {
@@ -240,6 +269,7 @@ async function markFinishedBooks(now: Date, deadline: number, counts: Counts) {
         counts.readyFailed += 1;
       }
     } catch (err) {
+      if (claimed) await release("ready", id);
       logger.error({ err, sessionId: id }, "Payment recovery could not check a finished book");
     }
   }
@@ -262,9 +292,11 @@ async function queueMissingPrintJobs(now: Date, deadline: number, counts: Counts
   let worked = 0;
   for (const { id } of sessions) {
     if (worked >= MAX_REPAIRS_PER_STEP || Date.now() > deadline) return;
-    if (!(await claim("print", id, REPAIR_RECHECK_MS))) continue;
-    worked += 1;
+    let claimed = false;
     try {
+      if (!(await claim("print", id, REPAIR_RECHECK_MS))) continue;
+      claimed = true;
+      worked += 1;
       // Any job at all (waiting, running, done or failed) is left to the queue and to the admin's retry button:
       // only a job that does not exist is added, with the id sendToPrint uses.
       if (await withinLimit(pdfCompilationQueue.getJob(id))) continue;
@@ -273,6 +305,7 @@ async function queueMissingPrintJobs(now: Date, deadline: number, counts: Counts
       );
       counts.printQueued += 1;
     } catch (err) {
+      if (claimed) await release("print", id);
       logger.error({ err, sessionId: id }, "Payment recovery could not queue a print file");
     }
   }

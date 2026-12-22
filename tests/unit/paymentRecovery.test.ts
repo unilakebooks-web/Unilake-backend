@@ -12,6 +12,7 @@ const m = vi.hoisted(() => ({
   getJob: vi.fn(),
   addJob: vi.fn(),
   redisSet: vi.fn(),
+  redisDel: vi.fn(),
   orderFindMany: vi.fn(),
   orderFindUnique: vi.fn(),
   sessionFindMany: vi.fn(),
@@ -37,7 +38,7 @@ vi.mock("../../src/config/env.js", () => ({
 vi.mock("../../src/lib/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
-vi.mock("../../src/lib/redis.js", () => ({ redisClient: { set: m.redisSet } }));
+vi.mock("../../src/lib/redis.js", () => ({ redisClient: { set: m.redisSet, del: m.redisDel } }));
 vi.mock("../../src/jobs/queues.js", () => ({
   pdfCompilationQueue: { getJob: m.getJob, add: m.addJob },
 }));
@@ -47,6 +48,7 @@ vi.mock("../../src/services/session.service.js", () => ({ maybeMarkPaidReady: m.
 vi.mock("../../src/services/webhook.service.js", () => ({ applyCapturedPayment: m.apply }));
 vi.mock("../../src/services/paidPreview.service.js", () => ({ applyCapturedAtRazorpay: m.applyPreview }));
 
+import { logger } from "../../src/lib/logger.js";
 import { sweepPaymentRecovery } from "../../src/services/paymentRecovery.service.js";
 
 const NOW = new Date("2026-12-22T12:00:00Z");
@@ -88,6 +90,7 @@ beforeEach(() => {
     keys.add(key);
     return "OK";
   });
+  m.redisDel.mockImplementation(async (key: string) => (keys.delete(key) ? 1 : 0));
   m.orderFindMany.mockReset().mockResolvedValue([]);
   m.sessionFindMany.mockReset().mockResolvedValue([]);
   m.previewFindMany.mockReset().mockResolvedValue([]);
@@ -116,7 +119,7 @@ describe("unpaid orders", () => {
     expect(await sweepPaymentRecovery(NOW)).toBe(1);
     expect(m.fetchPayments).toHaveBeenCalledWith("order_1");
     expect(m.apply).toHaveBeenCalledTimes(1);
-    const args = m.apply.mock.calls[0];
+    const args = m.apply.mock.calls[0]!;
     expect(args[1]).toBe("order_1");
     expect(args[2]).toBe("pay_1");
     expect(args[3]).toBeNull();
@@ -224,13 +227,59 @@ describe("unpaid orders", () => {
   });
 });
 
+describe("log, claim and retry rules", () => {
+  it("warns once per mismatched order with internal ids only", async () => {
+    unpaidOrders([unpaid()]);
+    m.fetchPayments.mockResolvedValue({ items: [captured({ amount: 100 })] });
+    await sweepPaymentRecovery(NOW);
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(logger.warn).mock.calls[0]![0]).toEqual({ orderId: "o1", razorpayPaymentId: "pay_1" });
+  });
+
+  it("a Redis failure on one order skips only that order and the preview loop still runs", async () => {
+    unpaidOrders([unpaid(), unpaid({ id: "o2", razorpayOrderId: "order_2" })]);
+    m.previewFindMany.mockResolvedValue([{ id: "pp1", createdAt: minutesAgo(60) }]);
+    m.redisSet.mockRejectedValueOnce(new Error("Redis did not answer in time")).mockImplementation(async (key: string) => {
+      keys.add(key);
+      return "OK";
+    });
+    m.fetchPayments.mockResolvedValue({ items: [captured({ order_id: "order_2" })] });
+    m.applyPreview.mockResolvedValue(true);
+    await sweepPaymentRecovery(NOW);
+    expect(m.fetchPayments).toHaveBeenCalledTimes(1);
+    expect(m.fetchPayments).toHaveBeenCalledWith("order_2");
+    expect(m.applyPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it("a failed Razorpay lookup gives its claim back, so the next run asks again", async () => {
+    unpaidOrders([unpaid()]);
+    m.fetchPayments.mockRejectedValueOnce(new Error("timeout")).mockResolvedValue({ items: [captured()] });
+    expect(await sweepPaymentRecovery(NOW)).toBe(0);
+    expect(m.redisDel).toHaveBeenCalledTimes(1);
+    expect(await sweepPaymentRecovery(NOW)).toBe(1);
+  });
+
+  it("a failed repair gives its claim back, and a skipped (already claimed) item is not released", async () => {
+    m.sessionFindMany.mockImplementation(async (q: { where: { status: string } }) =>
+      q.where.status === "CONFIRMED" ? [{ id: "s7" }] : []
+    );
+    m.addJob.mockRejectedValueOnce(new Error("queue down"));
+    await sweepPaymentRecovery(NOW);
+    expect(m.redisDel).toHaveBeenCalledTimes(1);
+    expect(await sweepPaymentRecovery(NOW)).toBe(1);
+    m.redisDel.mockClear();
+    await sweepPaymentRecovery(NOW);
+    expect(m.redisDel).not.toHaveBeenCalled();
+  });
+});
+
 describe("preview purchases", () => {
   it("confirms a pending purchase that was paid", async () => {
     m.previewFindMany.mockResolvedValue([{ id: "pp1", createdAt: minutesAgo(60) }]);
     m.applyPreview.mockResolvedValue(true);
     expect(await sweepPaymentRecovery(NOW)).toBe(1);
     expect(m.applyPreview).toHaveBeenCalledTimes(1);
-    expect(m.previewFindMany.mock.calls[0][0].where.status).toBe("PENDING");
+    expect(m.previewFindMany.mock.calls[0]![0].where.status).toBe("PENDING");
   });
 
   it("leaves a purchase that is still unpaid, and one when Razorpay errors", async () => {
