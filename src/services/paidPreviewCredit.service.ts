@@ -94,6 +94,63 @@ export async function findMovableCredit(session: Owner, now = new Date()) {
   });
 }
 
+/** A purchase with the name of the book it was bought on. */
+export type CreditCandidate = Prisma.PaidPreviewGetPayload<{
+  include: { orderSession: { select: { childName: true } } };
+}>;
+
+/**
+ * Every unused, unexpired purchase of this account for this comic, in one read: the rows that
+ * findUsableCredit and findMovableCredit would each choose from. The book view needs both answers
+ * on every poll, and each read took a database connection of its own.
+ */
+export async function findCreditCandidates(
+  session: Owner,
+  now = new Date()
+): Promise<CreditCandidate[]> {
+  if (!session.userId) return [];
+  return prisma.paidPreview.findMany({
+    where: {
+      userId: session.userId,
+      comicId: session.comicId,
+      status: "PAID",
+      AND: [notDisputed, { expiresAt: { gt: now } }],
+    },
+    orderBy: { expiresAt: "asc" },
+    relationLoadStrategy: "join",
+    include: { orderSession: { select: { childName: true } } },
+  });
+}
+
+/** The answer of findUsableCredit, worked out from findCreditCandidates. */
+export function pickUsableCredit(
+  candidates: CreditCandidate[],
+  session: Owner
+) {
+  return (
+    candidates.find((r) => r.orderSessionId === session.id) ??
+    candidates[0] ??
+    null
+  );
+}
+
+/** The answer of findMovableCredit, worked out from findCreditCandidates. */
+export function pickMovableCredit(
+  candidates: CreditCandidate[],
+  session: Owner,
+  now = new Date()
+) {
+  const cutoff = reservationCutoff(now);
+  return (
+    candidates.find(
+      (r) =>
+        r.orderSessionId !== session.id &&
+        r.movedAt === null &&
+        (r.heldAt === null || r.heldAt <= cutoff)
+    ) ?? null
+  );
+}
+
 /**
  * How far the pages of a purchase got, on its book and, when it was moved, on the book it came
  * from: the buyer who saw them there has had what was paid for.

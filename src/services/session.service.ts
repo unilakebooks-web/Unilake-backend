@@ -600,9 +600,11 @@ export async function updateOrderSession(
 }
 
 export const getOrderSessionId = async (sessionId: string) => {
-  // Fetch the session itself (with comic metadata we'll need)
+  // Fetch the session itself (with comic metadata we'll need). One query with joins: the default
+  // strategy sends one query per relation, and each takes a database connection.
   const session = await prisma.orderSession.findUnique({
     where: { id: sessionId },
+    relationLoadStrategy: "join",
     include: {
       comic: {
         select: {
@@ -638,6 +640,27 @@ export const getOrderSessionId = async (sessionId: string) => {
           },
         },
       },
+      // The book's frozen page list and every variant made for it, read in this same query: this
+      // screen is polled every few seconds while a book is being made, and each separate read took a
+      // database connection of its own.
+      sessionPages: {
+        select: { isPreviewPage: true, page: true },
+        orderBy: { page: { pageNumber: "asc" } },
+      },
+      pageVersions: {
+        orderBy: { variantIndex: "asc" },
+        select: {
+          id: true,
+          pageId: true,
+          variantIndex: true,
+          status: true,
+          finalImageUrl: true,
+          displayImageUrl: true,
+          retryCount: true,
+          isSelected: true,
+          errorMessage: true,
+        },
+      },
     },
   });
 
@@ -661,28 +684,13 @@ export const getOrderSessionId = async (sessionId: string) => {
   // The dimensions travel with it so the client can reserve the correct
   // aspect-ratio box for a locked page instead of guessing at a square.
   //
-  // Fetch every PageVersion for this session too - includes all variants of
-  // all pages that have been generated (or attempted) so far. The two reads do
-  // not depend on each other, so they run together: this is the screen that
-  // is polled while a book is being made.
-  const [allPages, pageVersions] = await Promise.all([
-    getSessionPages(sessionId),
-    prisma.pageVersion.findMany({
-      where: { orderSessionId: sessionId },
-      orderBy: { variantIndex: "asc" },
-      select: {
-        id: true,
-        pageId: true,
-        variantIndex: true,
-        status: true,
-        finalImageUrl: true,
-        displayImageUrl: true,
-        retryCount: true,
-        isSelected: true,
-        errorMessage: true,
-      },
-    }),
-  ]);
+  // Every PageVersion for this session is read with it too - includes all variants of
+  // all pages that have been generated (or attempted) so far.
+  const allPages = session.sessionPages.map((row) => ({
+    ...row.page,
+    isPreviewPage: row.isPreviewPage,
+  }));
+  const pageVersions = session.pageVersions;
 
   const preview = await getSessionPreviewView(session, pageVersions);
 
