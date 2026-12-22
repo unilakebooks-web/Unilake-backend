@@ -1,4 +1,5 @@
 import { redisClient } from "../lib/redis.js";
+import { redisLooksDown } from "./redisState.js";
 import { logger } from "../lib/logger.js";
 import { config } from "../config/env.js";
 import {
@@ -43,6 +44,8 @@ export async function hitLimit(
     logger.debug({ name }, "Usage limit skipped for a subject that is not plain");
     return { allowed: true, retryAfterSeconds: 0 };
   }
+  // Redis is known to be down: let the request through without waiting for it.
+  if (redisLooksDown(redisClient)) return { allowed: true, retryAfterSeconds: 0 };
   const key = `usage:${name}:${subject}`;
   try {
     // Created with its expiry in one command (NX: only when it does not exist

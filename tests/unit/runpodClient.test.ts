@@ -4,7 +4,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../src/config/env.js", () => ({
-  config: { runpod: { endpointId: "test-endpoint", apiKey: "test-key" } },
+  config: {
+    runpod: { endpointId: "test-endpoint", apiKey: "test-key", executionTimeoutMs: 300000 },
+  },
 }));
 
 import { AppError } from "../../src/utils/errors.js";
@@ -152,6 +154,31 @@ describe("submitAndAwaitResult with a job an earlier run submitted", () => {
     await vi.advanceTimersByTimeAsync(5000);
     await failure;
     expect(calls.some((url) => url.endsWith("/run"))).toBe(false);
+  });
+
+  it("an execution timeout is a dead job: a new one is submitted, once", async () => {
+    const calls = stubByJob(() =>
+      json({ id: "job-old", status: "FAILED", error: "executionTimeout exceeded" })
+    );
+    const result = await submitAndAwaitResult(PARAMS, { resumeJobId: "job-old" });
+    expect(result.jobId).toBe("job-new");
+    expect(calls.filter((url) => url.endsWith("/run"))).toHaveLength(1);
+  });
+
+  it("sends the execution timeout with every job, in milliseconds", async () => {
+    const bodies: Array<{ policy?: { executionTimeout?: number } }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: { body?: string }) => {
+        if (url.endsWith("/run")) {
+          bodies.push(JSON.parse(init!.body!));
+          return json({ id: "job-new", status: "IN_QUEUE" });
+        }
+        return json({ ...COMPLETED, id: "job-new" });
+      })
+    );
+    await submitAndAwaitResult(PARAMS);
+    expect(bodies[0]!.policy).toEqual({ executionTimeout: 300000 });
   });
 
   it("keeps the id of a new job before waiting for it", async () => {

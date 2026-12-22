@@ -9,8 +9,9 @@ const RUNPOD_BASE_URL = "https://api.runpod.ai/v2";
 // Polling settings - DECISIONS locks these:
 //   - Interval 5s: RunPod recommends >=1s, warm jobs take ~90s, so ~18 polls typical
 //   - Max attempts: safety bound in case a job never resolves. 200 * 5s = ~17 min.
-//     The endpoint's own executionTimeout is 600s so a real job should FAIL long
-//     before we hit this - but we still bound the loop in case of a stuck response.
+//     Every job is submitted with its own executionTimeout (config.runpod.executionTimeoutMs, 300s by
+//     default), so a real job should FAIL long before we hit this - but we still bound the loop in case of
+//     a stuck response.
 const POLL_INTERVAL_MS = 5000;
 const MAX_POLL_ATTEMPTS = 200;
 
@@ -118,6 +119,9 @@ async function submit(params: SubmitParams): Promise<string> {
       workflow: params.workflow,
       images: params.images,
     },
+    // Per job, so it wins over the endpoint's console setting. Only the time the job RUNS counts, not the
+    // time it waits in RunPod's queue. A job that goes over fails and is replaced like any other failed job.
+    policy: { executionTimeout: config.runpod.executionTimeoutMs },
   };
 
   logger.debug(
