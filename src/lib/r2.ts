@@ -13,8 +13,9 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import fs from "fs/promises";
 
 // Longest an upload or a whole-object download may take. Without it a stalled connection holds the worker for good;
-// the keys are fixed, so the retry that follows a timeout writes the same object again.
-const TRANSFER_TIMEOUT_MS = 120_000;
+// the keys are fixed, so the retry that follows a timeout writes the same object again. A print PDF of the longest
+// book (about 49 print-resolution pages) can be well over 50 MB, so on a slow link this is generous on purpose.
+const TRANSFER_TIMEOUT_MS = 300_000;
 
 // This single S3 instace will bee able to deal with both the public and private bucketconfiguration
 export const r2Client = new S3Client({

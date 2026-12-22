@@ -21,6 +21,7 @@ function store(overrides: Record<string, unknown> = {}) {
     status: "ready",
     set: vi.fn().mockResolvedValue("OK"),
     incr: vi.fn().mockResolvedValue(1),
+    eval: vi.fn().mockResolvedValue(1),
     exists: vi.fn().mockResolvedValue(0),
     del: vi.fn().mockResolvedValue(1),
     ...overrides,
@@ -76,11 +77,18 @@ describe("claimShared", () => {
 });
 
 describe("countShared", () => {
-  it("creates the key with its expiry, then counts", async () => {
-    const s = store({ incr: vi.fn().mockResolvedValue(4) });
+  it("counts and sets the expiry in one script, also for a key left without one", async () => {
+    const s = store({ eval: vi.fn().mockResolvedValue(4) });
     expect(await countShared("c", 60, () => s)).toBe(4);
-    expect(s.set).toHaveBeenCalledWith("c", 0, "EX", 60, "NX");
-    expect(s.incr).toHaveBeenCalledWith("c");
+    expect(s.eval).toHaveBeenCalledTimes(1);
+    const [script, numKeys, key, window] = s.eval.mock.calls[0];
+    expect(numKeys).toBe(1);
+    expect([key, window]).toEqual(["c", 60]);
+    expect(script).toContain('"incr"');
+    expect(script).toContain('"ttl", KEYS[1]) == -1');
+    expect(script).toContain('"expire"');
+    expect(s.set).not.toHaveBeenCalled();
+    expect(s.incr).not.toHaveBeenCalled();
   });
 
   it("says null when Redis is down or slow", async () => {
@@ -88,7 +96,7 @@ describe("countShared", () => {
       await countShared("c", 60, () => store({ status: "close" }))
     ).toBeNull();
     vi.useFakeTimers();
-    const result = countShared("c", 60, () => store({ incr: never }));
+    const result = countShared("c", 60, () => store({ eval: never }));
     await vi.advanceTimersByTimeAsync(5001);
     expect(await result).toBeNull();
   });

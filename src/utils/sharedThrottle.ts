@@ -12,7 +12,16 @@ type ThrottleStore = {
   incr(key: string): Promise<number>;
   exists(key: string): Promise<number>;
   del(key: string): Promise<number>;
+  eval(
+    script: string,
+    numKeys: number,
+    ...args: (string | number)[]
+  ): Promise<unknown>;
 };
+
+// Counts and sets the expiry in one step on the server, so a key can never exist without one: it is set when the
+// key is new, and also when an earlier run left a key with no expiry (TTL -1).
+const COUNT = `local n = redis.call("incr", KEYS[1]) if n == 1 or redis.call("ttl", KEYS[1]) == -1 then redis.call("expire", KEYS[1], ARGV[1]) end return n`;
 
 /**
  * Counters and cooldowns that every server instance shares, kept in Redis. They were per-instance memory, so with
@@ -97,8 +106,8 @@ export async function isHeldShared(
 
 /**
  * Counts one hit in a window that starts at the first hit, and returns the count including this one. Null when
- * Redis is unavailable. Created with its expiry in one command (NX: only when it does not exist yet), so a crash
- * between two calls can never leave a counter that never expires; INCR is atomic across instances.
+ * Redis is unavailable. One script does the count and the expiry together, so a crash or a slow answer between two
+ * commands can never leave a counter that never expires; it is atomic across instances. One wait covers all of it.
  */
 export async function countShared(
   key: string,
@@ -106,9 +115,10 @@ export async function countShared(
   getStore: () => ThrottleStore = defaultStore
 ): Promise<number | null> {
   try {
-    const store = readyStore(getStore);
-    await withinLimit(store.set(key, 0, "EX", windowSeconds, "NX"));
-    return await withinLimit(store.incr(key));
+    const n = await withinLimit(
+      readyStore(getStore).eval(COUNT, 1, key, windowSeconds)
+    );
+    return Number(n);
   } catch (err) {
     report(err);
     return null;
