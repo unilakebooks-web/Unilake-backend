@@ -34,6 +34,10 @@ RUN chmod -R a+rX,go-w src prisma package.json package-lock.json prisma.config.t
 # We pass a placeholder so the build works without any real secrets baked in.
 RUN DIRECT_URL="postgresql://placeholder" npx prisma generate
 
+# Compile the TypeScript to dist/. The server then starts from plain
+# JavaScript, which is much faster than compiling every file at boot.
+RUN npm run build && chmod -R a+rX,go-w dist
+
 
 # ============================================================
 # Stage 2: Runtime
@@ -51,6 +55,7 @@ WORKDIR /app
 # because `npx prisma generate` writes into node_modules.
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/src ./src
+COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/package-lock.json ./package-lock.json
@@ -79,6 +84,6 @@ USER node
 EXPOSE 8080
 
 # ----- Start the app -----
-# Same as before: runs `tsx src/server.ts` under the hood via your
-# "start" script in package.json.
-CMD ["npm", "start"]
+# Runs the compiled server directly. src is still copied because the photo
+# check reads src/scripts relative to the working folder.
+CMD ["node", "dist/server.js"]
