@@ -34,16 +34,29 @@ describe("connect failure detection", () => {
       isConnectFailure(Object.assign(new Error("x"), { code: "ETIMEDOUT" }))
     ).toBe(true);
     expect(
-      isConnectFailure(new Error("connect ECONNREFUSED 1.2.3.4:443"))
+      isConnectFailure(
+        Object.assign(new Error("the database system is starting up"), {
+          code: "57P03",
+        })
+      )
     ).toBe(true);
+    expect(isConnectFailure(new Error("Control plane request failed"))).toBe(
+      true
+    );
+  });
+
+  it("does not retry other errors", () => {
+    expect(
+      isConnectFailure(new Error("connect ECONNREFUSED 1.2.3.4:443"))
+    ).toBe(false);
+    expect(isConnectFailure(new Error("getaddrinfo EAI_AGAIN host"))).toBe(
+      false
+    );
     expect(
       isConnectFailure(
         new Error("Connection terminated due to connection timeout")
       )
-    ).toBe(true);
-  });
-
-  it("does not retry other errors", () => {
+    ).toBe(false);
     expect(isConnectFailure(new Error("password authentication failed"))).toBe(
       false
     );
@@ -78,23 +91,23 @@ describe("retrying to open a connection", () => {
     expect(calls.count).toBe(2);
   });
 
-  it("gives the original error after the last try (4 attempts in all)", async () => {
+  it("gives the original error after the last try (3 attempts in all)", async () => {
     const errors = [1, 2, 3, 4, 5].map(() => handshake());
     const { pool, calls } = fakePool(errors);
     retryPoolConnect(pool);
     const result = pool.connect().catch((e: unknown) => e);
     await vi.runAllTimersAsync();
-    expect(await result).toBe(errors[3]);
-    expect(calls.count).toBe(4);
+    expect(await result).toBe(errors[2]);
+    expect(calls.count).toBe(3);
 
-    const again = fakePool(errors.slice(0, 4));
+    const again = fakePool(errors.slice(0, 3));
     retryPoolConnect(again.pool);
     const cb = vi.fn();
     again.pool.connect(cb);
     await vi.runAllTimersAsync();
     expect(cb).toHaveBeenCalledTimes(1);
-    expect(cb.mock.calls[0]![0]).toBe(errors[3]);
-    expect(again.calls.count).toBe(4);
+    expect(cb.mock.calls[0]![0]).toBe(errors[2]);
+    expect(again.calls.count).toBe(3);
   });
 
   it("does not retry an error that is not a connection failure", async () => {
@@ -105,19 +118,16 @@ describe("retrying to open a connection", () => {
     expect(calls.count).toBe(1);
   });
 
-  it("tries a hung connection only once more", async () => {
-    const hung = () =>
-      new Error("Connection terminated due to connection timeout");
-    const { pool, calls } = fakePool([hung(), hung(), hung(), hung()]);
+  it("does not retry a connect that timed out", async () => {
+    const hung = new Error("Connection terminated due to connection timeout");
+    const { pool, calls } = fakePool([hung, handshake()]);
     retryPoolConnect(pool);
-    const result = pool.connect().catch((e: unknown) => e);
-    await vi.runAllTimersAsync();
-    expect(await result).toBeInstanceOf(Error);
-    expect(calls.count).toBe(2);
+    await expect(pool.connect()).rejects.toBe(hung);
+    expect(calls.count).toBe(1);
   });
 
-  it("waits roughly 150, 300 and 600 ms between tries", async () => {
-    const { pool, calls } = fakePool([handshake(), handshake(), handshake()]);
+  it("waits roughly 150 and 300 ms between tries", async () => {
+    const { pool, calls } = fakePool([handshake(), handshake()]);
     retryPoolConnect(pool);
     const result = pool.connect();
     await vi.advanceTimersByTimeAsync(0);
@@ -128,8 +138,6 @@ describe("retrying to open a connection", () => {
     expect(calls.count).toBe(2);
     await vi.advanceTimersByTimeAsync(380);
     expect(calls.count).toBe(3);
-    await vi.advanceTimersByTimeAsync(760);
-    expect(calls.count).toBe(4);
     await result;
   });
 });

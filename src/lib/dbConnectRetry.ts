@@ -9,19 +9,14 @@ import type { Pool } from "@neondatabase/serverless";
 //
 // Only the step of getting a connection is retried. Once the pool has handed
 // out a client this code is out of the picture, so a query that was sent is
-// never sent twice. A failure while waiting for a free connection in a full
-// pool ("timeout exceeded when trying to connect") is also not retried: it
-// would only make the wait three times longer.
-const CONNECT_RETRIES = 3;
-const CONNECT_BACKOFF_MS = [150, 300, 600];
+// never sent twice. Not retried, because a retry only adds waiting: a failure
+// while waiting for a free connection in a full pool ("timeout exceeded when
+// trying to connect"), a connect that ran into the connect timeout, and errors
+// that will not go away (refused connection, name lookup, bad password).
+const CONNECT_RETRIES = 2;
+const CONNECT_BACKOFF_MS = [150, 300];
 const CONNECT_FAILURE =
-  /non-101|ECONNRESET|ETIMEDOUT|ECONNREFUSED|EAI_AGAIN|due to connection timeout|All attempts to open a WebSocket/i;
-
-// A connection that hangs already cost the full connect timeout, so it is tried
-// once more and no further: three more waits would hold the visitor for half a
-// minute.
-const HANG_RETRIES = 1;
-const HANG = /due to connection timeout/i;
+  /non-101|ECONNRESET|ETIMEDOUT|57P03|the database system is starting up|Control plane request failed|All attempts to open a WebSocket/i;
 
 export function isConnectFailure(err: unknown): boolean {
   const e = err as { message?: unknown; code?: unknown } | null;
@@ -29,11 +24,10 @@ export function isConnectFailure(err: unknown): boolean {
 }
 
 function shouldRetry(err: unknown, attempt: number): boolean {
-  if (attempt >= CONNECT_RETRIES || !isConnectFailure(err)) return false;
-  return attempt < HANG_RETRIES || !HANG.test(String((err as Error)?.message));
+  return attempt < CONNECT_RETRIES && isConnectFailure(err);
 }
 
-// 150, 300 and 600 ms, each stretched or shrunk by up to a quarter so that
+// 150 and 300 ms, each stretched or shrunk by up to a quarter so that
 // requests that failed together do not retry together.
 const backoff = (attempt: number) =>
   CONNECT_BACKOFF_MS[attempt]! * (0.75 + Math.random() * 0.5);
@@ -52,7 +46,7 @@ export function retryPoolConnect(pool: Pool): Pool {
       const attempt = (n: number): void => {
         connect((err: unknown, ...rest: unknown[]) => {
           if (err && shouldRetry(err, n)) {
-            setTimeout(() => attempt(n + 1), backoff(n));
+            setTimeout(() => attempt(n + 1), backoff(n)).unref();
             return;
           }
           callback(err, ...rest);
@@ -67,7 +61,9 @@ export function retryPoolConnect(pool: Pool): Pool {
           return await (connect(...args) as Promise<unknown>);
         } catch (err) {
           if (!shouldRetry(err, n)) throw err;
-          await new Promise((resolve) => setTimeout(resolve, backoff(n)));
+          await new Promise((resolve) =>
+            setTimeout(resolve, backoff(n)).unref()
+          );
         }
       }
     })();

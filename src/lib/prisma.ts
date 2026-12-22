@@ -15,9 +15,10 @@ class RetryingPrismaNeon extends PrismaNeon {
 
 const adapter = new RetryingPrismaNeon({
   connectionString: config.DATABASE_URL!,
-  // A handshake that hangs fails after this long and is retried, instead of
-  // holding the request for ever.
-  connectionTimeoutMillis: 8000,
+  // A handshake that hangs fails after this long instead of holding the request
+  // for ever. It also bounds how long a request waits for a free connection
+  // when all of the pool's connections are busy.
+  connectionTimeoutMillis: 15000,
 })
 
 export const prisma = new PrismaClient({ adapter })
