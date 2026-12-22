@@ -117,6 +117,7 @@ export async function findCreditCandidates(
       AND: [notDisputed, { expiresAt: { gt: now } }],
     },
     orderBy: { expiresAt: "asc" },
+    relationLoadStrategy: "join",
     include: { orderSession: { select: { childName: true } } },
   });
 }

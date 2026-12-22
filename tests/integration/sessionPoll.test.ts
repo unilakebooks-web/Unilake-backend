@@ -103,3 +103,42 @@ describe("getOrderSessionId", () => {
     });
   }
 });
+
+describe("the client's default for reads that include a relation", () => {
+  it("stays one query per relation unless a read asks for a join", async () => {
+    const id = POLL_IDS.generatingPaid;
+    const plain = await countQueries(() =>
+      prisma.orderSession.findUnique({
+        where: { id },
+        include: { pageVersions: true, order: true },
+      })
+    );
+    expect(plain.count).toBe(3);
+    const joined = await countQueries(() =>
+      prisma.orderSession.findUnique({
+        where: { id },
+        relationLoadStrategy: "join",
+        include: { pageVersions: true, order: true },
+      })
+    );
+    expect(joined.count).toBe(1);
+  });
+
+  it("still works inside an interactive and a batch transaction", async () => {
+    const id = POLL_IDS.generatingPaid;
+    const inTx = await prisma.$transaction(async (tx) => {
+      const session = await tx.orderSession.findUnique({
+        where: { id },
+        include: { order: true, pageVersions: true },
+      });
+      return { versions: session?.pageVersions.length, order: !!session?.order };
+    });
+    expect(inTx).toEqual({ versions: 6, order: true });
+    const [batch, count] = await prisma.$transaction([
+      prisma.orderSession.findUnique({ where: { id }, include: { order: true } }),
+      prisma.pageVersion.count({ where: { orderSessionId: id } }),
+    ]);
+    expect(!!batch?.order).toBe(true);
+    expect(count).toBe(6);
+  });
+});

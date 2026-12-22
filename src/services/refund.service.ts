@@ -407,7 +407,7 @@ export async function emailCancellationOnce(orderId: string): Promise<void> {
   if (count !== 1) return;
   const order = await prisma.order.findUniqueOrThrow({
     where: { id: orderId },
-    include: { refunds: true },
+    include: { refunds: { orderBy: { createdAt: "asc" } } },
   });
   const money = (amount: Prisma.Decimal) =>
     `${order.currency} ${amount.toFixed(2)}`;
