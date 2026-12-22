@@ -46,6 +46,8 @@ const read = async (row: unknown) => {
     status: "PAID",
     expiresAt: new Date(Date.now() + 1000),
     order: row,
+    sessionPages: [],
+    pageVersions: [],
   });
   return getOrderSessionId("s1");
 };

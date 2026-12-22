@@ -81,6 +81,8 @@ const credit = {
   expiresAt: later,
   notificationEmail: null,
   movedFromSessionId: null,
+  movedAt: null,
+  heldAt: null,
   orderSession: { childName: "Asha" },
 };
 
@@ -172,7 +174,6 @@ describe("movePaidPreview", () => {
 
 describe("the session view of another book's purchase", () => {
   it("offers the move and names the book that was paid for", async () => {
-    db.orderSession.findUnique.mockResolvedValue({ childName: "Asha" });
     const view = await getSessionPreviewView(target, []);
     expect(view.previewMove).toEqual({
       childName: "Asha",
@@ -191,10 +192,9 @@ describe("the session view of another book's purchase", () => {
       ...credit,
       orderSessionId: "new",
       movedFromSessionId: "old",
+      movedAt: new Date(),
     };
     db.paidPreview.findMany.mockResolvedValue([moved]);
-    db.paidPreview.findFirst.mockResolvedValue(null);
-    db.orderSession.findUnique.mockResolvedValue({ childName: "Asha" });
     const view = await getSessionPreviewView({ ...target, id: "old" }, []);
     expect(view.previewMove).toBeNull();
     expect(view.previewCredit!.paidFor!.movedAway).toBe(true);

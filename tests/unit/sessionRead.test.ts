@@ -1,5 +1,5 @@
 // GET /sessions/:id over real HTTP with the database and the login lookup faked: what each kind of caller
-// sees, and that the independent reads run together.
+// sees, and that the session, its pages and its versions are read in one query.
 import "../setup/env.js";
 import {
   afterAll,
@@ -108,6 +108,13 @@ const row = (over: Record<string, unknown> = {}) => ({
   comic: { id: "c1", title: "Book", freePreviewPages: 2, coverThumbnailUrls: [] },
   paidPreview: null,
   order: null,
+  sessionPages: [
+    {
+      isPreviewPage: true,
+      page: { id: "pg1", pageNumber: 1, hasFace: true, artworkUrl: null, artworkWidth: null, artworkHeight: null },
+    },
+  ],
+  pageVersions: [],
   ...over,
 });
 
@@ -117,22 +124,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   getSession.mockResolvedValue(null);
   sessionFind.mockResolvedValue(row());
-  pagesFind.mockResolvedValue([
-    {
-      isPreviewPage: true,
-      page: { id: "pg1", pageNumber: 1, hasFace: true, artworkUrl: null, artworkWidth: null, artworkHeight: null },
-    },
-  ]);
-  versionsFind.mockResolvedValue([]);
 });
 
 describe("reading a session", () => {
-  it("answers 404 for an unknown session, and reads no pages", async () => {
+  it("answers 404 for an unknown session", async () => {
     sessionFind.mockResolvedValue(null);
     const res = await read();
     expect(res.status).toBe(404);
-    expect(pagesFind).not.toHaveBeenCalled();
-    expect(versionsFind).not.toHaveBeenCalled();
   });
 
   it("answers 404 for an unknown session even when the login lookup breaks", async () => {
@@ -195,13 +193,15 @@ describe("reading a session", () => {
     expect((await pending).status).toBe(200);
   });
 
-  it("reads the pages and the versions together", async () => {
-    let releasePages!: (v: unknown) => void;
-    pagesFind.mockReturnValue(new Promise((r) => (releasePages = r)));
-    const pending = read();
-    // The versions read started although the pages are still being read.
-    await vi.waitFor(() => expect(versionsFind).toHaveBeenCalled());
-    releasePages([]);
-    expect((await pending).status).toBe(200);
+  it("reads the pages and the versions in the same query as the session", async () => {
+    const res = await read();
+    expect(res.status).toBe(200);
+    expect(sessionFind).toHaveBeenCalledTimes(1);
+    const args = sessionFind.mock.calls[0]![0];
+    expect(args.relationLoadStrategy).toBe("join");
+    expect(args.include.sessionPages).toBeDefined();
+    expect(args.include.pageVersions).toBeDefined();
+    expect(pagesFind).not.toHaveBeenCalled();
+    expect(versionsFind).not.toHaveBeenCalled();
   });
 });

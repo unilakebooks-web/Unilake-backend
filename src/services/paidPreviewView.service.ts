@@ -13,9 +13,11 @@ import {
   refundStartedAt,
 } from "../utils/paidPreview.js";
 import {
-  findMovableCredit,
-  findUsableCredit,
+  findCreditCandidates,
+  pickMovableCredit,
+  pickUsableCredit,
 } from "./paidPreviewCredit.service.js";
+import type { CreditCandidate } from "./paidPreviewCredit.service.js";
 
 type Version = { pageId: string; status: string; retryCount?: number };
 
@@ -67,17 +69,10 @@ export async function claimPreviewPageRetry(
 // -- What the customer sees ---------------------------------------------------
 
 /** The book a credit was paid for, when it is not the one being looked at. */
-async function paidForOf(
-  sessionId: string,
-  credit: PaidPreview | null
-) {
+function paidForOf(sessionId: string, credit: CreditCandidate | null) {
   if (!credit || credit.orderSessionId === sessionId) return null;
-  const other = await prisma.orderSession.findUnique({
-    where: { id: credit.orderSessionId },
-    select: { childName: true },
-  });
   return {
-    childName: other?.childName ?? null,
+    childName: credit.orderSession.childName ?? null,
     paidAt: credit.paidAt,
     // The extra pages were on this book and were moved to that one.
     movedAway: credit.movedFromSessionId === sessionId,
@@ -141,14 +136,17 @@ export async function getSessionPreviewView(
 ) {
   const preview = session.paidPreview ?? null;
   const paid = bookIsPaid(session.order);
-  const credit =
-    !session.order || session.order.status === "CREATED"
-      ? await findUsableCredit(session)
-      : null;
-  const movable =
-    (!preview || preview.status === "PENDING") && canReceivePreview(session)
-      ? await findMovableCredit(session)
-      : null;
+  const wantsCredit = !session.order || session.order.status === "CREATED";
+  const wantsMovable =
+    (!preview || preview.status === "PENDING") && canReceivePreview(session);
+  // One read for both answers; none when neither is asked.
+  const now = new Date();
+  const candidates =
+    wantsCredit || wantsMovable ? await findCreditCandidates(session, now) : [];
+  const credit = wantsCredit ? pickUsableCredit(candidates, session) : null;
+  const movable = wantsMovable
+    ? pickMovableCredit(candidates, session, now)
+    : null;
   const active =
     preview && preview.status !== "PENDING" && preview.status !== "REFUNDED";
   const refundedView =
@@ -175,7 +173,7 @@ export async function getSessionPreviewView(
           softcoverAdjustment: credit.softcoverAdjustment.toString(),
           hardcoverAdjustment: credit.hardcoverAdjustment.toString(),
           expiresAt: credit.expiresAt,
-          paidFor: await paidForOf(session.id, credit),
+          paidFor: paidForOf(session.id, credit),
         }
       : null,
     previewMove: movable

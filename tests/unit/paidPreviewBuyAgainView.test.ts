@@ -9,8 +9,9 @@ const db = vi.hoisted(() => ({
 }));
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: db }));
 vi.mock("../../src/services/paidPreviewCredit.service.js", () => ({
-  findMovableCredit: vi.fn(async () => null),
-  findUsableCredit: vi.fn(async () => null),
+  findCreditCandidates: vi.fn(async () => []),
+  pickUsableCredit: vi.fn(() => null),
+  pickMovableCredit: vi.fn(() => null),
 }));
 
 import { getSessionPreviewView } from "../../src/services/paidPreviewView.service.js";
