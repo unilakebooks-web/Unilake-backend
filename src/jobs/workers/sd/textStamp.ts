@@ -1116,14 +1116,13 @@ export async function stampTextOnPage(params: StampTextParams): Promise<Buffer> 
 
   // --- Composite everything onto the artwork in one call ---
   //
-  // compressionLevel 9 + adaptive filtering = smaller output, lossless.
-  // Sharp's default is level 6 which produces significantly larger files
-  // than the source PNG. Level 9 is slower to encode but produces the
-  // smallest lossless PNG. This is the version stored in R2 and shown to
-  // the user - quality is not compromised, only file size.
+  // compressionLevel 6 + adaptive filtering, lossless. Level 9 took 2.4 to 3.6 s of CPU per page
+  // and only made the file 6 to 7 percent smaller than level 6 (about 0.4 to 0.5 s), which holds up
+  // every other request on the same instance while a page is stamped. This is the version stored in
+  // R2 and shown to the user - quality is not compromised.
   const stampedBuffer = await sharp(artworkBuffer)
     .composite(composites)
-    .png({ compressionLevel: 9, adaptiveFiltering: true })
+    .png({ compressionLevel: 6, adaptiveFiltering: true })
     .toBuffer();
 
   logger.info(
