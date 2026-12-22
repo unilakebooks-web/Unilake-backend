@@ -13,6 +13,7 @@ import { sweepRefunds } from "./refund.service.js";
 import { sweepExtraPaymentRefunds } from "./extraPayment.service.js";
 import { sweepPaidPreviews } from "./paidPreviewSweep.service.js";
 import { sweepPreviewRefunds } from "./paidPreviewRefund.service.js";
+import { sweepPaymentRecovery } from "./paymentRecovery.service.js";
 import { withSweepLock } from "../utils/sweepLock.js";
 import { config } from "../config/env.js";
 import { logger } from "../lib/logger.js";
@@ -40,6 +41,8 @@ const SWEEPS: { name: string; run: () => Promise<number> }[] = [
   { name: "stuck pages", run: sweepStuckPageVersions },
   { name: "expired coupons", run: sweepExpiredCoupons },
   { name: "sample books", run: sweepSampleSessions },
+  // First of the money sweeps: a payment Razorpay holds that we never recorded (and the steps after it) is settled before refunds are looked at.
+  { name: "payment recovery", run: () => sweepPaymentRecovery() },
   // Money owed to customers: sends refunds that got no clear answer and checks unpaid ones.
   { name: "refunds", run: () => sweepRefunds() },
   { name: "replaced payment refunds", run: () => sweepExtraPaymentRefunds() },
