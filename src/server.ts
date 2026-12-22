@@ -16,6 +16,9 @@ const closeJobs = initJobs();
 
 server.listen(config.port, () => {
   logger.info(`Server is running in on port ${config.port}`);
+  // Opens the first database connection now, so the first visitor after a cold start does not wait for it.
+  // Not awaited and never fatal: a failure here is only a warning, the next real query tries again.
+  prisma.$queryRaw`SELECT 1`.catch((err) => logger.warn({ err }, "Database warm-up failed"));
 });
 
 // Cloud Run stops the container 10 seconds after SIGTERM, so everything has to be over by about 8 seconds.

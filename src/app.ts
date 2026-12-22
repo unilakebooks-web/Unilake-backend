@@ -1,6 +1,7 @@
 import express from "express";
 import helmet from "helmet";
 import cors from "cors";
+import compression from "compression";
 import { pinoHttp } from "pino-http";
 import { logger } from "./lib/logger.js";
 import { errorHandler } from "./middlewares/errorHandler.js";
@@ -66,6 +67,12 @@ app.use(
     exposedHeaders: ["Retry-After"],
   })
 );
+// Text answers (the comic list, the session poll) shrink to about a third. Only bodies of 1 KB or more are
+// compressed, and the default filter leaves images, PDFs and other already compressed types alone. The ETag is
+// made before this runs, so a repeat visit still gets its 304, and Vary: Accept-Encoding keeps a shared cache
+// from handing a compressed copy to a caller that did not ask for one. WebSocket upgrades never pass through
+// here (the http server answers them), and the webhook routes only have their reply compressed, never their request.
+app.use(compression({ threshold: 1024 }));
 app.use(helmet());
 app.all("/api/auth/*splat", authClientAddress, toNodeHandler(auth));
 
