@@ -1992,6 +1992,17 @@ export async function compilePdfForSession(
       { orderSessionId, status: session.status },
       "compilePdfForSession called on already-compiled session, returning the existing PDF"
     );
+    // The Shiprocket job may not have been added when the run before this one ended on a timeout. The same id
+    // is ignored when the job is already queued or done, so this cannot book a second shipment.
+    if (session.status === "SHIPMENT_QUEUED") {
+      await withinLimit(
+        shiprocketQueue.add(
+          "create-shipment",
+          { orderSessionId },
+          { jobId: orderSessionId }
+        )
+      );
+    }
     return { pdfUrl: session.order.pdfUrl ?? "" };
   }
 
@@ -2151,10 +2162,14 @@ export async function compilePdfForSession(
 
   // 7. Enqueue Shiprocket OUTSIDE the transaction. Redis never inside
   // $transaction. Job ID = sessionId for BullMQ dedupe on retries.
-  await shiprocketQueue.add(
-    "create-shipment",
-    { orderSessionId },
-    { jobId: orderSessionId }
+  // Bounded so a stalled Redis cannot hold the worker: on a timeout the job is retried, and the retry adds the
+  // same job again (the same id is ignored when it is already queued).
+  await withinLimit(
+    shiprocketQueue.add(
+      "create-shipment",
+      { orderSessionId },
+      { jobId: orderSessionId }
+    )
   );
 
   logger.info(

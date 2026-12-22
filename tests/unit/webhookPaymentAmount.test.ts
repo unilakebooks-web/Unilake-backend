@@ -42,6 +42,14 @@ const couponCheckoutMock = vi.hoisted(() => ({
   redeemCouponInTx: vi.fn(),
 }));
 
+// Redis is not part of this test: the shared throttles answer "unavailable", so the in-memory behaviour applies.
+vi.mock("../../src/utils/sharedThrottle.js", () => ({
+  claimShared: async () => null,
+  countShared: async () => null,
+  isHeldShared: async () => null,
+  holdShared: () => {},
+  releaseShared: () => {},
+}));
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: prismaMock }));
 vi.mock("../../src/lib/logger.js", () => ({ logger: loggerMock }));
 vi.mock("../../src/config/env.js", () => ({

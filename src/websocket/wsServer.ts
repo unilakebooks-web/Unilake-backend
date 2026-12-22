@@ -9,6 +9,7 @@ import { getRoomSize, getTotalConnections, joinRoom, leaveRoom } from "./rooms.j
 import { config } from "../config/env.js";
 import { isAllowedOrigin } from "../utils/corsOrigin.js";
 import { visitorAddress } from "../utils/clientAddress.js";
+import { countShared } from "../utils/sharedThrottle.js";
 import {
   WS_ATTEMPT_WINDOW_MS,
   WS_MAX_ATTEMPTS_PER_ADDRESS,
@@ -22,8 +23,8 @@ import {
   WS_PONG_DEADLINE_MS,
 } from "../config/websocket.js";
 
-// Upgrade attempts per visitor address, kept in memory (one server instance, and
-// a restart only forgets the counts). Emptied by the sweep in setupWebSocket.
+// Upgrade attempts per visitor address, kept in memory. Only used while Redis is unavailable: the shared count
+// (utils/sharedThrottle.ts) is the one that holds across server instances. Emptied by the sweep in setupWebSocket.
 const attemptsByAddress = new Map<string, number[]>();
 
 // Counts one attempt and says whether the address is over its allowance.
@@ -97,9 +98,20 @@ export function setupWebSocket(httpServer: Server) {
 
     if (config.wsLimitIpEnabled) {
       const address = visitorAddress(req);
-      if (address && tooManyAttempts(address, Date.now())) {
-        refuse(socket, "429 Too Many Requests");
-        return;
+      if (address) {
+        // Counted in Redis so every server instance shares the allowance; in memory when Redis is unavailable.
+        const shared = await countShared(
+          `ws-attempts:${address}`,
+          WS_ATTEMPT_WINDOW_MS / 1000
+        );
+        const over =
+          shared !== null
+            ? shared > WS_MAX_ATTEMPTS_PER_ADDRESS
+            : tooManyAttempts(address, Date.now());
+        if (over) {
+          refuse(socket, "429 Too Many Requests");
+          return;
+        }
       }
     }
 

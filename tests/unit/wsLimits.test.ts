@@ -20,6 +20,11 @@ vi.mock("../../src/config/websocket.js", async (importOriginal) => ({
   WS_PONG_DEADLINE_MS: 120,
 }));
 const flags = vi.hoisted(() => ({ ip: false }));
+// The shared (Redis) count: null means Redis is unavailable, so the in-memory count applies.
+const shared = vi.hoisted(() => ({ count: vi.fn() }));
+vi.mock("../../src/utils/sharedThrottle.js", () => ({
+  countShared: (...args: unknown[]) => shared.count(...args),
+}));
 vi.mock("../../src/config/env.js", async (importOriginal) => {
   const mod = await importOriginal<typeof import("../../src/config/env.js")>();
   return {
@@ -44,6 +49,8 @@ const open: WebSocket[] = [];
 
 beforeEach(async () => {
   flags.ip = false;
+  shared.count.mockReset();
+  shared.count.mockResolvedValue(null);
   resetWebSocketLimits();
   lookup.mockReset();
   lookup.mockResolvedValue({ wsRoomToken: "tok", isExpired: false });
@@ -172,6 +179,16 @@ describe("per address limit", () => {
     lookup.mockClear();
     expect((await connect("y11")).status).toBe(429);
     expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it("uses the count shared by all instances when Redis answers", async () => {
+    flags.ip = true;
+    shared.count.mockResolvedValueOnce(10).mockResolvedValueOnce(11);
+    expect((await connect("r1")).ws).toBeDefined();
+    lookup.mockClear();
+    expect((await connect("r2")).status).toBe(429);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(shared.count).toHaveBeenCalledWith("ws-attempts:127.0.0.1", 60);
   });
 
   it("counts addresses from the proxy header separately", async () => {

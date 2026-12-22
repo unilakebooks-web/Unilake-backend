@@ -23,6 +23,7 @@ import {
   withRazorpayTimeout,
 } from "../../src/services/paymentConfirmation.service.js";
 import { AppError } from "../../src/utils/errors.js";
+import { releaseShared } from "../../src/utils/sharedThrottle.js";
 
 // Sending a replaced payment back is covered with fakes (tests/unit/replacedPayment.test.ts): no refund call leaves here.
 const replaced = vi.hoisted(() => ({
@@ -291,6 +292,8 @@ describe("confirming a payment from the customer's page", () => {
     try {
       await confirmPaymentWithRazorpay(sessionId);
       vi.setSystemTime(Date.now() + 4_000);
+      // Only Date is faked, so the cooldown held in Redis does not run out with it: free it as time passing would.
+      releaseShared(`payment-check:${sessionId}`);
       await confirmPaymentWithRazorpay(sessionId);
     } finally {
       vi.useRealTimers();
