@@ -1,5 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import { BlockList, isIP } from "node:net";
+import { logger } from "../lib/logger.js";
 import {
   CLOUDFLARE_IPV4_RANGES,
   CLOUDFLARE_IPV6_RANGES,
@@ -49,6 +50,29 @@ function isCloudflareAddress(ip: string | undefined): boolean {
   return cloudflareRanges.check(candidate, family === 4 ? "ipv4" : "ipv6");
 }
 
+const OUTDATED_RANGES_WARNING_MS = 10 * 60 * 1000;
+let lastOutdatedRangesWarning = -Infinity;
+
+// One warning per process every ten minutes, so a stale range list is noticed
+// without filling the log. Only the Cloudflare address is logged, never a
+// visitor's header.
+export function warnCloudflareRangesMayBeOutdated(
+  edge: string | undefined,
+  now: number = Date.now()
+): void {
+  if (now - lastOutdatedRangesWarning < OUTDATED_RANGES_WARNING_MS) return;
+  lastOutdatedRangesWarning = now;
+  logger.warn(
+    { edge: edge ?? null },
+    "Cloudflare range list may be out of date: a request with a CF-Connecting-IP header came from an address that is not in the list, so visitors on it are counted together"
+  );
+}
+
+// For tests: forget when the last warning was written.
+export function resetCloudflareRangesWarning(): void {
+  lastOutdatedRangesWarning = -Infinity;
+}
+
 export type ClientAddressRule = "direct" | "cloudflare";
 
 /**
@@ -79,10 +103,15 @@ export function resolveClientAddressWithRule(req: IncomingMessage): {
     // forwarded.at(-2) is the entry Cloudflare appended to; with only the
     // Cloudflare entry there is nobody else to name.
     const before = forwarded.length > 1 ? forwarded.at(-2) : undefined;
+    if (before === undefined)
+      warnCloudflareRangesMayBeOutdated(forwarded.at(-1));
     return {
       address: before ?? forwarded.at(-1) ?? null,
       rule: "cloudflare",
     };
+  }
+  if (req.headers?.["cf-connecting-ip"] !== undefined) {
+    warnCloudflareRangesMayBeOutdated(forwarded.at(-1));
   }
   return { address: direct ?? null, rule: "direct" };
 }

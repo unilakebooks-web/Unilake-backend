@@ -4,7 +4,13 @@
  * https://www.cloudflare.com/ips-v6. Cloudflare changes this list rarely; if it
  * does, update it here. A range missing from this list only means that
  * visitors coming through it are counted as the Cloudflare address, never that
- * anyone is let in.
+ * anyone is let in. The server logs a warning (at most every ten minutes) when
+ * a request carries CF-Connecting-IP but comes from an address not listed here.
+ *
+ * To refresh:
+ * 1. Open https://www.cloudflare.com/ips-v4 and https://www.cloudflare.com/ips-v6.
+ * 2. Replace the two arrays below with exactly those lines and update the date above.
+ * 3. Run the unit test: npx vitest run tests/unit/cloudflareClientAddress.test.ts
  */
 export const CLOUDFLARE_IPV4_RANGES = [
   "173.245.48.0/20",

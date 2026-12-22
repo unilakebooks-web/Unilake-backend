@@ -1,8 +1,14 @@
 // Which visitor address is used when Cloudflare is, or is not, in front of the server.
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const warn = vi.hoisted(() => vi.fn());
+vi.mock("../../src/lib/logger.js", () => ({ logger: { warn } }));
+
 import type { IncomingMessage } from "node:http";
 import {
+  resetCloudflareRangesWarning,
   resolveClientAddress,
+  warnCloudflareRangesMayBeOutdated,
   resolveClientAddressWithRule,
   visitorAddress,
 } from "../../src/utils/clientAddress.js";
@@ -136,5 +142,41 @@ describe("resolveClientAddress", () => {
     expect(
       resolveClientAddress(req(["6.6.6.6", `1.2.3.4, ${EDGE}`], "1.2.3.4"))
     ).toBe("1.2.3.4");
+  });
+});
+
+describe("out of date range list warning", () => {
+  beforeEach(() => {
+    warn.mockClear();
+    resetCloudflareRangesWarning();
+  });
+
+  it("warns when CF-Connecting-IP arrives from an unlisted address, naming only that address", () => {
+    resolveClientAddress(req("1.2.3.4, 198.51.100.7", "1.2.3.4"));
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![0]).toEqual({ edge: "198.51.100.7" });
+    expect(warn.mock.calls[0]![1]).toMatch(/range list may be out of date/);
+  });
+
+  it("warns for a listed edge with a bad header and no earlier entry", () => {
+    resolveClientAddress(req(EDGE, "junk"));
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]![0]).toEqual({ edge: EDGE });
+  });
+
+  it("does not warn for normal traffic", () => {
+    resolveClientAddress(req("1.2.3.4"));
+    resolveClientAddress(req(`1.2.3.4, ${EDGE}`, "1.2.3.4"));
+    resolveClientAddress(req(`1.2.3.4, ${EDGE}`));
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("writes at most one warning every ten minutes", () => {
+    warnCloudflareRangesMayBeOutdated("a", 1_000_000);
+    warnCloudflareRangesMayBeOutdated("b", 1_000_000 + 599_000);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warnCloudflareRangesMayBeOutdated("c", 1_000_000 + 600_000);
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn.mock.calls[1]![0]).toEqual({ edge: "c" });
   });
 });
