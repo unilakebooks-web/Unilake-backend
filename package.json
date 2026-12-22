@@ -14,8 +14,8 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
-    "build": "tsc -p tsconfig.build.json && mkdir -p dist/assets && cp -r src/assets/. dist/assets/",
-    "start:compiled": "node dist/server.js",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && mkdir -p dist/assets && cp -r src/assets/. dist/assets/",
+    "start:compiled": "node --enable-source-maps dist/server.js",
     "test": "vitest run tests/unit",
     "test:integration": "vitest run tests/integration --no-file-parallelism",
     "postinstall": "patch-package"

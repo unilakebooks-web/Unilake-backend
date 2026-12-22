@@ -86,4 +86,4 @@ EXPOSE 8080
 # ----- Start the app -----
 # Runs the compiled server directly. src is still copied because the photo
 # check reads src/scripts relative to the working folder.
-CMD ["node", "dist/server.js"]
+CMD ["node", "--enable-source-maps", "dist/server.js"]

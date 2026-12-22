@@ -40,7 +40,7 @@ customer email.
 
 | Concern | Choice |
 |---|---|
-| Runtime | Node.js 22, TypeScript (ESM), run directly with `tsx` - there is no build step |
+| Runtime | Node.js 22, TypeScript (ESM), run with `tsx` locally; the Docker image compiles it with `npm run build` and runs `node dist/server.js` |
 | HTTP | Express 5 |
 | Validation | Zod 4 |
 | Database | PostgreSQL on **Neon**, via Prisma 7 with the `@prisma/adapter-neon` driver |
@@ -144,7 +144,7 @@ There are two staff roles: `ADMIN` (Master admin, full access) and `SUB_ADMIN`
 | Command | What it does |
 |---|---|
 | `npm run dev` | Start with file watching (`tsx watch src/server.ts`) |
-| `npm start` | Start without watching - what the Docker image runs |
+| `npm start` | Start without watching, for local use (the Docker image runs the compiled server, `node dist/server.js`; build it with `npm run build`) |
 | `npx tsc --noEmit` | Type-check the whole project - **run before every commit** |
 | `npx prisma generate` | Regenerate the Prisma client after a schema change |
 | `npx prisma migrate dev --create-only --name <name>` | Create a migration without applying it (see [Database migrations](#database-migrations)) |
