@@ -62,6 +62,8 @@ app.use(
     },
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     credentials: true,
+    // Without this the browser hides Retry-After from the site's own code on 429 and 503 answers.
+    exposedHeaders: ["Retry-After"],
   })
 );
 app.use(helmet());
