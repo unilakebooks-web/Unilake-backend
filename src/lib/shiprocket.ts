@@ -36,7 +36,16 @@ const FETCH_RETRY_DELAYS_MS = [500, 1500];
 
 // How long one Shiprocket call may take before it is given up. Without a limit a hung call held its worker for
 // the platform default (about 5 minutes). Writes get longer than reads because they do real work on their side.
-const SHIPROCKET_WRITE_TIMEOUT_MS = 30_000;
+//
+// A write that times out is never repeated by the wrapper: the other side may have done it. It is either
+// checked before anything is sent again (order creation looks the order up) or left to what already
+// recovers it (an AWB that was assigned reaches us through the courier webhook, which adopts it). The limits
+// are generous so that a slow call that would have worked is not cut off.
+const SHIPROCKET_WRITE_TIMEOUT_MS = 30_000; // update, cancel, login, print
+const SHIPROCKET_CREATE_TIMEOUT_MS = 60_000;
+const SHIPROCKET_ASSIGN_AWB_TIMEOUT_MS = 90_000;
+const SHIPROCKET_MANIFEST_TIMEOUT_MS = 90_000;
+const SHIPROCKET_PICKUP_LABEL_TIMEOUT_MS = 60_000;
 const SHIPROCKET_READ_TIMEOUT_MS = 15_000;
 
 // Order creation: how many times createOrder sends the create (it looks the order up in between, see there)
@@ -70,9 +79,29 @@ function sleep(ms: number): Promise<void> {
  * Same policy as runpodClient's isRetryableError. AppError carries the
  * status embedded in its message; we match with a regex.
  */
+const NETWORK_ERROR_CODES = [
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ETIMEDOUT",
+  "EPIPE",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CONNECT_TIMEOUT",
+];
+
+/** A failure of fetch itself: Node reports it as a TypeError "fetch failed", usually with the cause attached. */
+function isFetchNetworkError(err: unknown): boolean {
+  if (!(err instanceof TypeError)) return false;
+  if (err.message === "fetch failed") return true;
+  const code = (err as { cause?: { code?: string } }).cause?.code;
+  return !!code && NETWORK_ERROR_CODES.includes(code);
+}
+
 function isRetryableError(err: unknown): boolean {
-  // Network-layer failure - fetch itself threw before we got any response.
-  if (err instanceof TypeError) return true;
+  // Network-layer failure - fetch itself threw before we got any response. Other TypeErrors are our own
+  // bugs and repeating them changes nothing.
+  if (isFetchNetworkError(err)) return true;
 
   // HTTP-layer failure - we threw AppError with the status in the message.
   if (err instanceof AppError) {
@@ -115,6 +144,8 @@ async function shiprocketFetch(
     // Retry the call after a network error or a time-out. Defaults to true. A caller that creates something
     // passes false and checks whether the thing exists before it sends again (see createOrder).
     retryTransient?: boolean;
+    // Time limit of one send; defaults to the read or write limit by method.
+    timeoutMs?: number;
   }
 ): Promise<unknown> {
   const url = `${SHIPROCKET_BASE_URL}${path}`;
@@ -129,7 +160,8 @@ async function shiprocketFetch(
 
   const retryTransient = options.retryTransient ?? true;
   const timeoutMs =
-    options.method === "GET" ? SHIPROCKET_READ_TIMEOUT_MS : SHIPROCKET_WRITE_TIMEOUT_MS;
+    options.timeoutMs ??
+    (options.method === "GET" ? SHIPROCKET_READ_TIMEOUT_MS : SHIPROCKET_WRITE_TIMEOUT_MS);
   // A time-out is retried here only for reads and the login: repeating a write whose first send may have
   // worked could do it twice. A write that times out is passed up for its caller to check.
   const retryTimeouts = options.method === "GET" || options.skipAuth === true;
@@ -519,7 +551,11 @@ export async function findOrderByChannelOrderId(
     );
   }
 
-  const match = raw.data.find((o) => String(o.channel_order_id) === ourOrderId);
+  // Same rule as the courier webhook: the id is ours exactly, or ours with a suffix after an underscore.
+  const match = raw.data.find((o) => {
+    const channelId = String(o.channel_order_id ?? "").trim();
+    return channelId === ourOrderId || channelId.startsWith(`${ourOrderId}_`);
+  });
   if (!match) return null;
 
   const shipmentId = match.shipments?.[0]?.id;
@@ -576,6 +612,7 @@ export async function createOrder(
         body: payload,
         errorCode: "SHIPROCKET_CREATE_ORDER_FAILED",
         retryTransient: false,
+        timeoutMs: SHIPROCKET_CREATE_TIMEOUT_MS,
       })) as CreateOrderRawResponse;
       break;
     } catch (err) {
@@ -889,11 +926,24 @@ export async function assignAwb(
     "Shiprocket: assigning AWB"
   );
 
-  const raw = (await shiprocketFetch("/courier/assign/awb", {
-    method: "POST",
-    body: payload,
-    errorCode: "SHIPROCKET_ASSIGN_AWB_FAILED",
-  })) as AssignAwbRawResponse;
+  let raw: AssignAwbRawResponse;
+  try {
+    raw = (await shiprocketFetch("/courier/assign/awb", {
+      method: "POST",
+      body: payload,
+      errorCode: "SHIPROCKET_ASSIGN_AWB_FAILED",
+      timeoutMs: SHIPROCKET_ASSIGN_AWB_TIMEOUT_MS,
+    })) as AssignAwbRawResponse;
+  } catch (err) {
+    if (!isTimeoutError(err)) throw err;
+    // The AWB may have been assigned although the answer never came. It is not assigned again; the courier
+    // webhook adopts it when it arrives.
+    throw new AppError(
+      "Shiprocket did not answer in time. The AWB may already be assigned, the courier webhook will adopt it, so check the order before trying again",
+      504,
+      "SHIPROCKET_ASSIGN_AWB_UNKNOWN"
+    );
+  }
 
   // Shiprocket can return 200 OK with a top-level error message and no data.
   // Guard both cases: awb_assign_status !== 1, OR no data block.
@@ -1068,6 +1118,7 @@ export async function generatePickup(
     method: "POST",
     body: payload,
     errorCode: "SHIPROCKET_GENERATE_PICKUP_FAILED",
+    timeoutMs: SHIPROCKET_PICKUP_LABEL_TIMEOUT_MS,
   })) as GeneratePickupRawResponse;
 
   if (raw.pickup_status !== 1 || !raw.response) {
@@ -1177,6 +1228,7 @@ export async function generateLabel(
     method: "POST",
     body: { shipment_id: params.shipmentIds },
     errorCode: "SHIPROCKET_GENERATE_LABEL_FAILED",
+    timeoutMs: SHIPROCKET_PICKUP_LABEL_TIMEOUT_MS,
   })) as GenerateLabelRawResponse;
 
   // Shiprocket's soft-fail path: HTTP 200 but label_created: 0.
@@ -1283,6 +1335,7 @@ export async function generateManifest(
       method: "POST",
       body: { shipment_id: params.shipmentIds },
       errorCode: "SHIPROCKET_GENERATE_MANIFEST_FAILED",
+      timeoutMs: SHIPROCKET_MANIFEST_TIMEOUT_MS,
     })) as GenerateManifestRawResponse;
   } catch (err) {
     // Shiprocket returns HTTP 400 with a structured body when at least one of

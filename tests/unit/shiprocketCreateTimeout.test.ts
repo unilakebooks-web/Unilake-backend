@@ -14,7 +14,7 @@ vi.mock("../../src/lib/systemConfig.js", () => ({
   setSystemConfig: vi.fn(),
 }));
 
-import { createOrder } from "../../src/lib/shiprocket.js";
+import { assignAwb, createOrder } from "../../src/lib/shiprocket.js";
 
 const params = {
   ourOrderId: "ord_1",
@@ -140,5 +140,38 @@ describe("createOrder timeouts", () => {
     const r = await createOrder(params);
     expect(r.shipmentId).toBe("44");
     expect(calls("POST", "/orders/create/adhoc")).toHaveLength(1);
+  });
+
+  it("finds an order Shiprocket holds under our id with a suffix, not one that merely starts the same", async () => {
+    fetchMock.mockImplementationOnce(timeout).mockResolvedValueOnce(listWith("ord_1_2"));
+    expect(await createOrder(params)).toMatchObject({ shiprocketOrderId: "33" });
+
+    fetchMock.mockReset();
+    fetchMock
+      .mockImplementationOnce(timeout)
+      .mockResolvedValueOnce(listWith("ord_12"))
+      .mockResolvedValueOnce(created());
+    const p = createOrder(params);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(await p).toMatchObject({ shiprocketOrderId: "11" });
+  });
+
+  it("a TypeError that is not a network failure is not retried on a read", async () => {
+    fetchMock.mockImplementationOnce(timeout).mockRejectedValueOnce(new TypeError("x is not a function"));
+    const p = createOrder(params).catch((e) => e);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect((await p).name).toBe("TimeoutError");
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("assignAwb timeout", () => {
+  it("is not repeated and tells the admin the AWB may exist and the webhook adopts it", async () => {
+    fetchMock.mockImplementationOnce(timeout);
+    const err = await assignAwb({ shipmentId: 22 } as never).catch((e) => e);
+    expect(err.code).toBe("SHIPROCKET_ASSIGN_AWB_UNKNOWN");
+    expect(err.message).toMatch(/may already be assigned/);
+    expect(err.message).toMatch(/webhook will adopt/);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

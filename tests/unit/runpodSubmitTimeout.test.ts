@@ -65,6 +65,13 @@ describe("RunPod submit and status time-outs", () => {
     expect(isSubmitOutcomeUnknown(err)).toBe(false);
   });
 
+  it.each([500, 502, 503, 504])("a %i answer to the submit is unknown and not repeated", async (status) => {
+    fetchMock.mockResolvedValueOnce(json({ error: "gateway" }, status));
+    const err = await submitAndAwaitResult(params).catch((e) => e);
+    expect(isSubmitOutcomeUnknown(err)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("a status read that times out is retried and the job still completes", async () => {
     fetchMock
       .mockResolvedValueOnce(json({ id: "j1", status: "IN_QUEUE" }))

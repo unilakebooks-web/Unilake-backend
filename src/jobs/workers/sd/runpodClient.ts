@@ -99,7 +99,13 @@ function isRetryableError(err: unknown): boolean {
 
   // Network-layer failure - fetch itself threw before we got any response.
   // TypeError is what native fetch throws on DNS/TCP/connection issues.
-  if (err instanceof TypeError) return true;
+  // Other TypeErrors are our own bugs, repeating them changes nothing.
+  if (
+    err instanceof TypeError &&
+    (err.message === "fetch failed" || !!(err as { cause?: { code?: string } }).cause?.code)
+  ) {
+    return true;
+  }
 
   // HTTP-layer failure - we threw an AppError with the status in the message.
   if (err instanceof AppError) {
@@ -183,11 +189,19 @@ async function submit(params: SubmitParams): Promise<string> {
   }
 
   if (!res.ok) {
-    const body = await res.text();
+    const body = await res.text().catch(() => "");
     logger.error(
       { status: res.status, body: body.substring(0, 500) },
       "RunPod /run rejected the submission"
     );
+    // A gateway or server error says nothing about whether the job was queued before it failed.
+    if (res.status >= 500) {
+      throw new AppError(
+        `RunPod submission failed with status ${res.status}, a job may have been started`,
+        502,
+        "RUNPOD_SUBMIT_UNKNOWN"
+      );
+    }
     throw new AppError(
       `RunPod submission failed with status ${res.status}: ${body.substring(0, 200)}`,
       502,
