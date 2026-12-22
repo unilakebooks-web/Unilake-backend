@@ -3,6 +3,8 @@ import { WebSocketServer, type WebSocket } from "ws";
 import type { IncomingMessage, Server } from "http";
 import { logger } from "../lib/logger.js";
 import { getOrderSessionId } from "../services/session.service.js";
+import { sendToLocalRoom } from "./event.js";
+import { startSessionEventBridge } from "./crossInstance.js";
 import { getRoomSize, getTotalConnections, joinRoom, leaveRoom } from "./rooms.js";
 import { config } from "../config/env.js";
 import { isAllowedOrigin } from "../utils/corsOrigin.js";
@@ -74,6 +76,10 @@ export function setupWebSocket(httpServer: Server) {
   }, WS_PING_INTERVAL_MS);
   sweep.unref();
   wss.on("close", () => clearInterval(sweep));
+
+  // Events for this session's room that were produced on another server instance.
+  const stopBridge = startSessionEventBridge(sendToLocalRoom);
+  wss.on("close", stopBridge);
 
   const onUpgrade = async (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     // A socket that errors during the upgrade (a reset) must not crash the server.

@@ -24,7 +24,7 @@ export const RESTART_COOLDOWN_MS = 10 * 60 * 1000;
  */
 export const ACTIVE_LONG_MS = 30 * 60 * 1000;
 
-/** At most one restart request per order in this time (in memory; the service runs as one instance). */
+/** At most one restart request per order in this time (in memory, so per server instance). */
 export const ORDER_POST_COOLDOWN_MS = 60 * 1000;
 
 /** How long a Redis call may take before the request gives up (the command itself may still run later). */
