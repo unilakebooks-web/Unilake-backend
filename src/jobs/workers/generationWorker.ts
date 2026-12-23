@@ -452,6 +452,16 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
     return;
   }
 
+  // The customer changed the photo after this page was queued: the page belongs to the earlier photo, is no
+  // longer shown, and must not be paid for. It is ended here, before any photo is read.
+  if (pageVersion.photoVersion !== orderSession.photoChangesUsed) {
+    await prisma.pageVersion.updateMany({
+      where: { id: pageVersionId, status: { notIn: ["SD_READY", "FAILED"] } },
+      data: { status: "FAILED", errorMessage: "The photo was changed" },
+    });
+    return;
+  }
+
   // === OUTER TRY/CATCH ===
   //
   // Wraps everything from invariant checks onward. Any thrown error marks
@@ -459,6 +469,8 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
   // it, then re-throws so BullMQ retry policy applies.
 
   let photoAcquired = false;
+  // The photo file this job took from the cache, so the same entry is released.
+  let acquiredPhotoKey: string | undefined;
 
   try {
     // === 3. GUARD INVARIANTS ===
@@ -593,6 +605,7 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
         orderSession.bestPhotoUrl! // guarded above
       );
       photoAcquired = true;
+      acquiredPhotoKey = orderSession.bestPhotoUrl!;
 
       // === 5b. BUILD THE PATCHED WORKFLOW ===
       //
@@ -851,7 +864,7 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
     // Non-face pages never call acquirePhoto so photoAcquired stays false
     // and this correctly skips the release.
     if (photoAcquired) {
-      releasePhoto(sessionId);
+      releasePhoto(sessionId, acquiredPhotoKey);
     }
   }
 }
