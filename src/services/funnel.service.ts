@@ -21,6 +21,7 @@ import {
   REVENUE_STATUSES,
   type StatsRange,
 } from "../config/stats.js";
+import { customRangeBounds, type CustomRange } from "../utils/statsWindow.js";
 
 export type FunnelCounts = {
   started: number;
@@ -66,10 +67,16 @@ export function funnelSince(range: StatsRange, now = new Date()): Date | null {
  * says nothing about how far the book got: "signed in" counts only together
  * with a produced preview (checkout needs a sign-in, so later steps imply it).
  */
-export async function getFunnelStats(range: StatsRange) {
-  const since = funnelSince(range);
+export async function getFunnelStats(range: StatsRange, custom?: CustomRange) {
+  // A custom window runs from IST midnight of its first day to the start of the
+  // day after its last, excluded; the presets have no end.
+  const bounds = custom ? customRangeBounds(custom) : null;
+  const since = bounds ? bounds.since : funnelSince(range);
   const sinceFilter = since
     ? Prisma.sql`AND s."createdAt" >= ${since}`
+    : Prisma.empty;
+  const untilFilter = bounds
+    ? Prisma.sql`AND s."createdAt" < ${bounds.until}`
     : Prisma.empty;
 
   const comics = await prisma.$queryRaw<FunnelRow[]>(Prisma.sql`
@@ -104,6 +111,7 @@ export async function getFunnelStats(range: StatsRange) {
       LEFT JOIN orders o ON o."orderSessionId" = s.id
       WHERE s."isSample" = false
       ${sinceFilter}
+      ${untilFilter}
     )
     SELECT
       c.id    AS "comicId",
@@ -124,5 +132,5 @@ export async function getFunnelStats(range: StatsRange) {
     ORDER BY COUNT(*) DESC, c.title ASC
   `);
 
-  return { range, comics };
+  return { range: custom ? ("custom" as const) : range, ...custom, comics };
 }

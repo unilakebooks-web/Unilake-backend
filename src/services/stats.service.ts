@@ -38,6 +38,7 @@ import {
   type PreviewMoneyBuckets,
 } from "./paidPreviewFinance.service.js";
 import { courierEndedShipment } from "../utils/courierOutcome.js";
+import { customRangeBounds, type CustomRange } from "../utils/statsWindow.js";
 import {
   ABANDONED_CHECKOUT_HOURS,
   ALL_ORDER_STATUSES,
@@ -81,12 +82,23 @@ type Granularity = "day" | "month";
  * `createdAt` clause entirely instead of comparing against the epoch, which
  * keeps the query plan clean and the intent obvious.
  */
-function resolveRange(range: StatsRange): {
+function resolveRange(
+  range: StatsRange,
+  custom?: CustomRange
+): {
   since: Date | null;
+  until: Date | null;
   granularity: Granularity;
 } {
+  // A custom window is cut into days whatever its length (it is capped), and its
+  // end is the start of the day after `to`, excluded. The presets have no end:
+  // they run to now.
+  if (custom) {
+    return { ...customRangeBounds(custom), granularity: "day" };
+  }
+
   if (range === "all") {
-    return { since: null, granularity: "month" };
+    return { since: null, until: null, granularity: "month" };
   }
 
   const days = RANGE_DAYS[range];
@@ -97,7 +109,7 @@ function resolveRange(range: StatsRange): {
     istStartOfDay(new Date()).getTime() - (days - 1) * 24 * 60 * 60 * 1000
   );
 
-  return { since, granularity: "day" };
+  return { since, until: null, granularity: "day" };
 }
 
 /**
@@ -253,9 +265,12 @@ type TopComicRawRow = {
  * arrives as a JS BigInt and would be serialised as a quoted string by the
  * global `BigInt.prototype.toJSON` patch in app.ts. The cast keeps it a number.
  */
-async function getTopComics(since: Date | null) {
+async function getTopComics(since: Date | null, until: Date | null = null) {
   const sinceFilter = since
     ? Prisma.sql`AND o."createdAt" >= ${since}`
+    : Prisma.empty;
+  const untilFilter = until
+    ? Prisma.sql`AND o."createdAt" < ${until}`
     : Prisma.empty;
 
   const rows = await prisma.$queryRaw<TopComicRawRow[]>(Prisma.sql`
@@ -272,6 +287,7 @@ async function getTopComics(since: Date | null) {
     WHERE ${revenueStatusFilter}
     AND o."refundedAmount" < o.amount
     ${sinceFilter}
+    ${untilFilter}
     GROUP BY c.id, c.title, c."coverThumbnailUrls", o.currency
     ORDER BY "orderCount" DESC
     LIMIT ${TOP_COMICS_LIMIT}
@@ -290,10 +306,12 @@ async function getTopComics(since: Date | null) {
 }
 
 /** Purchases by the day they were paid, counted by the status they have now. */
-async function getPaidPreviewStats(since: Date | null) {
+async function getPaidPreviewStats(since: Date | null, until: Date | null = null) {
   const groups = await prisma.paidPreview.groupBy({
     by: ["status"],
-    where: { paidAt: since ? { gte: since } : { not: null } },
+    where: {
+      paidAt: since ? { gte: since, ...(until && { lt: until }) } : { not: null },
+    },
     _count: true,
   });
   const count = (status: string) => groups.find((g) => g.status === status)?._count ?? 0;
@@ -331,8 +349,8 @@ function previewBucketsOut(buckets: PreviewMoneyBuckets) {
   };
 }
 
-export async function getStatsSummary(range: StatsRange) {
-  const { since } = resolveRange(range);
+export async function getStatsSummary(range: StatsRange, custom?: CustomRange) {
+  const { since, until } = resolveRange(range, custom);
 
   const now = new Date();
   const abandonedCutoff = new Date(
@@ -346,10 +364,13 @@ export async function getStatsSummary(range: StatsRange) {
   const notFullyRefunded: Prisma.OrderWhereInput = {
     refundedAmount: { lt: prisma.order.fields.amount },
   };
+  const createdInRange: Prisma.OrderWhereInput = since
+    ? { createdAt: { gte: since, ...(until && { lt: until }) } }
+    : {};
   const paidInRange: Prisma.OrderWhereInput = {
     ...notFullyRefunded,
     status: { in: REVENUE_STATUSES },
-    ...(since ? { createdAt: { gte: since } } : {}),
+    ...createdInRange,
   };
 
   const paidEver: Prisma.OrderWhereInput = {
@@ -461,7 +482,7 @@ export async function getStatsSummary(range: StatsRange) {
       },
     }),
 
-    getTopComics(since),
+    getTopComics(since, until),
 
     // --- Failed shipments, to tell a courier cancel, return or loss from a
     //     booking that never went through. Few rows by nature; the raw status
@@ -480,7 +501,7 @@ export async function getStatsSummary(range: StatsRange) {
       by: ["currency"],
       where: {
         refundedAmount: { gt: 0 },
-        ...(since ? { createdAt: { gte: since } } : {}),
+        ...createdInRange,
       },
       _sum: { refundedAmount: true },
       _count: true,
@@ -498,8 +519,8 @@ export async function getStatsSummary(range: StatsRange) {
   ]);
 
   const [previews, previewMoney] = await Promise.all([
-    getPaidPreviewStats(since),
-    getPaidPreviewMoney(since),
+    getPaidPreviewStats(since, until),
+    getPaidPreviewMoney(since, until),
   ]);
 
   // --- Revenue, per currency -----------------------------------------------
@@ -576,7 +597,9 @@ export async function getStatsSummary(range: StatsRange) {
   }
 
   return {
-    range,
+    // A custom window answers as "custom" and says which days it covered.
+    range: custom ? ("custom" as const) : range,
+    ...(custom && { from: custom.from, to: custom.to }),
 
     revenue,
     lifetime,
@@ -668,11 +691,14 @@ type TimeseriesRawRow = {
   previewFees: Prisma.Decimal | string | null;
 };
 
-export async function getStatsTimeseries(range: StatsRange) {
-  const { since, granularity } = resolveRange(range);
+export async function getStatsTimeseries(range: StatsRange, custom?: CustomRange) {
+  const { since, until, granularity } = resolveRange(range, custom);
 
   const sinceFilter = since
     ? Prisma.sql`AND o."createdAt" >= ${since}`
+    : Prisma.empty;
+  const untilFilter = until
+    ? Prisma.sql`AND o."createdAt" < ${until}`
     : Prisma.empty;
 
   // Branched on the validated enum, never interpolated from input. `date_trunc`
@@ -692,6 +718,9 @@ export async function getStatsTimeseries(range: StatsRange) {
   const previewSinceFilter = since
     ? Prisma.sql`AND p."paidAt" >= ${since}`
     : Prisma.empty;
+  const previewUntilFilter = until
+    ? Prisma.sql`AND p."paidAt" < ${until}`
+    : Prisma.empty;
   const rows = await prisma.$queryRaw<TimeseriesRawRow[]>(Prisma.sql`
     SELECT "bucket", "currency", SUM("orders")::int AS "orders", SUM("revenue") AS "revenue",
       SUM("previewFees") AS "previewFees"
@@ -709,6 +738,7 @@ export async function getStatsTimeseries(range: StatsRange) {
       WHERE ${revenueStatusFilter}
       AND o."refundedAmount" < o.amount
       ${sinceFilter}
+      ${untilFilter}
       UNION ALL
       SELECT
         to_char(
@@ -722,6 +752,7 @@ export async function getStatsTimeseries(range: StatsRange) {
       FROM paid_previews p
       WHERE p."paidAt" IS NOT NULL AND p.status::text <> 'REFUNDED'
       ${previewSinceFilter}
+      ${previewUntilFilter}
     ) AS money
     GROUP BY "bucket", "currency"
     ORDER BY "bucket" ASC
@@ -737,7 +768,7 @@ export async function getStatsTimeseries(range: StatsRange) {
   // for - an empty series is the honest answer, and the frontend renders its
   // "not enough data yet" state.
   if (rows.length === 0) {
-    return { range, granularity, points: [] };
+    return { range: custom ? ("custom" as const) : range, ...custom, granularity, points: [] };
   }
 
   const now = new Date();
@@ -748,7 +779,8 @@ export async function getStatsTimeseries(range: StatsRange) {
         // than paying for a separate MIN(createdAt) round trip. Rows are
         // already ordered ascending.
         enumerateMonthKeys(rows[0]!.bucket, now)
-      : enumerateDayKeys(since!, now);
+      : // A custom window ends on its own last day, not today.
+        enumerateDayKeys(since!, until ? new Date(until.getTime() - 1) : now);
 
   const currencies = [...new Set(rows.map((row) => row.currency))];
 
@@ -771,7 +803,7 @@ export async function getStatsTimeseries(range: StatsRange) {
     })
   );
 
-  return { range, granularity, points };
+  return { range: custom ? ("custom" as const) : range, ...custom, granularity, points };
 }
 
 // ============================================================
