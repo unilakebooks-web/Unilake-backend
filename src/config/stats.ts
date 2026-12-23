@@ -78,12 +78,19 @@ export const ALL_ORDER_STATUSES: OrderStatus[] = [
 // DATE RANGE
 // ============================================================
 //
-// Fixed presets rather than an arbitrary from/to pair: it keeps the query
-// surface to one validated enum, and there is no custom-range UI to feed it.
+// Fixed presets, plus an optional custom from/to pair (see below) for a season
+// or a campaign. Without from and to the presets behave exactly as before.
 export const STATS_RANGES = ["7d", "30d", "all"] as const;
 export type StatsRange = (typeof STATS_RANGES)[number];
 
 export const DEFAULT_STATS_RANGE: StatsRange = "30d";
+
+// A custom window is an IST calendar day `from` and `to`, both included, sent
+// together and taking the place of `range`. It is capped so one request cannot
+// ask the database to scan years of orders in one go, and `to` cannot be later
+// than today (IST) because there is nothing to count in the future. Always cut
+// into days, so a chart of the longest window has at most this many bars.
+export const MAX_CUSTOM_RANGE_DAYS = 366;
 
 // Day-resolution buckets stay readable up to ~90 points; all-time would grow
 // without bound, so it switches to months. The chosen unit travels back in the
