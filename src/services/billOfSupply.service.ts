@@ -24,6 +24,7 @@ import type { Prisma } from "../generated/prisma/client.js";
 import { SELLER_GSTIN } from "../config/seller.js";
 import { PREVIEW_INVOICE_PREFIX } from "../config/paidPreview.js";
 import { splitInclusiveTax } from "../utils/paidPreview.js";
+import { buildBillOfSupplyDownloadFilename } from "../utils/pdfFilename.js";
 
 const ASSETS_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -136,6 +137,7 @@ async function loadBillData(orderId: string) {
       billNumber: true,
       billIssuedAt: true,
       billBookTitle: true,
+      coverType: true,
       amount: true,
       listAmount: true,
       discountAmount: true,
@@ -404,7 +406,16 @@ export async function buildBillOfSupplyPdf(
 ): Promise<{ bytes: Uint8Array; fileName: string }> {
   const data = await loadBillData(orderId);
   const bytes = await renderBillOfSupplyPdf(data);
-  return { bytes, fileName: `${data.billNumber}.pdf` };
+  return {
+    bytes,
+    fileName: buildBillOfSupplyDownloadFilename({
+      billNumber: data.billNumber,
+      childName: data.orderSession.childName,
+      coverType: data.coverType,
+      comicTitle: billTitle(data),
+      orderId,
+    }),
+  };
 }
 
 export type BillData = Awaited<ReturnType<typeof loadBillData>>;

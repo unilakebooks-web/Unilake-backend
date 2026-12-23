@@ -22,6 +22,7 @@ import { closeFailedRefund, recordManualRefund, refundOrder } from "../services/
 import { listRefundAttention } from "../services/refundAttention.service.js";
 import { listPaidPreviewAttention } from "../services/paidPreview.service.js";
 import { buildBillOfSupplyPdf } from "../services/billOfSupply.service.js";
+import { buildAttachmentContentDisposition } from "../utils/pdfFilename.js";
 import { z } from "zod";
 import { maskEmail } from "../middlewares/staffActivityLog.js";
 import { changeOrderNotificationEmail } from "../services/orderNotificationEmail.service.js";
@@ -383,7 +384,7 @@ export const getBillOfSupplyHandler = asyncHandler(
     const { bytes, fileName } = await buildBillOfSupplyPdf(parseResult.data.orderId);
 
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
+    res.setHeader("Content-Disposition", buildAttachmentContentDisposition(fileName));
     // Customer name and address - never let a shared cache keep a copy.
     res.setHeader("Cache-Control", "no-store");
     res.status(200).send(Buffer.from(bytes));

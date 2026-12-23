@@ -80,6 +80,27 @@ export function buildPdfDownloadFilename(params: {
 }
 
 /**
+ * Download name for an order's Bill of Supply: the bill number, an underscore,
+ * then exactly the name the same order's print PDF downloads with, e.g.
+ * "BOS-26-00001_Aarav_Hardcover_The_Magic_Treehouse_3f6a1c2e.pdf". Sorting a
+ * folder of bills by name groups them by number, and the rest of the name ties
+ * each bill to its book file. The bill number itself is never changed.
+ *
+ * Every part of the book name is always present (cover label and serial are
+ * not optional), so there is no fallback case: a missing child name or a title
+ * made only of forbidden characters is simply left out, as in the book name.
+ */
+export function buildBillOfSupplyDownloadFilename(params: {
+  billNumber: string;
+  childName: string | null;
+  coverType: CoverType;
+  comicTitle: string;
+  orderId: string;
+}): string {
+  return `${cleanSegment(params.billNumber)}_${buildPdfDownloadFilename(params)}`;
+}
+
+/**
  * RFC 5987 value for `filename*`. encodeURIComponent leaves ' ( ) * ! alone,
  * but the RFC's attr-char set does not allow them, so they are encoded too.
  */
