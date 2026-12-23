@@ -402,6 +402,11 @@ model OrderSession {
   // routes that lead to payment refuse it. Set once when the sample is created, never changed.
   isSample Boolean @default(false)
 
+  // How many times the customer replaced the child photo AFTER paying (at most MAX_PHOTO_CHANGES_AFTER_PAYMENT).
+  // It is also the number of the current photo: pages made from an earlier photo carry a lower
+  // PageVersion.photoVersion and are no longer shown or printed.
+  photoChangesUsed Int @default(0)
+
   // Automatic data deletion (feature 6): set when the deletion of the private photo / of the
   // preview and page files STARTS (the claim), never cleared except by an admin release.
   photoDeletedAt DateTime?
@@ -485,6 +490,8 @@ model PageVersion {
   page   Page   @relation(fields: [pageId], references: [id])
 
   variantIndex Int     @default(0) // 0,1,2... up to 3-4 free / 8 paid
+  // The photo this page was made from: OrderSession.photoChangesUsed at the moment it was queued.
+  photoVersion Int     @default(0)
   seed         BigInt? // ComfyUI seed used, stored for reproducibility
 
   textStampedUrl  String? // Sharp output - artwork with text stamped, INPUT to ComfyUI

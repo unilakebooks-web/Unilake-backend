@@ -24,7 +24,12 @@ type CacheEntry = {
   lastAccessedAt: number;
 };
 
+// Keyed by the session AND the photo file: a customer who changes the photo after paying must never get the
+// earlier photo's bytes from a job of the same session that is still holding the entry.
 const cache = new Map<string, CacheEntry>();
+
+const cacheKey = (sessionId: string, photoKey: string) =>
+  `${sessionId}\n${photoKey}`;
 
 /**
  * Get the child photo for a session. First caller triggers the R2 download;
@@ -37,7 +42,8 @@ export async function acquirePhoto(
   sessionId: string,
   photoKey: string
 ): Promise<Buffer> {
-  const existing = cache.get(sessionId);
+  const entryKey = cacheKey(sessionId, photoKey);
+  const existing = cache.get(entryKey);
 
   if (existing) {
     existing.refCount++;
@@ -76,7 +82,7 @@ export async function acquirePhoto(
     refCount: 1,
     lastAccessedAt: Date.now(),
   };
-  cache.set(sessionId, entry);
+  cache.set(entryKey, entry);
 
   // If the download itself fails, evict immediately - a broken Promise sitting
   // in the cache would poison every future retry for this session.
@@ -85,7 +91,7 @@ export async function acquirePhoto(
       { sessionId, err },
       "photoCache: download failed, evicting entry"
     );
-    cache.delete(sessionId);
+    cache.delete(entryKey);
   });
 
   return bufferPromise;
@@ -97,15 +103,20 @@ export async function acquirePhoto(
  *
  * Safe to call even if the entry has already been evicted (no-op).
  */
-export function releasePhoto(sessionId: string): void {
-  const entry = cache.get(sessionId);
-  if (!entry) return; // already evicted, nothing to do
+export function releasePhoto(sessionId: string, photoKey?: string): void {
+  // Without the photo file the session's entry is found by its prefix (a session holds one at a time).
+  const entryKey =
+    photoKey !== undefined
+      ? cacheKey(sessionId, photoKey)
+      : [...cache.keys()].find((k) => k.startsWith(`${sessionId}\n`));
+  const entry = entryKey !== undefined ? cache.get(entryKey) : undefined;
+  if (!entryKey || !entry) return; // already evicted, nothing to do
 
   entry.refCount--;
   entry.lastAccessedAt = Date.now();
 
   if (entry.refCount <= 0) {
-    cache.delete(sessionId);
+    cache.delete(entryKey);
     logger.debug({ sessionId }, "photoCache: refCount hit 0, evicted");
   } else {
     logger.debug(
@@ -124,9 +135,10 @@ function sweepStaleEntries(): void {
   const now = Date.now();
   let evicted = 0;
 
-  for (const [sessionId, entry] of cache) {
+  for (const [entryKey, entry] of cache) {
+    const sessionId = entryKey.split("\n")[0];
     if (now - entry.lastAccessedAt > CACHE_TTL_MS) {
-      cache.delete(sessionId);
+      cache.delete(entryKey);
       evicted++;
       logger.warn(
         { sessionId, refCount: entry.refCount },
