@@ -307,8 +307,11 @@ describe("changePhotoAfterPayment: the change itself", () => {
       "redis down"
     );
 
+    const ids = prismaMock.pageVersion.createMany.mock.calls[0]![0].data.map(
+      (r: { id: string }) => r.id
+    );
     expect(prismaMock.pageVersion.deleteMany).toHaveBeenCalledWith({
-      where: { orderSessionId: "s1", photoVersion: 1 },
+      where: { id: { in: ids } },
     });
     const undo = prismaMock.orderSession.updateMany.mock.calls[1]![0];
     expect(undo.where).toMatchObject({
@@ -356,11 +359,8 @@ describe("createPhotoChangeUploadUrl", () => {
 });
 
 describe("regeneratePage after a photo change", () => {
-  function arrange(opts: {
-    photoChangesUsed: number;
-    total: number;
-    current: number;
-  }) {
+  // One total per page over all photos: 8 after payment plus 2 for each photo change.
+  function arrange(opts: { photoChangesUsed: number; total: number }) {
     prismaMock.orderSession.findUnique.mockResolvedValue({
       id: "s1",
       status: "PAID_PAGES_READY",
@@ -371,57 +371,192 @@ describe("regeneratePage after a photo change", () => {
       order: { status: "GENERATED", cancelRequestedAt: null },
       paidPreview: null,
     });
-    prismaMock.sessionPage.findMany.mockReset();
     (
       prismaMock as unknown as {
         sessionPage: { findFirst: ReturnType<typeof vi.fn> };
       }
-    ).sessionPage.findFirst = vi
-      .fn()
-      .mockResolvedValue({
-        page: { id: "p1", pageNumber: 5 },
-        isPreviewPage: true,
-      });
+    ).sessionPage.findFirst = vi.fn().mockResolvedValue({
+      page: { id: "p1", pageNumber: 5 },
+      isPreviewPage: true,
+    });
     prismaMock.order.findUnique.mockResolvedValue({ status: "GENERATED" });
-    prismaMock.pageVersion.count.mockImplementation(
-      async (args: { where: { photoVersion?: number } }) =>
-        args.where.photoVersion === undefined ? opts.total : opts.current
-    );
+    prismaMock.pageVersion.count.mockResolvedValue(opts.total);
     prismaMock.pageVersion.create.mockResolvedValue({
       id: "v1",
       variantIndex: opts.total,
     });
   }
 
-  it("counts only the pages of the current photo against the cap, and numbers the new page after all of them", async () => {
-    // 8 pages exist over two photos, 3 of them from the current photo: more tries are allowed.
-    arrange({ photoChangesUsed: 1, total: 8, current: 3 });
-    await regeneratePage("s1", 5);
-    expect(prismaMock.pageVersion.create.mock.calls[0]![0].data).toMatchObject({
-      variantIndex: 8,
-      photoVersion: 1,
+  it.each([
+    [0, 7, true],
+    [0, 8, false],
+    [1, 9, true],
+    [1, 10, false],
+    [2, 11, true],
+    [2, 12, false],
+    [3, 13, true],
+    [3, 14, false],
+  ])(
+    "with %i photo changes and %i variants made so far, a new try is allowed: %s",
+    async (used, total, allowed) => {
+      arrange({ photoChangesUsed: used, total });
+      if (allowed) {
+        await regeneratePage("s1", 5);
+        expect(
+          prismaMock.pageVersion.create.mock.calls[0]![0].data
+        ).toMatchObject({
+          variantIndex: total,
+          photoVersion: used,
+        });
+      } else {
+        await expect(regeneratePage("s1", 5)).rejects.toThrow(
+          `Maximum regenerations (${8 + 2 * used}) already reached for page 5`
+        );
+        expect(prismaMock.pageVersion.create).not.toHaveBeenCalled();
+      }
+    }
+  );
+
+  it("counts every page of the book, hidden ones included: the cost is the same whichever photo made it", async () => {
+    arrange({ photoChangesUsed: 1, total: 10 });
+    await expect(regeneratePage("s1", 5)).rejects.toBeInstanceOf(ConflictError);
+    // One count over all rows of the page, none narrowed to one photo.
+    expect(
+      prismaMock.pageVersion.count.mock.calls.every(
+        (c) => c[0].where.photoVersion === undefined
+      )
+    ).toBe(true);
+  });
+});
+
+describe("a further change after every new page failed", () => {
+  const failed = (over: Overrides = {}) =>
+    paidBook({ status: "FAILED", photoChangesUsed: 1, ...over });
+
+  beforeEach(() => {
+    prismaMock.orderSession.findUnique.mockResolvedValue(failed());
+    // No ready page of the current photo.
+    prismaMock.pageVersion.findFirst.mockImplementation(
+      async (args: { where: { status?: unknown } }) =>
+        args.where.status === "SD_READY" ? null : null
+    );
+  });
+
+  it("is allowed and does not use another change", async () => {
+    const result = await changePhotoAfterPayment("s1", "u1", NEW_KEY);
+
+    const update = prismaMock.orderSession.updateMany.mock.calls[0]![0];
+    expect(update.where).toMatchObject({
+      id: "s1",
+      status: "FAILED",
+      photoChangesUsed: 1,
+      order: { is: { status: "GENERATED", cancelRequestedAt: null } },
+    });
+    expect(update.data.status).toBe("GENERATING_PAID");
+    expect(update.data.photoChangesUsed).toBeUndefined();
+    // The new pages carry the same photo number, the earlier failed ones stay as they are.
+    const rows = prismaMock.pageVersion.createMany.mock.calls[0]![0].data;
+    expect(
+      rows.every((r: { photoVersion: number }) => r.photoVersion === 1)
+    ).toBe(true);
+    expect(rows.map((r: { variantIndex: number }) => r.variantIndex)).toEqual([
+      3, 8,
+    ]);
+    expect(result.photoChangesUsed).toBe(1);
+    expect(queueMock.addBulk).toHaveBeenCalledTimes(1);
+  });
+
+  it("is allowed even when all the changes are already used", async () => {
+    prismaMock.orderSession.findUnique.mockResolvedValue(
+      failed({ photoChangesUsed: MAX_PHOTO_CHANGES_AFTER_PAYMENT })
+    );
+    const result = await changePhotoAfterPayment("s1", "u1", NEW_KEY);
+    expect(result.photoChangesUsed).toBe(MAX_PHOTO_CHANGES_AFTER_PAYMENT);
+    expect(
+      prismaMock.orderSession.updateMany.mock.calls[0]![0].data.photoChangesUsed
+    ).toBeUndefined();
+  });
+
+  it("is race safe: if another call already moved the book, nothing is written or queued", async () => {
+    prismaMock.orderSession.updateMany.mockResolvedValue({ count: 0 });
+    await expect(
+      changePhotoAfterPayment("s1", "u1", NEW_KEY)
+    ).rejects.toBeInstanceOf(ConflictError);
+    expect(prismaMock.pageVersion.createMany).not.toHaveBeenCalled();
+    expect(queueMock.addBulk).not.toHaveBeenCalled();
+  });
+
+  it("undoes only its own rows and keeps the book FAILED when the queue fails", async () => {
+    queueMock.addBulk.mockRejectedValue(new Error("redis down"));
+    await expect(changePhotoAfterPayment("s1", "u1", NEW_KEY)).rejects.toThrow(
+      "redis down"
+    );
+    const ids = prismaMock.pageVersion.createMany.mock.calls[0]![0].data.map(
+      (r: { id: string }) => r.id
+    );
+    expect(prismaMock.pageVersion.deleteMany).toHaveBeenCalledWith({
+      where: { id: { in: ids } },
+    });
+    const undo = prismaMock.orderSession.updateMany.mock.calls[1]![0];
+    expect(undo.where).toMatchObject({
+      status: "GENERATING_PAID",
+      photoChangesUsed: 1,
+    });
+    expect(undo.data).toMatchObject({
+      status: "FAILED",
+      photoChangesUsed: 1,
+      bestPhotoUrl: OLD_KEY,
     });
   });
 
-  it("still stops at the cap for the current photo", async () => {
-    arrange({ photoChangesUsed: 1, total: 12, current: 8 });
-    await expect(regeneratePage("s1", 5)).rejects.toThrow(
-      /Maximum regenerations/
+  it("is refused when a page of the current photo is ready (the book is not failed then)", async () => {
+    prismaMock.pageVersion.findFirst.mockImplementation(
+      async (args: { where: { status?: unknown } }) =>
+        args.where.status === "SD_READY" ? { id: "ready" } : null
     );
-    expect(prismaMock.pageVersion.create).not.toHaveBeenCalled();
+    await expect(changePhotoAfterPayment("s1", "u1", NEW_KEY)).rejects.toThrow(
+      /contact us/
+    );
+    expect(prismaMock.orderSession.updateMany).not.toHaveBeenCalled();
   });
 
-  it("is unchanged for a book whose photo was never changed", async () => {
-    arrange({ photoChangesUsed: 0, total: 8, current: 8 });
-    await expect(regeneratePage("s1", 5)).rejects.toThrow(
-      /Maximum regenerations/
+  it.each([
+    ["a book whose photo was never changed", { photoChangesUsed: 0 }, {}],
+    ["an order that is not GENERATED", {}, { status: "PAID" }],
+  ])("is refused for %s", async (_name, sessionOver, orderOver) => {
+    prismaMock.orderSession.findUnique.mockResolvedValue(
+      failed(sessionOver as Overrides)
     );
-    arrange({ photoChangesUsed: 0, total: 2, current: 2 });
-    await regeneratePage("s1", 5);
-    expect(prismaMock.pageVersion.create.mock.calls[0]![0].data).toMatchObject({
-      variantIndex: 2,
-      photoVersion: 0,
+    prismaMock.orderSession.findUnique.mockResolvedValue({
+      ...failed(sessionOver as Overrides),
+      order: { status: "GENERATED", cancelRequestedAt: null, ...orderOver },
     });
+    await expect(
+      changePhotoAfterPayment("s1", "u1", NEW_KEY)
+    ).rejects.toBeInstanceOf(ConflictError);
+    expect(prismaMock.orderSession.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("is still refused for a cancelled order or a deleted photo", async () => {
+    prismaMock.orderSession.findUnique.mockResolvedValue(failed({}));
+    prismaMock.orderSession.findUnique.mockResolvedValue({
+      ...failed(),
+      order: { status: "GENERATED", cancelRequestedAt: new Date() },
+    });
+    await expect(changePhotoAfterPayment("s1", "u1", NEW_KEY)).rejects.toThrow(
+      /cancelled/
+    );
+    prismaMock.orderSession.findUnique.mockResolvedValue(
+      failed({ photoDeletedAt: new Date() })
+    );
+    await expect(changePhotoAfterPayment("s1", "u1", NEW_KEY)).rejects.toThrow(
+      /deleted/
+    );
+  });
+
+  it("gives an upload address in that state too", async () => {
+    const result = await createPhotoChangeUploadUrl("s1", "u1", "jpg");
+    expect(result.uploadUrl).toBe("https://upload.example/x");
   });
 });
 

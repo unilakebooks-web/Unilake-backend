@@ -15,6 +15,8 @@ export const MAX_VARIANTS_AFTER_PAYMENT = 8;
 // Each change makes every page of the book again, at our image cost.
 // ⚠️ The frontend shows the number it is sent in the book reply (photoChanges.max), so it carries no copy.
 export const MAX_PHOTO_CHANGES_AFTER_PAYMENT = 3;
+// Tries per page over ALL photos of the book are MAX_VARIANTS_AFTER_PAYMENT plus this much for each photo change used.
+export const PHOTO_CHANGE_EXTRA_TRIES = 2;
 
 // Per-page generation tunables. Bounds are safe ranges for the Lightning LoRA
 // (which is trained for CFG=1 and 2–6 steps). Going outside these can produce

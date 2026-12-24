@@ -243,7 +243,11 @@ async function markFinishedBooks(now: Date, deadline: number, counts: Counts) {
       status: "GENERATING_PAID",
       isSample: false,
       updatedAt: { lt: new Date(now.getTime() - GENERATING_CHECK_AFTER_MINUTES * 60_000) },
-      order: { is: { status: "PAID", cancelRequestedAt: null } },
+      // A book made again after a photo change keeps its order at GENERATED (it was ready before).
+      OR: [
+        { order: { is: { status: "PAID", cancelRequestedAt: null } } },
+        { photoChangesUsed: { gt: 0 }, order: { is: { status: "GENERATED", cancelRequestedAt: null } } },
+      ],
     },
     select: { id: true },
     orderBy: { updatedAt: "asc" },

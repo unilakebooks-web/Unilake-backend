@@ -57,20 +57,44 @@ export async function attentionWhere(
     case "bookFailed":
       // Paid, but every paid page failed, or the session was left at the preview
       // stage. The order page's page restart repairs it (utils/pageRecovery.ts).
+      // The second line is a book made again after a photo change whose new pages all failed: its order
+      // stays GENERATED.
       return {
-        status: "PAID",
-        paidAfterDeletionAt: null,
-        orderSession: {
-          status: { in: ["FAILED", "PREVIEW_READY", "GENERATING_PREVIEW"] },
-        },
+        OR: [
+          {
+            status: "PAID",
+            paidAfterDeletionAt: null,
+            orderSession: {
+              status: { in: ["FAILED", "PREVIEW_READY", "GENERATING_PREVIEW"] },
+            },
+          },
+          {
+            status: "GENERATED",
+            paidAfterDeletionAt: null,
+            orderSession: { status: "FAILED", photoChangesUsed: { gt: 0 } },
+          },
+        ],
       };
     case "generationStuck":
       return {
-        status: "PAID",
-        orderSession: {
-          status: "GENERATING_PAID",
-          updatedAt: { lt: minutesAgo(GENERATION_STUCK_HOURS * 60) },
-        },
+        OR: [
+          {
+            status: "PAID",
+            orderSession: {
+              status: "GENERATING_PAID",
+              updatedAt: { lt: minutesAgo(GENERATION_STUCK_HOURS * 60) },
+            },
+          },
+          // Made again after a photo change: the order stays GENERATED.
+          {
+            status: "GENERATED",
+            orderSession: {
+              status: "GENERATING_PAID",
+              photoChangesUsed: { gt: 0 },
+              updatedAt: { lt: minutesAgo(GENERATION_STUCK_HOURS * 60) },
+            },
+          },
+        ],
       };
     case "pdfFailed":
       return {
