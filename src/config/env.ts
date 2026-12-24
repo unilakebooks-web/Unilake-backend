@@ -161,13 +161,20 @@ export const config = {
     .filter(Boolean),
 };
 
-// A short secret is only warned about for now (name and length, never the value); a later release makes it a hard stop.
+// A short secret is warned about (name and length, never the value) and, in production, stops the server at start-up like a missing
+// variable. A release that cannot start never takes traffic, so the running version keeps serving until the secret is fixed.
 for (const { name, length } of shortSecrets({
   RAZORPAY_WEBHOOK_SECRET: process.env.RAZORPAY_WEBHOOK_SECRET,
   SHIPROCKET_WEBHOOK_TOKEN: process.env.SHIPROCKET_WEBHOOK_TOKEN,
   BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET,
 })) {
   console.warn(
-    `WARNING: ${name} is only ${length} characters long; use at least ${MIN_SECRET_LENGTH} random characters. A later release will refuse to start with a shorter one.`
+    `WARNING: ${name} is only ${length} characters long; use at least ${MIN_SECRET_LENGTH} random characters.`
   );
+  if (process.env.NODE_ENV === "production") {
+    console.error(
+      `🚨 FATAL ERROR: ${name} is shorter than ${MIN_SECRET_LENGTH} characters`
+    );
+    process.exit(1);
+  }
 }
