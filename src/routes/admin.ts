@@ -316,6 +316,7 @@ import {
 } from "../controllers/stats.controller.js";
 import { getFunnelStatsHandler } from "../controllers/funnel.controller.js";
 import { getFunnelPagesHandler } from "../controllers/funnelPages.controller.js";
+import { getReaderStopsHandler } from "../controllers/readerStats.controller.js";
 import { listRevenueRecordsHandler } from "../controllers/revenueRecords.controller.js";
 import {
   listAdminUsersHandler,
@@ -393,6 +394,7 @@ router.get("/stats/timeseries", getStatsTimeseriesHandler); // chart series, IST
 router.get("/stats/content-health", getContentHealthHandler); // storefront config state, no range
 router.get("/stats/funnel", getFunnelStatsHandler); // books started and how far they got
 router.get("/stats/funnel/pages", getFunnelPagesHandler); // one comic, page by page: how many books made each page
+router.get("/stats/funnel/readers", getReaderStopsHandler); // one comic, page by page: how many times readers looked at each page
 router.get("/stats/records", listRevenueRecordsHandler); // the records behind book and paid preview revenue and refunds
 
 // comic routes
