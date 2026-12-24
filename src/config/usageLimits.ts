@@ -30,6 +30,9 @@ export const USAGE_LIMITS = {
   contactForm: { max: 10, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
   // The newsletter signup form: one or two a day from a person, a shared network may send a few more.
   newsletterForm: { max: 10, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+  // The browser's reports about the website's content policy: a page that breaks the policy can send a handful at
+  // once, and one visitor opens a few pages in an hour.
+  cspReport: { max: 120, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
 } as const;
 
 export type UsageLimitName = keyof typeof USAGE_LIMITS;
@@ -77,6 +80,18 @@ export const FORM_DAILY_WINDOW_SECONDS = 24 * 60 * 60;
 // contact details plus a pasted message can send in under 3 seconds, and that
 // real customer must not be dropped. An instant script is still caught.
 export const FORM_MIN_FILL_MILLISECONDS = 1000;
+
+// ============================================================
+// CONTENT POLICY REPORTS
+// ============================================================
+//
+// The same violation (directive, blocked host, page) is logged at most this many times an hour over all
+// visitors, and no more than the daily cap in total (always on), so a broken page or a flood fills the log
+// with a few lines, not thousands. The report still gets its normal answer; the extra ones are just not logged.
+export const CSP_REPORT_SAME_MAX_PER_HOUR = 5;
+export const CSP_REPORT_SAME_WINDOW_SECONDS = 60 * 60;
+export const CSP_REPORT_DAILY_CAP = 2000;
+export const CSP_REPORT_DAILY_WINDOW_SECONDS = 24 * 60 * 60;
 
 // ============================================================
 // WORDING
