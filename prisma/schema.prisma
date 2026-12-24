@@ -144,6 +144,7 @@ model Comic {
   orderSessions OrderSession[]
   facts         ComicFact[]
   couponComics  CouponComic[]
+  readerPageViews ReaderPageView[]
 
   metaTitle       String?
   metaDescription String?
@@ -2063,4 +2064,18 @@ model PreviewInvoiceCounter {
   updatedAt     DateTime @updatedAt
 
   @@map("preview_invoice_counters")
+}
+
+// How many times each page of a book was looked at by a reader, per day (India time). A bare count: it holds no
+// visitor, session, address or time of day, so nothing in it can be traced back to a person. Written only when
+// READER_STATS_ON is "on" (services/readerStats.service.ts).
+model ReaderPageView {
+  comicId    String
+  comic      Comic    @relation(fields: [comicId], references: [id], onDelete: Cascade)
+  pageNumber Int
+  day        DateTime @db.Date
+  count      Int      @default(0)
+
+  @@id([comicId, pageNumber, day])
+  @@map("reader_page_views")
 }

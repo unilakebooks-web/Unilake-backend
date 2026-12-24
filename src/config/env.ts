@@ -118,6 +118,9 @@ export const config = {
   // Leave it off until the address the server reads from the proxy has been checked to be the visitor's own; otherwise every
   // visitor would share one counter. Anything else means off.
   usageLimitIpEnabled: process.env.USAGE_LIMIT_IP === "on",
+  // Optional. "on" counts, per book page and day, how many times a reader looked at it (services/readerStats.service.ts). Nothing
+  // about the reader is stored. Anything else means off: the route answers and counts nothing.
+  readerStatsEnabled: process.env.READER_STATS_ON === "on",
   // Optional. "on" limits how often one visitor address can open the live progress connection (websocket/wsServer.ts).
   // Leave it off until the address the server reads from the proxy has been checked to be the visitor's own; otherwise every
   // visitor would share one counter. Anything else means off.
