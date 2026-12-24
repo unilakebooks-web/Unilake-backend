@@ -1,4 +1,6 @@
 import { Router } from "express";
+import express from "express";
+import type { NextFunction, Request, Response } from "express";
 import { 
   getPublicComicsHandler, 
   getPublicComicDetailsHandler 
@@ -61,6 +63,11 @@ import {
 } from "../controllers/newsletter.controller.js";
 import { subscribeSchema } from "../validators/newsletter.schema.js";
 import { validateBodyReadable } from "../middlewares/validateBodyReadable.js";
+import { reportPageViewHandler } from "../controllers/readerStats.controller.js";
+import { readerPageViewSchema } from "../validators/readerStats.schema.js";
+import { readerStatsDailyCap, readerStatsSwitch } from "../middlewares/guardReaderStats.js";
+import { receiveCspReportHandler } from "../controllers/cspReport.controller.js";
+import { TooManyRequestsError } from "../utils/errors.js";
 const router = Router();
 
 // This will give the public comic
@@ -177,9 +184,29 @@ router.post("/email/unsubscribe/:token", applyUnsubscribeHandler);
 
 // newsletter signup (double opt-in): the form only asks for a confirmation mail and always answers the same; GET describes the
 // confirm link, POST confirms. The click route is the redirect behind every button in a campaign mail.
+// An anonymous count of one page looked at: comic and page number only, nothing about the reader. Answers 204 and counts nothing while READER_STATS_ON is off.
+router.post("/reader-stats/page-view", readerStatsSwitch, limitUsage("readerStats"), validateBody(readerPageViewSchema), readerStatsDailyCap, reportPageViewHandler);
 router.post("/newsletter/subscribe", validateBodyReadable(subscribeSchema), guardForm("newsletterForm"), subscribeHandler);
 router.get("/newsletter/confirm/:token", describeConfirmationHandler);
 router.post("/newsletter/confirm/:token", confirmSubscriptionHandler);
 router.get("/email/click/:token", clickRedirectHandler);
+
+// content policy reports: the browser posts here when the site's policy would block something (the page sends them
+// without cookies, so no sign-in applies). The two report types are not plain JSON, so the body is read here with a small
+// size cap. A refused, too large or unreadable report gets the same empty answer as an accepted one, and nothing is logged for it.
+router.post(
+  "/csp-report",
+  limitUsage("cspReport"),
+  express.json({ type: ["application/csp-report", "application/reports+json", "application/json"], limit: "8kb" }),
+  receiveCspReportHandler,
+  (err: unknown, _req: Request, res: Response, next: NextFunction) => {
+    const bodyMistake = ["entity.parse.failed", "entity.too.large"].includes((err as { type?: string }).type ?? "");
+    if (err instanceof TooManyRequestsError || bodyMistake) {
+      res.status(204).end();
+      return;
+    }
+    next(err);
+  }
+);
 
 export default router;

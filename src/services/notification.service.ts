@@ -322,7 +322,7 @@ function renderSentToPrintBody(args: BodyArgs): string {
   return `
     <p>Hi,</p>
     <p>You hit print, and we went straight to work!</p>
-    <p>${escapeHtml(Kids(args.childName))} book is officially in the printing queue. It takes our team about 2 to 3 days to print, bind, and quality-check the physical book to make sure the colors pop and the cover looks perfect.</p>
+    <p>${escapeHtml(Kids(args.childName))} book is officially in the printing queue. It takes our team a couple of days to print, bind, and quality-check the physical book to make sure the colors pop and the cover looks perfect, and it should reach you in about 7 to 8 working days from today.</p>
     <p>We'll send you one more update with a tracking link the moment it leaves our facility.</p>
     ${renderSignOff("Cheers,")}
   `.trim();

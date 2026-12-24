@@ -118,6 +118,9 @@ export const config = {
   // Leave it off until the address the server reads from the proxy has been checked to be the visitor's own; otherwise every
   // visitor would share one counter. Anything else means off.
   usageLimitIpEnabled: process.env.USAGE_LIMIT_IP === "on",
+  // Optional. "on" counts, per book page and day, how many times a reader looked at it (services/readerStats.service.ts). Nothing
+  // about the reader is stored. Anything else means off: the route answers and counts nothing.
+  readerStatsEnabled: process.env.READER_STATS_ON === "on",
   // Optional. "on" limits how often one visitor address can open the live progress connection (websocket/wsServer.ts).
   // Leave it off until the address the server reads from the proxy has been checked to be the visitor's own; otherwise every
   // visitor would share one counter. Anything else means off.
@@ -161,13 +164,20 @@ export const config = {
     .filter(Boolean),
 };
 
-// A short secret is only warned about for now (name and length, never the value); a later release makes it a hard stop.
+// A short secret is warned about (name and length, never the value) and, in production, stops the server at start-up like a missing
+// variable. A release that cannot start never takes traffic, so the running version keeps serving until the secret is fixed.
 for (const { name, length } of shortSecrets({
   RAZORPAY_WEBHOOK_SECRET: process.env.RAZORPAY_WEBHOOK_SECRET,
   SHIPROCKET_WEBHOOK_TOKEN: process.env.SHIPROCKET_WEBHOOK_TOKEN,
   BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET,
 })) {
   console.warn(
-    `WARNING: ${name} is only ${length} characters long; use at least ${MIN_SECRET_LENGTH} random characters. A later release will refuse to start with a shorter one.`
+    `WARNING: ${name} is only ${length} characters long; use at least ${MIN_SECRET_LENGTH} random characters.`
   );
+  if (process.env.NODE_ENV === "production") {
+    console.error(
+      `🚨 FATAL ERROR: ${name} is shorter than ${MIN_SECRET_LENGTH} characters`
+    );
+    process.exit(1);
+  }
 }

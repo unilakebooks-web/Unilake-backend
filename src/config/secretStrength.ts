@@ -1,9 +1,7 @@
 // How long the secrets that guard payment and courier notifications and sign-in should be.
 //
-// No provider publishes a minimum, so this is our own rule. For now a short secret only
-// produces a warning at start-up: stopping the server on an existing short secret would stop
-// a release from becoming healthy. Once the secrets are confirmed or rotated, the warning
-// becomes a hard stop (exit at start-up, as for a missing variable).
+// No provider publishes a minimum, so this is our own rule. A short secret is warned about at start-up
+// and, in production, stops the server from starting like a missing variable.
 export const MIN_SECRET_LENGTH = 32;
 
 export interface ShortSecret {
