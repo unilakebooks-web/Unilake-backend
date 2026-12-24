@@ -279,12 +279,14 @@ import {
   deleteGoogleReviewHandler,
   getAllGoogleReviewsHandler,
   getGoogleReviewUploadUrlHandler,
+  reorderGoogleReviewsHandler,
   toggleGoogleReviewStatusHandler,
   updateGoogleReviewHandler,
 } from "../controllers/googleReview.controller.js";
 import {
   createGoogleReviewSchema,
   getGoogleReviewUploadUrlSchema,
+  reorderGoogleReviewsSchema,
   updateGoogleReviewSchema,
 } from "../validators/googleReview.schema.js";
 import {
@@ -610,6 +612,12 @@ router.post(
   "/google-reviews",
   validateBody(createGoogleReviewSchema),
   createGoogleReviewHandler
+);
+// /reorder stays ABOVE /:id, or "reorder" would be taken for a review id.
+router.patch(
+  "/google-reviews/reorder",
+  validateBody(reorderGoogleReviewsSchema),
+  reorderGoogleReviewsHandler
 );
 router.patch(
   "/google-reviews/:id",

@@ -5,8 +5,10 @@ import {
   createGoogleReview,
   deleteGoogleReview,
   getActiveGoogleReviews,
+  getActiveGoogleReviewsForComic,
   getAllGoogleReviews,
   getGoogleReviewUploadUrl,
+  reorderGoogleReviews,
   toggleGoogleReviewStatus,
   updateGoogleReview,
 } from "../services/googleReview.service.js";
@@ -31,6 +33,13 @@ export const updateGoogleReviewHandler = asyncHandler(
     const { id } = req.params;
     const review = await updateGoogleReview(id as string, req.body);
     sendSuccess(res, 200, review);
+  }
+);
+
+export const reorderGoogleReviewsHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const reviews = await reorderGoogleReviews(req.body.orderedIds);
+    sendSuccess(res, 200, reviews);
   }
 );
 
@@ -60,6 +69,22 @@ export const getAllGoogleReviewsHandler = asyncHandler(
 export const getActiveGoogleReviewsHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const reviews = await publicCache.get("google-reviews", getActiveGoogleReviews);
+    allowShortBrowserCache(res);
+    sendSuccess(res, 200, reviews);
+  }
+);
+
+// The cache key comes from the visitor, so anything that is not a book id is answered without keeping an entry.
+const COMIC_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const getComicGoogleReviewsHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const comicId = String(req.params.comicId ?? "").toLowerCase();
+    const reviews = COMIC_ID.test(comicId)
+      ? await publicCache.get(`comic-reviews:${comicId}`, () =>
+          getActiveGoogleReviewsForComic(comicId)
+        )
+      : [];
     allowShortBrowserCache(res);
     sendSuccess(res, 200, reviews);
   }
