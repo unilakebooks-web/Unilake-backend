@@ -102,6 +102,7 @@ export const MASTER_ROUTES: string[] = [
   "POST /google-reviews/upload-url",
   "GET /google-reviews",
   "POST /google-reviews",
+  "PATCH /google-reviews/reorder",
   "PATCH /google-reviews/:id",
   "PATCH /google-reviews/:id/status",
   "DELETE /google-reviews/:id",

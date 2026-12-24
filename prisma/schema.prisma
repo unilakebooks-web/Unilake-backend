@@ -160,6 +160,7 @@ model Comic {
   coverThumbnailAlts String[] @default([])
   slugHistory        ComicSlugHistory[]
   blogComics         BlogComic[]
+  googleReviewComics GoogleReviewComic[]
 
   isBestseller Boolean @default(false)
 
@@ -1245,12 +1246,32 @@ model GoogleReview {
   imageUrl   String // required, R2 public URL
   imageAlt   String?
 
-  isActive  Boolean  @default(true)
+  isActive Boolean @default(true)
+
+  // Website order of the reviews, ascending, ties newest first. Renumbered 0..N-1
+  // by the admin's reorder; a new review keeps the default 0, so it shows first.
+  sortOrder Int @default(0)
+
+  // The books this review is shown under, besides the lists every page shows.
+  comics GoogleReviewComic[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([isActive, createdAt])
   @@map("google_reviews")
+}
+
+// A review the admin picked for one book: it shows on that book's page.
+model GoogleReviewComic {
+  googleReviewId String
+  googleReview   GoogleReview @relation(fields: [googleReviewId], references: [id], onDelete: Cascade)
+  comicId        String
+  comic          Comic        @relation(fields: [comicId], references: [id], onDelete: Cascade)
+
+  @@id([googleReviewId, comicId])
+  @@index([comicId])
+  @@map("google_review_comics")
 }
 
 enum ComicFactPlacement {

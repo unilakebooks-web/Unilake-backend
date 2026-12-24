@@ -22,12 +22,21 @@ const ratingSchema = z
   .min(1, "Rating must be at least 1 star")
   .max(5, "Rating cannot be more than 5 stars");
 
+// The books a review is picked for. On an update, omitted = keep the current books, [] = none.
+const comicIdsSchema = z
+  .array(z.string().uuid())
+  .max(200, "Too many books chosen")
+  .refine((ids) => new Set(ids).size === ids.length, {
+    message: "comicIds cannot contain duplicates",
+  });
+
 export const createGoogleReviewSchema = z.object({
   customerName: z.string().trim().min(1, "Customer name is required"),
   rating: ratingSchema,
   reviewText: z.string().trim().min(1, "Review text is required"),
   imageKey: z.string().min(1, "Image is required"),
   imageAlt: altText,
+  comicIds: comicIdsSchema.optional(),
 });
 
 export const updateGoogleReviewSchema = z
@@ -45,10 +54,21 @@ export const updateGoogleReviewSchema = z
     // image; a key = replace it. There is no way to remove it.
     imageKey: z.string().min(1).optional(),
     imageAlt: altText,
+    comicIds: comicIdsSchema.optional(),
   })
   .refine((data) => Object.values(data).some((v) => v !== undefined), {
     message: "At least one field must be provided to update",
   });
+
+// Every review, in the new order (copy of reorderCustomerReviewsSchema).
+export const reorderGoogleReviewsSchema = z.object({
+  orderedIds: z
+    .array(z.string().uuid())
+    .min(1, "orderedIds cannot be empty")
+    .refine((ids) => new Set(ids).size === ids.length, {
+      message: "orderedIds cannot contain duplicates",
+    }),
+});
 
 export type CreateGoogleReviewInput = z.infer<typeof createGoogleReviewSchema>;
 export type UpdateGoogleReviewInput = z.infer<typeof updateGoogleReviewSchema>;
