@@ -36,7 +36,8 @@ describe("stuck order categories", () => {
   });
 
   it("paid but the book failed or went back to the preview stage", async () => {
-    expect(await attentionWhere("bookFailed", NOW)).toEqual({
+    const where = await attentionWhere("bookFailed", NOW);
+    expect(where.OR?.[0]).toEqual({
       status: "PAID",
       paidAfterDeletionAt: null,
       orderSession: {
@@ -45,11 +46,34 @@ describe("stuck order categories", () => {
     });
   });
 
+  it("a book made again after a photo change whose pages all failed is also listed (order stays GENERATED)", async () => {
+    const where = await attentionWhere("bookFailed", NOW);
+    expect(where.OR?.[1]).toEqual({
+      status: "GENERATED",
+      paidAfterDeletionAt: null,
+      orderSession: { status: "FAILED", photoChangesUsed: { gt: 0 } },
+    });
+  });
+
   it("generation stuck: paid pages still generating after six hours", async () => {
-    expect(await attentionWhere("generationStuck", NOW)).toEqual({
+    const where = await attentionWhere("generationStuck", NOW);
+    expect(where.OR?.[0]).toEqual({
       status: "PAID",
       orderSession: {
         status: "GENERATING_PAID",
+        updatedAt: { lt: ago(360) },
+      },
+    });
+  });
+
+  it("generation stuck also covers a book made again after a photo change (order stays GENERATED), and only that", async () => {
+    const where = await attentionWhere("generationStuck", NOW);
+    expect(where.OR).toHaveLength(2);
+    expect(where.OR?.[1]).toEqual({
+      status: "GENERATED",
+      orderSession: {
+        status: "GENERATING_PAID",
+        photoChangesUsed: { gt: 0 },
         updatedAt: { lt: ago(360) },
       },
     });
