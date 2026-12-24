@@ -120,6 +120,8 @@ export const IGNORED_URL_COLUMNS: Record<string, string> = {
   "Page.artworkFileName": "a file name shown to the admin, not a key",
   "Page.maskFileName": "a file name shown to the admin, not a key",
   "GoogleReview.imageAlt": "alt text, not a key",
+  "BuyOptionCard.imageUrl":
+    "a picture uploaded on its own under buy-options/, never a comic's file",
   "TeamMember.linkedinUrl": "a link to another site",
   "TeamMember.instagramUrl": "a link to another site",
   "TeamMember.twitterUrl": "a link to another site",

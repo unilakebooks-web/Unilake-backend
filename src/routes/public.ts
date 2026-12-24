@@ -32,6 +32,7 @@ import { getPublicSitePageHandler } from "../controllers/sitePage.controller.js"
 import { getPublicPageSeoHandler } from "../controllers/pageSeo.controller.js";
 import { getActiveGoogleReviewsHandler } from "../controllers/googleReview.controller.js";
 import { getPublicSiteSettingHandler } from "../controllers/siteSetting.controller.js";
+import { getPublicBuyOptionsHandler } from "../controllers/buyOption.controller.js";
 import {
   createShareHandler,
   getShareStateHandler,
@@ -149,6 +150,9 @@ router.get("/page-seo", getPublicPageSeoHandler);
 // site settings - brand + contact details. Consumed by /contact AND the
 // Footer, so this is hit on every page load; returns null until first saved.
 router.get("/site-settings", getPublicSiteSettingHandler);
+
+// buy options - the picture and wording of the three cards in the Buy window; only what the admin saved.
+router.get("/buy-options", getPublicBuyOptionsHandler);
 
 
 // feedback - anonymous book suggestions from the homepage block. No contact

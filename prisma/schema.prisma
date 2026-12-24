@@ -1230,6 +1230,29 @@ model SiteSetting {
 }
 
 // ============================================================
+// BUY OPTIONS (the three cards in the Buy window of the preview page)
+// ============================================================
+
+// Which card. The prices are never stored here: the window reads them from the price and preview settings.
+enum BuyOptionKey {
+  PAID_PREVIEW
+  SOFTCOVER
+  HARDCOVER
+}
+
+// What the admin changed on one card. No row, or an empty column, means the window shows its built-in picture and
+// wording, so a fresh install looks right with nothing saved.
+model BuyOptionCard {
+  key       BuyOptionKey @id
+  title     String?
+  text      String?      @db.Text
+  imageUrl  String?
+  updatedAt DateTime     @updatedAt
+
+  @@map("buy_option_cards")
+}
+
+// ============================================================
 // GOOGLE REVIEWS (homepage "Excellent On Google" section)
 // ============================================================
 

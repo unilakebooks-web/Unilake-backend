@@ -275,6 +275,15 @@ import { updateSenderSchema } from "../validators/sender.schema.js";
 import { validateBodyReadable } from "../middlewares/validateBodyReadable.js";
 import { updateSiteSettingSchema } from "../validators/siteSetting.schema.js";
 import {
+  getBuyOptionUploadUrlSchema,
+  updateBuyOptionSchema,
+} from "../validators/buyOption.schema.js";
+import {
+  getAdminBuyOptionsHandler,
+  getBuyOptionUploadUrlHandler,
+  updateBuyOptionHandler,
+} from "../controllers/buyOption.controller.js";
+import {
   createGoogleReviewHandler,
   deleteGoogleReviewHandler,
   getAllGoogleReviewsHandler,
@@ -813,6 +822,19 @@ router.patch(
   "/site-settings",
   validateBody(updateSiteSettingSchema),
   updateSiteSettingHandler
+);
+
+// BUY OPTIONS (picture and wording of the three cards in the Buy window)
+router.get("/buy-options", getAdminBuyOptionsHandler);
+router.post(
+  "/buy-options/upload-url",
+  validateBody(getBuyOptionUploadUrlSchema),
+  getBuyOptionUploadUrlHandler
+);
+router.put(
+  "/buy-options/:key",
+  validateBody(updateBuyOptionSchema),
+  updateBuyOptionHandler
 );
 
 // REMINDER EMAILS (settings are a singleton; status is read-only)
