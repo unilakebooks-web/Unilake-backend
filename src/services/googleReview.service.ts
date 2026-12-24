@@ -3,10 +3,25 @@ import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { getPublicUrl, getSignedUploadUrl, deleteFile } from "../lib/r2.js";
 import { config } from "../config/env.js";
-import { NotFoundError } from "../utils/errors.js";
+import { ConflictError, NotFoundError, ValidationError } from "../utils/errors.js";
 import { optimiseNewUpload, saveOptimised } from "./imageUpload.service.js";
 
 const UPLOAD_EXPIRY_SECONDS = 30 * 60;
+
+// Admin order first; a new review has sortOrder 0 and is the newest, so it leads.
+const GOOGLE_REVIEW_ORDER_BY = [
+  { sortOrder: "asc" as const },
+  { createdAt: "desc" as const },
+];
+
+/** A review can only be picked for books that exist; a stale or made-up id is refused up front, not as a database error. */
+async function assertComicsExist(comicIds: string[]) {
+  if (comicIds.length === 0) return;
+  const found = await prisma.comic.count({ where: { id: { in: comicIds } } });
+  if (found !== comicIds.length) {
+    throw new ValidationError("One of the chosen books no longer exists");
+  }
+}
 
 /** Public URL -> R2 key. Same derivation used by teamMember/customerReview. */
 function keyFromPublicUrl(url: string): string {
@@ -39,7 +54,9 @@ export async function createGoogleReview(data: {
   reviewText: string;
   imageKey: string;
   imageAlt?: string | null;
+  comicIds?: string[];
 }) {
+  await assertComicsExist(data.comicIds ?? []);
   const image = await optimiseNewUpload(data.imageKey, "google-reviews");
   const review = await saveOptimised(image, prisma.googleReview.create({
     data: {
@@ -48,6 +65,9 @@ export async function createGoogleReview(data: {
       reviewText: data.reviewText,
       imageUrl: getPublicUrl(image?.key ?? data.imageKey),
       ...(data.imageAlt !== undefined && { imageAlt: data.imageAlt }),
+      ...(data.comicIds?.length && {
+        comics: { create: data.comicIds.map((comicId) => ({ comicId })) },
+      }),
     },
   }));
 
@@ -67,6 +87,7 @@ export async function updateGoogleReview(
     reviewText?: string;
     imageKey?: string;
     imageAlt?: string | null;
+    comicIds?: string[];
   }
 ) {
   const existing = await prisma.googleReview.findUnique({ where: { id } });
@@ -83,6 +104,15 @@ export async function updateGoogleReview(
   if (data.rating !== undefined) updateData.rating = data.rating;
   if (data.reviewText !== undefined) updateData.reviewText = data.reviewText;
   if (data.imageAlt !== undefined) updateData.imageAlt = data.imageAlt;
+
+  // The books list replaces the old one as a whole, in the same write as the other fields.
+  if (data.comicIds !== undefined) {
+    await assertComicsExist(data.comicIds);
+    updateData.comics = {
+      deleteMany: {},
+      create: data.comicIds.map((comicId) => ({ comicId })),
+    };
+  }
 
   // Image: omitted = keep, a key = replace. There is no clear case - the
   // column is NOT NULL, which is why the validator refuses null here.
@@ -176,17 +206,72 @@ export async function deleteGoogleReview(id: string) {
   }
 }
 
-/** Admin list - no isActive filter, the admin needs to see hidden rows too. */
+/** Admin list - no isActive filter, the admin needs to see hidden rows too. Each row carries the ids of the books it is picked for. */
 export async function getAllGoogleReviews() {
-  return prisma.googleReview.findMany({
-    orderBy: { createdAt: "desc" },
+  const reviews = await prisma.googleReview.findMany({
+    orderBy: GOOGLE_REVIEW_ORDER_BY,
+    include: { comics: { select: { comicId: true } } },
   });
+  return reviews.map(({ comics, ...review }) => ({
+    ...review,
+    comicIds: comics.map((c) => c.comicId),
+  }));
 }
 
-/** Public list - active only, newest first. Backed by @@index([isActive, createdAt]). */
+/** Public list - active only, in the admin's order (newest first among equals). Backed by @@index([isActive, createdAt]). */
 export async function getActiveGoogleReviews() {
   return prisma.googleReview.findMany({
     where: { isActive: true },
-    orderBy: { createdAt: "desc" },
+    orderBy: GOOGLE_REVIEW_ORDER_BY,
   });
+}
+
+/** The active reviews the admin picked for one book, in the same order as the full list. */
+export async function getActiveGoogleReviewsForComic(comicId: string) {
+  return prisma.googleReview.findMany({
+    where: { isActive: true, comics: { some: { comicId } } },
+    orderBy: GOOGLE_REVIEW_ORDER_BY,
+  });
+}
+
+export async function reorderGoogleReviews(orderedIds: string[]) {
+  // The admin table shows every review, hidden ones too, so the list must be the
+  // complete one. If another admin added or removed a review since the page
+  // loaded, refuse and let the admin reload (same as reorderCustomerReviews).
+  const existing = await prisma.googleReview.findMany({
+    where: { id: { in: orderedIds } },
+    select: { id: true },
+  });
+  const total = await prisma.googleReview.count();
+
+  if (existing.length !== orderedIds.length || total !== orderedIds.length) {
+    logger.warn(
+      { expected: total, received: orderedIds.length },
+      "Google review reorder refused: the list is not the current list"
+    );
+    throw new ConflictError(
+      "The review list has changed since you opened it. Reload and try again."
+    );
+  }
+
+  try {
+    await prisma.$transaction(
+      orderedIds.map((id, index) =>
+        prisma.googleReview.update({ where: { id }, data: { sortOrder: index } })
+      )
+    );
+  } catch (err) {
+    // P2025: a review was deleted between the check above and the write. The
+    // transaction rolled back, so answer the same 409.
+    if ((err as { code?: string }).code === "P2025") {
+      throw new ConflictError(
+        "The review list has changed since you opened it. Reload and try again."
+      );
+    }
+    throw err;
+  }
+
+  logger.info({ orderedIds }, "Google reviews reordered");
+
+  return getAllGoogleReviews();
 }

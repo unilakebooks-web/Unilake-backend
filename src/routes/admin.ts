@@ -275,16 +275,27 @@ import { updateSenderSchema } from "../validators/sender.schema.js";
 import { validateBodyReadable } from "../middlewares/validateBodyReadable.js";
 import { updateSiteSettingSchema } from "../validators/siteSetting.schema.js";
 import {
+  getBuyOptionUploadUrlSchema,
+  updateBuyOptionSchema,
+} from "../validators/buyOption.schema.js";
+import {
+  getAdminBuyOptionsHandler,
+  getBuyOptionUploadUrlHandler,
+  updateBuyOptionHandler,
+} from "../controllers/buyOption.controller.js";
+import {
   createGoogleReviewHandler,
   deleteGoogleReviewHandler,
   getAllGoogleReviewsHandler,
   getGoogleReviewUploadUrlHandler,
+  reorderGoogleReviewsHandler,
   toggleGoogleReviewStatusHandler,
   updateGoogleReviewHandler,
 } from "../controllers/googleReview.controller.js";
 import {
   createGoogleReviewSchema,
   getGoogleReviewUploadUrlSchema,
+  reorderGoogleReviewsSchema,
   updateGoogleReviewSchema,
 } from "../validators/googleReview.schema.js";
 import {
@@ -304,6 +315,8 @@ import {
   getStatsTimeseriesHandler,
 } from "../controllers/stats.controller.js";
 import { getFunnelStatsHandler } from "../controllers/funnel.controller.js";
+import { getFunnelPagesHandler } from "../controllers/funnelPages.controller.js";
+import { listRevenueRecordsHandler } from "../controllers/revenueRecords.controller.js";
 import {
   listAdminUsersHandler,
   updateUserRoleHandler,
@@ -379,6 +392,8 @@ router.get("/stats/summary", getStatsSummaryHandler); // KPIs + pipeline + triag
 router.get("/stats/timeseries", getStatsTimeseriesHandler); // chart series, IST buckets, zero-filled
 router.get("/stats/content-health", getContentHealthHandler); // storefront config state, no range
 router.get("/stats/funnel", getFunnelStatsHandler); // books started and how far they got
+router.get("/stats/funnel/pages", getFunnelPagesHandler); // one comic, page by page: how many books made each page
+router.get("/stats/records", listRevenueRecordsHandler); // the records behind book and paid preview revenue and refunds
 
 // comic routes
 router.get("/comics", getAdminComicsHandler); // get the comic rotues
@@ -611,6 +626,12 @@ router.post(
   validateBody(createGoogleReviewSchema),
   createGoogleReviewHandler
 );
+// /reorder stays ABOVE /:id, or "reorder" would be taken for a review id.
+router.patch(
+  "/google-reviews/reorder",
+  validateBody(reorderGoogleReviewsSchema),
+  reorderGoogleReviewsHandler
+);
 router.patch(
   "/google-reviews/:id",
   validateBody(updateGoogleReviewSchema),
@@ -813,6 +834,19 @@ router.patch(
   "/site-settings",
   validateBody(updateSiteSettingSchema),
   updateSiteSettingHandler
+);
+
+// BUY OPTIONS (picture and wording of the three cards in the Buy window)
+router.get("/buy-options", getAdminBuyOptionsHandler);
+router.post(
+  "/buy-options/upload-url",
+  validateBody(getBuyOptionUploadUrlSchema),
+  getBuyOptionUploadUrlHandler
+);
+router.put(
+  "/buy-options/:key",
+  validateBody(updateBuyOptionSchema),
+  updateBuyOptionHandler
 );
 
 // REMINDER EMAILS (settings are a singleton; status is read-only)

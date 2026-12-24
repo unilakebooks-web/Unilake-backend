@@ -53,7 +53,7 @@ export type UserGeneratedCover = GeneratedCover & {
  * are simply absent from the map; the client falls back to the marketing
  * thumbnail.
  */
-async function getUserGeneratedCovers(
+export async function getUserGeneratedCovers(
   sessionIds: string[]
 ): Promise<Map<string, UserGeneratedCover>> {
   const covers = new Map<string, UserGeneratedCover>();
