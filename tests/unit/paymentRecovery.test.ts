@@ -345,6 +345,21 @@ describe("books whose pages all finished", () => {
     expect(m.notifyReady).toHaveBeenCalledTimes(1);
   });
 
+  it("also looks at a book made again after a photo change, whose order stays GENERATED, and only then", async () => {
+    let asked: { where: Record<string, unknown> } | undefined;
+    m.sessionFindMany.mockImplementation(async (q: { where: { status: string } }) => {
+      if (q.where.status === "GENERATING_PAID") asked = q as unknown as typeof asked;
+      return [];
+    });
+    await sweepPaymentRecovery(NOW);
+    expect(asked?.where.OR).toEqual([
+      { order: { is: { status: "PAID", cancelRequestedAt: null } } },
+      { photoChangesUsed: { gt: 0 }, order: { is: { status: "GENERATED", cancelRequestedAt: null } } },
+    ]);
+    // The old single condition is gone from the top level: the two lines above are the whole rule.
+    expect(asked?.where.order).toBeUndefined();
+  });
+
   it("does nothing while a page is still being made", async () => {
     m.sessionFindMany.mockImplementation(async (q: { where: { status: string } }) =>
       q.where.status === "GENERATING_PAID" ? [{ id: "s5" }] : []

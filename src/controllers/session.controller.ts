@@ -10,6 +10,8 @@ import {
   triggerGeneration,
   regeneratePage,
   attachUserToSession,
+  createPhotoChangeUploadUrl,
+  changePhotoAfterPayment,
 } from "../services/session.service.js";
 import { regeneratePageParamsSchema } from "../validators/regenerate.schema.js";
 import { ValidationError } from "../utils/errors.js";
@@ -183,6 +185,39 @@ export const sendToPrintHandler = asyncHandler(
 
     const result = await sendToPrint(params.data.sessionId, userId, body.data);
 
+    sendSuccess(res, 200, result);
+  }
+);
+// Changing the photo of a paid book. Mounted under /api/user, so req.user is always set (owner checked in the service).
+export const createPhotoChangeUploadUrlHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const { sessionId } = req.params;
+    if (!sessionId || typeof sessionId !== "string") {
+      throw new ValidationError("sessionId param is required");
+    }
+
+    const { fileExtension } = req.body;
+    const result = await createPhotoChangeUploadUrl(
+      sessionId,
+      req.user!.id,
+      fileExtension
+    );
+
+    sendSuccess(res, 200, result);
+  }
+);
+
+export const changePhotoHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const { sessionId } = req.params;
+    if (!sessionId || typeof sessionId !== "string") {
+      throw new ValidationError("sessionId param is required");
+    }
+
+    const { key } = req.body;
+    const result = await changePhotoAfterPayment(sessionId, req.user!.id, key);
+
+    res.setHeader("Cache-Control", "no-store");
     sendSuccess(res, 200, result);
   }
 );

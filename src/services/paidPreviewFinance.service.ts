@@ -96,8 +96,12 @@ const emptyBuckets = (): PreviewMoneyBuckets => ({
  * counting after the purchase was bought again): fees are grouped by value (and, for taxable ones, by state and rate) so that the
  * tax of each purchase is worked out once per group exactly as the invoice does it.
  */
-export async function getPaidPreviewMoney(since: Date | null) {
-  const inRange = since ? Prisma.sql`d >= ${since}` : Prisma.sql`TRUE`;
+export async function getPaidPreviewMoney(since: Date | null, until: Date | null = null) {
+  const inRange = since
+    ? until
+      ? Prisma.sql`d >= ${since} AND d < ${until}`
+      : Prisma.sql`d >= ${since}`
+    : Prisma.sql`TRUE`;
   const [rows, held] = await Promise.all([
     prisma.$queryRaw<MoneyRawRow[]>(Prisma.sql`
       SELECT bucket, fee, "hasGstin", rate, state,

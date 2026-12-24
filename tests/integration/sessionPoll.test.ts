@@ -89,7 +89,16 @@ describe("getOrderSessionId", () => {
         }
       });
       const expected = golden[name]!;
-      const asJson = (value: unknown) => JSON.parse(JSON.stringify(value));
+      // The photo change fields were added after the answers above were taken. They only add to the
+      // answer, so they are left out here and everything that was in the answer must still match.
+      const asJson = (value: unknown) => {
+        const copy = JSON.parse(JSON.stringify(value)) as Record<string, unknown>;
+        delete copy.photoChanges;
+        if (Array.isArray(copy.pages)) {
+          for (const page of copy.pages as Record<string, unknown>[]) delete page.earlierPhotoVariants;
+        }
+        return copy;
+      };
 
       expect(asJson(result)).toEqual(expected.raw);
       if (!("error" in (result as object))) {

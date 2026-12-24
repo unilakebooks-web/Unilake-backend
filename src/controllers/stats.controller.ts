@@ -18,10 +18,12 @@ import { statsRangeQuerySchema } from "../validators/stats.schema.js";
 // the mount point in app.ts (Master only). No guard belongs in this file.
 
 // GET /api/admin/stats/summary?range=7d|30d|all
+// GET /api/admin/stats/summary?from=YYYY-MM-DD&to=YYYY-MM-DD
 //
 // KPIs, the live pipeline snapshot, needs-attention counts, top comics and the
 // most recent orders. `range` affects money and volume only - status counts and
-// triage numbers are always current.
+// triage numbers are always current. A from/to pair (IST days, both included)
+// replaces `range`.
 
 export const getStatsSummaryHandler = asyncHandler(
   async (req: Request, res: Response) => {
@@ -32,13 +34,15 @@ export const getStatsSummaryHandler = asyncHandler(
       );
     }
 
-    const summary = await getStatsSummary(parseResult.data.range);
+    const { range, from, to } = parseResult.data;
+    const summary = await getStatsSummary(range, from && to ? { from, to } : undefined);
 
     sendSuccess(res, 200, summary);
   }
 );
 
 // GET /api/admin/stats/timeseries?range=7d|30d|all
+// GET /api/admin/stats/timeseries?from=YYYY-MM-DD&to=YYYY-MM-DD
 //
 // Orders and revenue bucketed on IST day boundaries (or months for all-time).
 // Buckets are zero-filled, so the series always spans the full range.
@@ -52,7 +56,8 @@ export const getStatsTimeseriesHandler = asyncHandler(
       );
     }
 
-    const timeseries = await getStatsTimeseries(parseResult.data.range);
+    const { range, from, to } = parseResult.data;
+    const timeseries = await getStatsTimeseries(range, from && to ? { from, to } : undefined);
 
     sendSuccess(res, 200, timeseries);
   }

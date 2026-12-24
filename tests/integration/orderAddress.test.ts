@@ -1461,7 +1461,9 @@ describe.skipIf(!hasPdftotext)(
       expect(after).toContain("Karnataka"); // Place of Supply follows the state
       expect(after).not.toContain("Old Name");
       expect(after).not.toContain("1 Old Street");
-      expect(afterBill.fileName).toBe(`${billNumber}.pdf`);
+      // The download name starts with the bill number and then carries the book PDF name.
+      expect(afterBill.fileName.startsWith(`${billNumber}_`)).toBe(true);
+      expect(afterBill.fileName.endsWith(".pdf")).toBe(true);
       expect(after).toContain(billNumber);
       expect(after).toContain("999.00"); // the amount did not move
       expect(after).toContain("16/11/2026"); // the issue date did not move

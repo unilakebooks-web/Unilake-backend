@@ -14,6 +14,7 @@ import type {
   UpdateSessionInput,
 } from "../validators/session.schema.js";
 import { Prisma } from "../generated/prisma/client.js";
+import { randomUUID } from "node:crypto";
 import { PDFDocument } from "pdf-lib";
 import sharp from "sharp";
 import { downloadFileToBuffer, getKeyFromPublicUrl,  uploadFile, getSignedUploadUrl, deleteFile, getObjectInfo, readObjectHead } from "../lib/r2.js";
@@ -29,6 +30,8 @@ import { QueueTimeoutError, withinLimit } from "../utils/queueWait.js";
 import {
   MAX_VARIANTS_BEFORE_PAYMENT,
   MAX_VARIANTS_AFTER_PAYMENT,
+  MAX_PHOTO_CHANGES_AFTER_PAYMENT,
+  PHOTO_CHANGE_EXTRA_TRIES,
 } from "../config/generation.js";
 import { pdfCompilationQueue } from "../jobs/queues.js";
 import type { SendToPrintInput } from "../validators/sendToPrint.schema.js";
@@ -659,6 +662,7 @@ export const getOrderSessionId = async (sessionId: string) => {
           retryCount: true,
           isSelected: true,
           errorMessage: true,
+          photoVersion: true,
         },
       },
     },
@@ -690,7 +694,17 @@ export const getOrderSessionId = async (sessionId: string) => {
     ...row.page,
     isPreviewPage: row.isPreviewPage,
   }));
-  const pageVersions = session.pageVersions;
+  // Pages made from an earlier photo (the customer changed the photo after paying) are no longer shown, but
+  // they still count against the tries of their page, so the number per page is sent for the "tries left" text.
+  const pageVersions = session.pageVersions.filter(
+    (pv) => pv.photoVersion === session.photoChangesUsed
+  );
+  const earlierPhotoVariants = new Map<string, number>();
+  for (const pv of session.pageVersions) {
+    if (pv.photoVersion !== session.photoChangesUsed) {
+      earlierPhotoVariants.set(pv.pageId, (earlierPhotoVariants.get(pv.pageId) ?? 0) + 1);
+    }
+  }
 
   const preview = await getSessionPreviewView(session, pageVersions);
 
@@ -737,6 +751,8 @@ export const getOrderSessionId = async (sessionId: string) => {
       isPreviewPage: page.isPreviewPage,
       isPaidPreview: preview.unlockedPageIds.has(page.id),
       hasFace: page.hasFace,
+      // ⚠️ Shown by the frontend (app/types/session.ts): pages of this page made from an earlier photo.
+      earlierPhotoVariants: earlierPhotoVariants.get(page.id) ?? 0,
       // Null until the admin attaches artwork - clients must fall back rather
       // than assume a URL is present.
       artworkUrl: page.artworkUrl,
@@ -797,6 +813,12 @@ export const getOrderSessionId = async (sessionId: string) => {
     paidAfterDeletion: !!session.order?.paidAfterDeletionAt,
     comic: session.comic,
     pages,
+    // ⚠️ Shown by the frontend (app/types/session.ts): the photo changes a paid book has used, and the most it may use.
+    photoChanges: {
+      used: session.photoChangesUsed,
+      max: MAX_PHOTO_CHANGES_AFTER_PAYMENT,
+      extraTries: session.photoChangesUsed * PHOTO_CHANGE_EXTRA_TRIES,
+    },
     coupon: couponSummary(session.order),
     // ⚠️ Both are shown by the frontend (app/types/paidPreview.ts).
     paidPreview: preview.paidPreview,
@@ -1225,7 +1247,8 @@ async function isFailedAfterPayment(session: {
     where: { orderSessionId: session.id },
     select: { status: true },
   });
-  return order?.status === "PAID";
+  // GENERATED: a book whose pages were all made again with a new photo and every one failed.
+  return order?.status === "PAID" || order?.status === "GENERATED";
 }
 
 export async function regeneratePage(sessionId: string, pageNumber: number) {
@@ -1329,9 +1352,22 @@ export async function regeneratePage(sessionId: string, pageNumber: number) {
       where: { orderSessionId: sessionId, pageId: page.id },
     });
 
-    if (existingVariantCount >= cap) {
+    // The photo this page is made from is fixed when it is queued. The cap is ONE total per page over all photos
+    // of the book (every page is paid image work, whichever photo it was made from): the usual cap plus
+    // PHOTO_CHANGE_EXTRA_TRIES for each photo change, so each change leaves room for a try on the new photo. The
+    // new page gets the next free variant number, which is unique over all photos of the book.
+    const photoVersion =
+      (
+        await tx.orderSession.findUnique({
+          where: { id: sessionId },
+          select: { photoChangesUsed: true },
+        })
+      )?.photoChangesUsed ?? 0;
+    const totalCap = cap + PHOTO_CHANGE_EXTRA_TRIES * photoVersion;
+
+    if (existingVariantCount >= totalCap) {
       throw new ConflictError(
-        `Maximum regenerations (${cap}) already reached for page ${pageNumber}`
+        `Maximum regenerations (${totalCap}) already reached for page ${pageNumber}`
       );
     }
 
@@ -1340,6 +1376,7 @@ export async function regeneratePage(sessionId: string, pageNumber: number) {
         orderSessionId: sessionId,
         pageId: page.id,
         variantIndex: existingVariantCount,
+        photoVersion,
         status: "QUEUED",
       },
     });
@@ -1584,9 +1621,23 @@ export async function maybeMarkPaidReady(
   // Paid pages = this session's frozen pages NOT flagged as preview. Same
   // list enqueuePaidGenerationJobs uses - counting the comic's live pages
   // instead would stall the session forever the moment the admin added one.
+  //
+  // After a photo change every page of the book is made again, so then the free pages count too, and only the
+  // pages made from the current photo do.
+  const photoVersion =
+    (
+      await prisma.orderSession.findUnique({
+        where: { id: orderSessionId },
+        select: { photoChangesUsed: true },
+      })
+    )?.photoChangesUsed ?? 0;
+
   const paidPageIds = (
     await prisma.sessionPage.findMany({
-      where: { orderSessionId, isPreviewPage: false },
+      where: {
+        orderSessionId,
+        ...(photoVersion === 0 ? { isPreviewPage: false } : {}),
+      },
       select: { pageId: true },
     })
   ).map((row) => row.pageId);
@@ -1606,6 +1657,7 @@ export async function maybeMarkPaidReady(
       orderSessionId,
       pageId: { in: paidPageIds },
       status: { notIn: ["SD_READY", "FAILED"] },
+      photoVersion,
     },
     select: { id: true },
   });
@@ -1620,6 +1672,7 @@ export async function maybeMarkPaidReady(
       orderSessionId,
       status: { in: ["SD_READY", "FAILED"] },
       pageId: { in: paidPageIds },
+      photoVersion,
     },
     select: { pageId: true, status: true },
   });
@@ -1673,6 +1726,372 @@ export async function maybeMarkPaidReady(
   if (!flipped) return "not-done";
 
   return anySuccess ? "ready" : "failed";
+}
+
+// ============================================================================
+// CHANGING THE PHOTO AFTER PAYMENT
+// ============================================================================
+
+/**
+ * A customer who has paid may replace the child photo up to MAX_PHOTO_CHANGES_AFTER_PAYMENT times, until the
+ * book is sent to print. Every change makes every page of the book again from the new photo (free for the
+ * customer, paid for by us at the image service), so a change is counted only once it has really started.
+ *
+ * The pages made from an earlier photo stay in the database (they carry a lower `photoVersion`) but are no
+ * longer shown, selected or printed. `OrderSession.photoChangesUsed` is both the counter and the number of
+ * the current photo.
+ *
+ * Only the owner may do this (the book link alone is not enough, unlike the first photo), and only while the
+ * session is PAID_PAGES_READY: the pages are ready, nothing is being made and nothing has been printed.
+ */
+
+// Shown to the customer: they name no status, field or id.
+const PHOTO_CHANGE_MESSAGES = {
+  notPaid: "The photo can be changed here once the book is paid for. Before that, use Upload Another Photo.",
+  stillMaking: "Your pages are still being made. You can change the photo once they are ready.",
+  sentToPrint: "This book has been sent to print, so its photo can no longer be changed.",
+  cancelled: "This order was cancelled, so its photo cannot be changed.",
+  usedUp: `You have used all ${MAX_PHOTO_CHANGES_AFTER_PAYMENT} photo changes for this book.`,
+  inFlight: "A page is still being made. Please wait until it is ready, then change the photo.",
+  contact: "This book's photo cannot be changed right now. Please contact us.",
+  moved: "Your book changed while the photo was being sent. Please reload the page and try again.",
+  samePhoto: "This is the photo the book is already made from. Please choose a different photo.",
+} as const;
+
+type PhotoChangeSession = Awaited<ReturnType<typeof loadSessionForPhotoChange>>;
+
+async function loadSessionForPhotoChange(sessionId: string, userId: string) {
+  const session = await prisma.orderSession.findUnique({
+    where: { id: sessionId },
+    include: { order: { select: { status: true, cancelRequestedAt: true } } },
+  });
+
+  if (!session) {
+    throw new NotFoundError("OrderSession not found");
+  }
+
+  if (session.isSample) {
+    throw new ConflictError(SAMPLE_REFUSAL_MESSAGE);
+  }
+
+  // Ownership: mirrors sendToPrint. An anonymous session has no owner and cannot be a paid book.
+  if (!session.userId || session.userId !== userId) {
+    throw new ForbiddenError(
+      "You do not have permission to change the photo of this book"
+    );
+  }
+
+  return session;
+}
+
+/**
+ * A photo change that ended with every new page failed leaves the book FAILED with its order still GENERATED
+ * (the pages of the earlier photo are hidden). The customer may then try again with another photo, and that
+ * try is not counted: the change that already failed was.
+ */
+async function isRetryAfterFailedRemake(session: PhotoChangeSession): Promise<boolean> {
+  if (
+    session.status !== "FAILED" ||
+    session.order?.status !== "GENERATED" ||
+    session.photoChangesUsed < 1
+  ) {
+    return false;
+  }
+  const ready = await prisma.pageVersion.findFirst({
+    where: {
+      orderSessionId: session.id,
+      photoVersion: session.photoChangesUsed,
+      status: "SD_READY",
+    },
+    select: { id: true },
+  });
+  return ready === null;
+}
+
+/** Throws the customer-facing reason when this book's photo cannot be changed right now. */
+function assertPhotoChangeAllowed(
+  session: PhotoChangeSession,
+  retryAfterFailedRemake = false
+): void {
+  if (isCancelLocked(session.order)) {
+    throw new ConflictError(PHOTO_CHANGE_MESSAGES.cancelled);
+  }
+
+  if (session.filesDeletedAt || session.photoDeletedAt) {
+    throw new ConflictError(
+      "The photo of this book was deleted for your privacy, so it cannot be changed. Please contact us."
+    );
+  }
+
+  if (retryAfterFailedRemake) return;
+
+  if (session.status === "PAID" || session.status === "GENERATING_PAID") {
+    throw new ConflictError(PHOTO_CHANGE_MESSAGES.stillMaking);
+  }
+
+  if (session.status !== "PAID_PAGES_READY") {
+    // Printing, shipped or done: the print file is made (or being made), nothing may change.
+    if (FIELDS_LOCKED_STATUSES.includes(session.status)) {
+      throw new ConflictError(PHOTO_CHANGE_MESSAGES.sentToPrint);
+    }
+    // A paid book whose pages all failed, or a book that is not paid at all.
+    throw new ConflictError(
+      session.order && session.order.status !== "CREATED"
+        ? PHOTO_CHANGE_MESSAGES.contact
+        : PHOTO_CHANGE_MESSAGES.notPaid
+    );
+  }
+
+  if (session.order?.status !== "GENERATED") {
+    throw new ConflictError(PHOTO_CHANGE_MESSAGES.contact);
+  }
+
+  if (session.photoChangesUsed >= MAX_PHOTO_CHANGES_AFTER_PAYMENT) {
+    throw new ConflictError(PHOTO_CHANGE_MESSAGES.usedUp);
+  }
+}
+
+/** A signed upload address for the new photo. Same file rules as the first photo, but owner only. */
+export async function createPhotoChangeUploadUrl(
+  sessionId: string,
+  userId: string,
+  fileExtension: "jpg" | "jpeg" | "png" | "webp"
+) {
+  const session = await loadSessionForPhotoChange(sessionId, userId);
+  assertPhotoChangeAllowed(session, await isRetryAfterFailedRemake(session));
+
+  const uploadLimit = await hitLimit(
+    "upload-url-session",
+    sessionId,
+    MAX_UPLOAD_URLS_PER_SESSION,
+    UPLOAD_URL_SESSION_WINDOW_SECONDS
+  );
+  if (!uploadLimit.allowed) {
+    throw new TooManyRequestsError(
+      TOO_MANY_REQUESTS_MESSAGE,
+      uploadLimit.retryAfterSeconds
+    );
+  }
+
+  const key = `sessions/${sessionId}/photo-${Date.now()}.${fileExtension}`;
+  const uploadUrl = await getSignedUploadUrl(
+    "private",
+    key,
+    EXTENSION_TO_CONTENT_TYPE[fileExtension],
+    PHOTO_UPLOAD_EXPIRY_SECONDS
+  );
+
+  return { uploadUrl, key };
+}
+
+/**
+ * Replace the photo of a paid book and make every page again from it.
+ *
+ * Order of work, and why:
+ *  1. Check who, which state and how many changes are left.
+ *  2. Check the uploaded file (it is deleted if refused), exactly as for the first photo.
+ *  3. ONE transaction, database only: flip PAID_PAGES_READY to GENERATING_PAID with the new photo and the
+ *     counter one higher, in a single status-guarded update, and write one new page row per page of the
+ *     book with the new photo number. If a send to print, a cancel or another change got there first the
+ *     update matches nothing, the whole transaction ends and nothing is counted.
+ *  4. Only after the commit, queue the jobs (no Redis inside a transaction). If that fails the change is
+ *     undone, so a change is counted only when it really started.
+ *  5. The old photo file is deleted: no page will be made from it again.
+ */
+export async function changePhotoAfterPayment(
+  sessionId: string,
+  userId: string,
+  key: string
+) {
+  const session = await loadSessionForPhotoChange(sessionId, userId);
+  const isRetry = await isRetryAfterFailedRemake(session);
+  assertPhotoChangeAllowed(session, isRetry);
+
+  // Same key checks as confirmSessionPhoto.
+  if (!key.startsWith(`sessions/${sessionId}/`)) {
+    logger.warn(
+      { sessionId, key },
+      "changePhotoAfterPayment: rejected key from outside this session's folder"
+    );
+    throw new ValidationError("The provided key does not belong to this session.");
+  }
+  if (key.includes("..") || key.includes("//") || key.includes("\\")) {
+    throw new ValidationError("The provided key is not valid.");
+  }
+  if (key.length > 300 || /[\u0000-\u001f]/.test(key)) {
+    throw new ValidationError("The provided key is not valid.");
+  }
+  if (key === session.bestPhotoUrl) {
+    throw new ValidationError(PHOTO_CHANGE_MESSAGES.samePhoto);
+  }
+
+  const refusePhoto = async (message: string): Promise<never> => {
+    try {
+      await deleteFile("private", key);
+    } catch (error) {
+      logger.warn({ sessionId, key, err: error }, "changePhotoAfterPayment: could not delete a refused photo");
+    }
+    throw new ValidationError(message);
+  };
+
+  const info = await getObjectInfo("private", key);
+  if (!info) {
+    throw new ValidationError("The photo was not uploaded. Please try again.");
+  }
+  if (info.contentLength > MAX_PHOTO_BYTES) {
+    return refusePhoto("The photo is too large. Please choose a smaller photo.");
+  }
+  if (info.contentLength < MIN_PHOTO_BYTES) {
+    return refusePhoto("The photo could not be read. Please choose another photo.");
+  }
+  const head = await readObjectHead("private", key, PHOTO_SIGNATURE_BYTES);
+  const detectedKind = detectPhotoKind(head);
+  if (!detectedKind || detectedKind !== photoKindFromKey(key)) {
+    return refusePhoto("Please upload a JPG, PNG or WebP photo.");
+  }
+
+  // A page being made now (the customer's own try again) would run against the new photo, or the old one
+  // from the worker's memory. The change waits until nothing is in flight.
+  const inFlight = await prisma.pageVersion.findFirst({
+    where: {
+      orderSessionId: sessionId,
+      status: { notIn: ["SD_READY", "FAILED"] },
+    },
+    select: { id: true },
+  });
+  if (inFlight) {
+    throw new ConflictError(PHOTO_CHANGE_MESSAGES.inFlight);
+  }
+
+  const previousPhotoChanges = session.photoChangesUsed;
+  // A retry after a failed remake keeps the same photo number and is not counted again.
+  const newPhotoVersion = isRetry ? previousPhotoChanges : previousPhotoChanges + 1;
+  const previousBestPhotoUrl = session.bestPhotoUrl;
+  const previousRawPhotoUrls = session.rawPhotoUrls;
+
+  const rows = await prisma.$transaction(async (tx) => {
+    const { count } = await tx.orderSession.updateMany({
+      where: {
+        id: sessionId,
+        status: isRetry ? "FAILED" : "PAID_PAGES_READY",
+        // Equal, not "less than": the value this call read and checked. Two changes at once cannot both match.
+        photoChangesUsed: previousPhotoChanges,
+        filesDeletedAt: null,
+        photoDeletedAt: null,
+        order: { is: { status: "GENERATED", cancelRequestedAt: null } },
+      },
+      data: {
+        bestPhotoUrl: key,
+        rawPhotoUrls: [key],
+        status: "GENERATING_PAID",
+        ...(isRetry ? {} : { photoChangesUsed: { increment: 1 } }),
+      },
+    });
+
+    if (count === 0) {
+      throw new ConflictError(PHOTO_CHANGE_MESSAGES.moved);
+    }
+
+    // One new row per page of THIS book (its frozen page list), numbered after the highest variant of that page.
+    const bookPages = await tx.sessionPage.findMany({
+      where: { orderSessionId: sessionId },
+      select: { pageId: true, page: { select: { pageNumber: true } } },
+    });
+    const highest = await tx.pageVersion.groupBy({
+      by: ["pageId"],
+      where: { orderSessionId: sessionId },
+      _max: { variantIndex: true },
+    });
+    const highestByPage = new Map(
+      highest.map((row) => [row.pageId, row._max.variantIndex ?? -1])
+    );
+
+    const made = bookPages.map((row) => ({
+      id: randomUUID(),
+      pageId: row.pageId,
+      pageNumber: row.page.pageNumber,
+      variantIndex: (highestByPage.get(row.pageId) ?? -1) + 1,
+    }));
+
+    await tx.pageVersion.createMany({
+      data: made.map((row) => ({
+        id: row.id,
+        orderSessionId: sessionId,
+        pageId: row.pageId,
+        variantIndex: row.variantIndex,
+        photoVersion: newPhotoVersion,
+        status: "QUEUED" as const,
+      })),
+    });
+
+    return made;
+  });
+
+  try {
+    await addPageJobs(
+      rows.map((row) => ({ pageVersionId: row.id, pageNumber: row.pageNumber }))
+    );
+  } catch (err) {
+    // Nothing was queued (or the queue did not answer): put the book back as it was, the change is not counted.
+    // The new rows are removed whatever their state, so a job that lands later finds nothing to do.
+    logger.error(
+      { sessionId, err },
+      "changePhotoAfterPayment: could not queue the pages, undoing the change"
+    );
+    try {
+      await prisma.$transaction([
+        prisma.pageVersion.deleteMany({
+          where: { id: { in: rows.map((row) => row.id) } },
+        }),
+        prisma.orderSession.updateMany({
+          where: {
+            id: sessionId,
+            status: "GENERATING_PAID",
+            photoChangesUsed: newPhotoVersion,
+          },
+          data: {
+            bestPhotoUrl: previousBestPhotoUrl,
+            rawPhotoUrls: previousRawPhotoUrls,
+            status: isRetry ? "FAILED" : "PAID_PAGES_READY",
+            photoChangesUsed: previousPhotoChanges,
+          },
+        }),
+      ]);
+      await deleteFile("private", key).catch(() => undefined);
+    } catch (undoError) {
+      logger.error(
+        { sessionId, err: undoError },
+        "changePhotoAfterPayment: could not undo the change, an admin must restart the pages"
+      );
+    }
+    throw err;
+  }
+
+  // The earlier photo is not needed any more. Best effort: the deletion run removes anything left.
+  if (
+    previousBestPhotoUrl &&
+    previousBestPhotoUrl !== key &&
+    previousBestPhotoUrl.startsWith(`sessions/${sessionId}/`)
+  ) {
+    await deleteFile("private", previousBestPhotoUrl).catch((error) => {
+      logger.warn(
+        { sessionId, err: error },
+        "changePhotoAfterPayment: could not delete the earlier photo"
+      );
+    });
+  }
+
+  logger.info(
+    { sessionId, photoChangesUsed: newPhotoVersion, pages: rows.length },
+    "Photo changed after payment, every page queued again"
+  );
+
+  return {
+    queued: true as const,
+    pages: rows.length,
+    photoChangesUsed: newPhotoVersion,
+    photoChangesMax: MAX_PHOTO_CHANGES_AFTER_PAYMENT,
+  };
 }
 
 // ============================================================================
@@ -1808,6 +2227,7 @@ export async function sendToPrint(
       variantIndex: true,
       status: true,
       pageId: true,
+      photoVersion: true,
       page: { select: { pageNumber: true } },
     },
   });
@@ -1833,6 +2253,13 @@ export async function sendToPrint(
     if (pv.status !== "SD_READY") {
       throw new ValidationError(
         `Page ${sel.pageNumber} variant ${sel.variantIndex} is not ready (status: ${pv.status})`
+      );
+    }
+
+    // A page made from an earlier photo (before a photo change) is never printed.
+    if (pv.photoVersion !== session.photoChangesUsed) {
+      throw new ValidationError(
+        `Page ${sel.pageNumber} variant ${sel.variantIndex} was made from an earlier photo. Please reload the page and choose again.`
       );
     }
 

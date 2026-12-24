@@ -205,3 +205,42 @@ describe("reading a session", () => {
     expect(versionsFind).not.toHaveBeenCalled();
   });
 });
+
+describe("a book whose photo was changed after payment", () => {
+  const version = (id: string, variantIndex: number, photoVersion: number) => ({
+    id,
+    pageId: "pg1",
+    variantIndex,
+    status: "SD_READY",
+    finalImageUrl: null,
+    displayImageUrl: null,
+    retryCount: 0,
+    isSelected: false,
+    errorMessage: null,
+    photoVersion,
+  });
+
+  it("shows only the pages of the current photo, and tells how many were hidden and how many extra tries there are", async () => {
+    sessionFind.mockResolvedValue(
+      row({
+        status: "PAID_PAGES_READY",
+        photoChangesUsed: 1,
+        pageVersions: [version("old-0", 0, 0), version("old-1", 1, 0), version("new-2", 2, 1)],
+      })
+    );
+    const data = (await (await read()).json()).data;
+    expect(data.photoChanges).toEqual({ used: 1, max: 3, extraTries: 3 });
+    expect(data.pages[0].variants.map((v: { pageVersionId: string }) => v.pageVersionId)).toEqual(["new-2"]);
+    expect(data.pages[0].earlierPhotoVariants).toBe(2);
+  });
+
+  it("is plain for a book whose photo was never changed", async () => {
+    sessionFind.mockResolvedValue(
+      row({ photoChangesUsed: 0, pageVersions: [version("a", 0, 0)] })
+    );
+    const data = (await (await read()).json()).data;
+    expect(data.photoChanges).toEqual({ used: 0, max: 3, extraTries: 0 });
+    expect(data.pages[0].earlierPhotoVariants).toBe(0);
+    expect(data.pages[0].variants).toHaveLength(1);
+  });
+});

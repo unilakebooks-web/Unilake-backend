@@ -17,7 +17,15 @@ import {
   getUserOrderTrackingHandler,
 } from "../controllers/order.controller.js";
 
-import { sendToPrintHandler } from "../controllers/session.controller.js";
+import {
+  sendToPrintHandler,
+  createPhotoChangeUploadUrlHandler,
+  changePhotoHandler,
+} from "../controllers/session.controller.js";
+import {
+  photoUploadUrlSchema,
+  photoConfirmSchema,
+} from "../validators/session.schema.js";
 import {
   getMarketingConsentHandler,
   setMarketingConsentHandler,
@@ -64,6 +72,10 @@ router.get("/paid-previews/:paidPreviewId/invoice", getPaidPreviewInvoiceHandler
 // Send-to-print - customer commits variant selections, session locks,
 // PDF compilation kicks off. Idempotent: safe to re-hit.
 router.post("/sessions/:sessionId/send-to-print", sendToPrintHandler);
+
+// A paid book's photo may be replaced a few times until the book is sent to print.
+router.post("/sessions/:sessionId/photo-change/upload-url", validateBody(photoUploadUrlSchema), createPhotoChangeUploadUrlHandler);
+router.post("/sessions/:sessionId/photo-change", validateBody(photoConfirmSchema), changePhotoHandler);
 
 // Your data - a copy of it, and asking for it to be deleted.
 router.get("/data-export", exportOwnDataHandler);

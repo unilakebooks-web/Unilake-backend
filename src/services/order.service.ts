@@ -23,6 +23,7 @@ import {
   toShipmentIssue,
 } from "../utils/courierOutcome.js";
 import { printPdfLink } from "./printPdf.service.js";
+import { buildBillOfSupplyDownloadFilename } from "../utils/pdfFilename.js";
 import { fromSmallestUnit } from "./refund.service.js";
 
 /**
@@ -841,9 +842,22 @@ export async function getAdminOrderDetail(orderId: string) {
     },
 
     // Null on orders without one (non-INR, or paid before bills existed) -
-    // the admin page only offers the download when this is set.
+    // the admin page only offers the download when this is set. fileName is the
+    // same name the download streams under (the browser would otherwise use the
+    // bill number alone, as Content-Disposition is not readable cross-origin);
+    // the title is the one printed on the bill, as in billOfSupply.service.ts.
     bill: order.billNumber
-      ? { billNumber: order.billNumber, billIssuedAt: order.billIssuedAt }
+      ? {
+          billNumber: order.billNumber,
+          billIssuedAt: order.billIssuedAt,
+          fileName: buildBillOfSupplyDownloadFilename({
+            billNumber: order.billNumber,
+            childName: order.orderSession.childName,
+            coverType: order.coverType,
+            comicTitle: (order.billBookTitle ?? order.orderSession.comic.title).trim(),
+            orderId: order.id,
+          }),
+        }
       : null,
 
     pdf: {
