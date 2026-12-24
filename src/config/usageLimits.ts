@@ -33,6 +33,9 @@ export const USAGE_LIMITS = {
   // The anonymous "this page was looked at" count of a book (READER_STATS_ON). A family reading several books
   // reports each page once, so this sits well above a real visit and still stops one address filling the day's cap.
   readerStats: { max: 400, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+  // The browser's reports about the website's content policy: a page that breaks the policy can send a handful at
+  // once, and one visitor opens a few pages in an hour.
+  cspReport: { max: 120, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
 } as const;
 
 export type UsageLimitName = keyof typeof USAGE_LIMITS;
@@ -94,6 +97,18 @@ export const READER_STATS_DAILY_WINDOW_SECONDS = 24 * 60 * 60;
 // The highest page number a view may name. Books have 24 pages; anything above this is not a page of ours, and the
 // page is also looked up, so this only keeps a silly number from reaching the database.
 export const READER_STATS_MAX_PAGE_NUMBER = 100;
+
+// ============================================================
+// CONTENT POLICY REPORTS
+// ============================================================
+//
+// The same violation (directive, blocked host, page) is logged at most this many times an hour over all
+// visitors, and no more than the daily cap in total (always on), so a broken page or a flood fills the log
+// with a few lines, not thousands. The report still gets its normal answer; the extra ones are just not logged.
+export const CSP_REPORT_SAME_MAX_PER_HOUR = 5;
+export const CSP_REPORT_SAME_WINDOW_SECONDS = 60 * 60;
+export const CSP_REPORT_DAILY_CAP = 2000;
+export const CSP_REPORT_DAILY_WINDOW_SECONDS = 24 * 60 * 60;
 
 // ============================================================
 // WORDING
