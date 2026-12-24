@@ -414,7 +414,7 @@ exports[`the six order emails > sent to print: named child, then no name 1`] = `
               <td style="padding:32px 40px;font-size:16px;line-height:1.6;color:#333;">
                 <p>Hi,</p>
     <p>You hit print, and we went straight to work!</p>
-    <p>Aarav &lt;b&gt;&amp;&#39;&quot;&#39;s book is officially in the printing queue. It takes our team about 2 to 3 days to print, bind, and quality-check the physical book to make sure the colors pop and the cover looks perfect.</p>
+    <p>Aarav &lt;b&gt;&amp;&#39;&quot;&#39;s book is officially in the printing queue. It takes our team a couple of days to print, bind, and quality-check the physical book to make sure the colors pop and the cover looks perfect, and it should reach you in about 7 to 8 working days from today.</p>
     <p>We'll send you one more update with a tracking link the moment it leaves our facility.</p>
     <p>Cheers,<br />The Unilake Team</p>
               </td>
@@ -458,7 +458,7 @@ exports[`the six order emails > sent to print: named child, then no name 1`] = `
               <td style="padding:32px 40px;font-size:16px;line-height:1.6;color:#333;">
                 <p>Hi,</p>
     <p>You hit print, and we went straight to work!</p>
-    <p>Your child&#39;s book is officially in the printing queue. It takes our team about 2 to 3 days to print, bind, and quality-check the physical book to make sure the colors pop and the cover looks perfect.</p>
+    <p>Your child&#39;s book is officially in the printing queue. It takes our team a couple of days to print, bind, and quality-check the physical book to make sure the colors pop and the cover looks perfect, and it should reach you in about 7 to 8 working days from today.</p>
     <p>We'll send you one more update with a tracking link the moment it leaves our facility.</p>
     <p>Cheers,<br />The Unilake Team</p>
               </td>
