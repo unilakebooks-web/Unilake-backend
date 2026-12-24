@@ -304,6 +304,8 @@ import {
   getStatsTimeseriesHandler,
 } from "../controllers/stats.controller.js";
 import { getFunnelStatsHandler } from "../controllers/funnel.controller.js";
+import { getFunnelPagesHandler } from "../controllers/funnelPages.controller.js";
+import { listRevenueRecordsHandler } from "../controllers/revenueRecords.controller.js";
 import {
   listAdminUsersHandler,
   updateUserRoleHandler,
@@ -379,6 +381,8 @@ router.get("/stats/summary", getStatsSummaryHandler); // KPIs + pipeline + triag
 router.get("/stats/timeseries", getStatsTimeseriesHandler); // chart series, IST buckets, zero-filled
 router.get("/stats/content-health", getContentHealthHandler); // storefront config state, no range
 router.get("/stats/funnel", getFunnelStatsHandler); // books started and how far they got
+router.get("/stats/funnel/pages", getFunnelPagesHandler); // one comic, page by page: how many books made each page
+router.get("/stats/records", listRevenueRecordsHandler); // the records behind book and paid preview revenue and refunds
 
 // comic routes
 router.get("/comics", getAdminComicsHandler); // get the comic rotues
