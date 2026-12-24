@@ -390,12 +390,12 @@ describe("regeneratePage after a photo change", () => {
   it.each([
     [0, 7, true],
     [0, 8, false],
-    [1, 9, true],
-    [1, 10, false],
-    [2, 11, true],
-    [2, 12, false],
-    [3, 13, true],
-    [3, 14, false],
+    [1, 10, true],
+    [1, 11, false],
+    [2, 13, true],
+    [2, 14, false],
+    [3, 16, true],
+    [3, 17, false],
   ])(
     "with %i photo changes and %i variants made so far, a new try is allowed: %s",
     async (used, total, allowed) => {
@@ -410,7 +410,7 @@ describe("regeneratePage after a photo change", () => {
         });
       } else {
         await expect(regeneratePage("s1", 5)).rejects.toThrow(
-          `Maximum regenerations (${8 + 2 * used}) already reached for page 5`
+          `Maximum regenerations (${8 + 3 * used}) already reached for page 5`
         );
         expect(prismaMock.pageVersion.create).not.toHaveBeenCalled();
       }
@@ -418,7 +418,7 @@ describe("regeneratePage after a photo change", () => {
   );
 
   it("counts every page of the book, hidden ones included: the cost is the same whichever photo made it", async () => {
-    arrange({ photoChangesUsed: 1, total: 10 });
+    arrange({ photoChangesUsed: 1, total: 11 });
     await expect(regeneratePage("s1", 5)).rejects.toBeInstanceOf(ConflictError);
     // One count over all rows of the page, none narrowed to one photo.
     expect(

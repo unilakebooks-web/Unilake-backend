@@ -229,7 +229,7 @@ describe("a book whose photo was changed after payment", () => {
       })
     );
     const data = (await (await read()).json()).data;
-    expect(data.photoChanges).toEqual({ used: 1, max: 3, extraTries: 2 });
+    expect(data.photoChanges).toEqual({ used: 1, max: 3, extraTries: 3 });
     expect(data.pages[0].variants.map((v: { pageVersionId: string }) => v.pageVersionId)).toEqual(["new-2"]);
     expect(data.pages[0].earlierPhotoVariants).toBe(2);
   });
