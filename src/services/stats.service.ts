@@ -82,7 +82,7 @@ type Granularity = "day" | "month";
  * `createdAt` clause entirely instead of comparing against the epoch, which
  * keeps the query plan clean and the intent obvious.
  */
-function resolveRange(
+export function resolveRange(
   range: StatsRange,
   custom?: CustomRange
 ): {

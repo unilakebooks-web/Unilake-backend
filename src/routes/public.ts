@@ -30,8 +30,9 @@ import {
 } from "../controllers/blog.controller.js";
 import { getPublicSitePageHandler } from "../controllers/sitePage.controller.js";
 import { getPublicPageSeoHandler } from "../controllers/pageSeo.controller.js";
-import { getActiveGoogleReviewsHandler } from "../controllers/googleReview.controller.js";
+import { getActiveGoogleReviewsHandler, getComicGoogleReviewsHandler } from "../controllers/googleReview.controller.js";
 import { getPublicSiteSettingHandler } from "../controllers/siteSetting.controller.js";
+import { getPublicBuyOptionsHandler } from "../controllers/buyOption.controller.js";
 import {
   createShareHandler,
   getShareStateHandler,
@@ -65,6 +66,7 @@ const router = Router();
 // This will give the public comic
 router.get("/comics", getPublicComicsHandler);
 router.get("/comics/:comicId", getPublicComicDetailsHandler);// this will give details of a single comic
+router.get("/comics/:comicId/google-reviews", getComicGoogleReviewsHandler); // the reviews the admin picked for this book
 
 
 router.post( "/sessions", limitUsage("createSession"), validateBody(createSessionSchema), createSessionHandler);// this will initiate the session with just comic ID
@@ -111,7 +113,7 @@ router.get("/hero-images", getActiveHeroImagesHandler);
 router.get("/customer-reviews", getActiveCustomerReviewsHandler);
 
 
-// google reviews - active only, newest first
+// google reviews - active only, in the admin's order (newest first among equals)
 router.get("/google-reviews", getActiveGoogleReviewsHandler);
 
 
@@ -149,6 +151,9 @@ router.get("/page-seo", getPublicPageSeoHandler);
 // site settings - brand + contact details. Consumed by /contact AND the
 // Footer, so this is hit on every page load; returns null until first saved.
 router.get("/site-settings", getPublicSiteSettingHandler);
+
+// buy options - the picture and wording of the three cards in the Buy window; only what the admin saved.
+router.get("/buy-options", getPublicBuyOptionsHandler);
 
 
 // feedback - anonymous book suggestions from the homepage block. No contact

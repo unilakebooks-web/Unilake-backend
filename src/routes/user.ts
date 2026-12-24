@@ -13,6 +13,7 @@ import {
 } from "../controllers/savedAddress.controller.js";
 import {
   listUserOrdersHandler,
+  listUserFreePreviewsHandler,
   getUserOrderHandler,
   getUserOrderTrackingHandler,
 } from "../controllers/order.controller.js";
@@ -60,6 +61,8 @@ router.post("/addresses/:id/set-default", setDefaultAddressHandler);
 // Orders - customer-facing view of their own orders
 router.get("/orders", listUserOrdersHandler);
 router.get("/orders/:id", getUserOrderHandler);
+// The customer's free previews that have no order yet, so they can be turned into a paid preview or a book.
+router.get("/free-previews", listUserFreePreviewsHandler);
 
 // Section 6 - user tracking. Separate path (three segments) so no conflict
 // with /orders/:id. Response shape lives in order.service.ts::UserOrderTracking.

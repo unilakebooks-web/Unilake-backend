@@ -10,6 +10,7 @@ import {
   getAdminOrderDetail,
   setOrderSentToPrinter,
 } from "../services/order.service.js";
+import { listUserFreePreviews } from "../services/freePreviewList.service.js";
 import { listAdminOrdersQuerySchema } from "../validators/order.schema.js";
 import { pushDimensionsAssignAwbAndSchedulePickup, retryPhaseAForFailedOrder, getLabelForOrder, refreshTrackingForOrder} from "../services/shiprocket.service.js";
 import { listOrdersNeedingAttention } from "../services/orderAttention.service.js";
@@ -39,6 +40,13 @@ export const listUserOrdersHandler = asyncHandler(
     const orders = await listUserOrders(userId);
 
     sendSuccess(res, 200, orders);
+  }
+);
+
+export const listUserFreePreviewsHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "no-store");
+    sendSuccess(res, 200, await listUserFreePreviews(req.user!.id));
   }
 );
 
