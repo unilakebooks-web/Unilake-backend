@@ -26,10 +26,16 @@ export const auth = betterAuth({
       clientId: config.facebookId,
       clientSecret: config.facebookSecret,
       mapProfileToUser: (profile) => {
+        // The library hands over two profile shapes: the web one (id, nested picture) and the
+        // limited login one (sub, picture as text). Both give the same Facebook user id.
+        const facebookId = "sub" in profile ? profile.sub : profile.id;
         return {
-          email: profile.email || `${profile.id}@facebook.local`,
+          email: profile.email || `${facebookId}@facebook.local`,
           name: profile.name,
-          image: profile.picture?.data?.url,
+          image:
+            typeof profile.picture === "string"
+              ? profile.picture
+              : profile.picture?.data?.url,
         };
       },
     },
