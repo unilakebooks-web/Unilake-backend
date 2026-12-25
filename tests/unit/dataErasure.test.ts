@@ -130,6 +130,11 @@ vi.mock("../../src/lib/prisma.js", () => {
     },
     emailOptOut: { upsert: write("emailOptOut.upsert") },
     contactEnquiry: { deleteMany: write("contactEnquiry.deleteMany") },
+    bookReview: {
+      deleteMany: write("bookReview.deleteMany", { count: 1 }),
+      count: vi.fn(async () => 0),
+    },
+    bookReviewLink: { deleteMany: write("bookReviewLink.deleteMany") },
     verification: { deleteMany: write("verification.deleteMany") },
     session: { deleteMany: write("session.deleteMany") },
     account: { deleteMany: write("account.deleteMany") },
@@ -427,11 +432,22 @@ describe("runErasure: the whole run", () => {
       files: 4,
       savedAddresses: 2,
       contactMessages: 1,
+      bookReviews: 1,
       paymentMessages: 0,
       recheck: true,
       sessionIds: [S1, S2],
     });
     expect(JSON.stringify(done)).not.toContain("parent@example.com");
+  });
+
+  it("deletes the book reviews and review links of the erased books, and nothing else", async () => {
+    await runErasure("req-1", deps);
+    expect(writesOf("bookReview.deleteMany")[0].where).toEqual({
+      orderSessionId: { in: [S1, S2] },
+    });
+    expect(writesOf("bookReviewLink.deleteMany")[0].where).toEqual({
+      orderSessionId: { in: [S1, S2] },
+    });
   });
 
   it("leaves records found by address alone while the address is not proven", async () => {

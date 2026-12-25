@@ -36,6 +36,7 @@ describe("public routes with the address limit", () => {
     ["post", "/sessions/:sessionId/photo/upload-url", "limitUsage(uploadUrl)"],
     ["post", "/sessions/:sessionId/generate", "limitUsage(generate)"],
     ["post", "/csp-report", "limitUsage(cspReport)"],
+    ["post", "/review-link/:token", "limitUsage(reviewLink)"],
   ])("%s %s carries %s", (method, path, expected) => {
     expect(middlewareNames(method, path)).toContain(expected);
   });
