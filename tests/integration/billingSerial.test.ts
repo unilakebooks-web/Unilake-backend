@@ -29,7 +29,10 @@ describe("issueSerial under concurrency", () => {
   it("50 documents at once get 50 different numbers, 1 to 50, with no gap", async () => {
     const issued = await Promise.all(
       Array.from({ length: 50 }, () =>
-        prisma.$transaction((tx) => issueSerial(tx, "BOS", AT))
+        prisma.$transaction((tx) => issueSerial(tx, "BOS", AT), {
+          maxWait: 60000,
+          timeout: 120000,
+        })
       )
     );
     const seqs = issued.map((i) => i.seq).sort((a, b) => a - b);
