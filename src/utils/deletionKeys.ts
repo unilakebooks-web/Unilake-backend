@@ -146,4 +146,7 @@ export const IGNORED_URL_COLUMNS: Record<string, string> = {
   "SiteSetting.blogAuthorLinkedinUrl": "a link to another site",
   "Blog.authorInstagramUrl": "a link to another site",
   "Blog.authorLinkedinUrl": "a link to another site",
+  "BillingDocument.pdfKey": "a tax document under billing/, kept for years and never a comic's file",
+  "BillingDocument.pdfFilename": "a file name shown to the customer, not a key",
+  "BillingDocument.pdfSha256": "a checksum of the tax document, not a key",
 };
