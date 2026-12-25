@@ -27,7 +27,6 @@ import {
   formatDeduction,
   formatMoney,
   formatSignedMoney,
-  hasDevanagari,
   isZeroMoney,
   loadLogoBytes,
   textWidth,
@@ -36,6 +35,7 @@ import {
 } from "./pdfKit.js";
 import {
   BOOK_LINE,
+  CURRENCY_PREFIX,
   BOS_DECLARATION,
   CN_LINE,
   CN_NOTE,
@@ -224,10 +224,10 @@ function buildSpec(input: BillingPdfInput): Spec {
         footer: {
           gap: 26,
           left: [optionalLine(BOS_DECLARATION)],
-          leftWidth: 270,
+          leftWidth: 262,
           rightAlign: "left",
           rightX: px(610),
-          rightWidth: RIGHT_EDGE - px(610),
+          rightWidth: 222,
         },
       };
     }
@@ -280,7 +280,7 @@ function buildSpec(input: BillingPdfInput): Spec {
               : []),
             optionalLine(RV_ADJUST_NOTE, 55),
           ],
-          leftWidth: 270,
+          leftWidth: 256,
           rightAlign: "right",
           rightX: px(550),
           rightWidth: RIGHT_EDGE - px(550),
@@ -489,7 +489,7 @@ function buildSpec(input: BillingPdfInput): Spec {
             ...(input.reason ? [optionalLine(`Reason: ${input.reason}`)] : []),
             optionalLine(CN_NOTE),
           ],
-          leftWidth: 270,
+          leftWidth: 256,
           rightAlign: "left",
           rightX: px(569),
           rightWidth: RIGHT_EDGE - px(569),
@@ -573,7 +573,7 @@ function drawCentered(
 
 // -- Rendering ---------------------------------------------------------------
 
-/** Everything printed that could contain Hindi, to decide whether to embed the Hindi fonts. */
+/** Everything printed that could fall outside WinAnsi, to choose between Helvetica and the Noto fonts. */
 function printedText(input: BillingPdfInput): string {
   return [
     input.customer.name,
@@ -584,6 +584,11 @@ function printedText(input: BillingPdfInput): string {
     input.placeOfSupply.stateName,
     input.reason ?? "",
     input.paymentRef ?? "",
+    input.serial,
+    input.advanceRefSerial ?? "",
+    input.originalSerial ?? "",
+    input.hsnOrSac,
+    CURRENCY_PREFIX,
   ].join(" ");
 }
 
@@ -599,10 +604,7 @@ export async function renderBillingPdf(
   pdf.setCreationDate(input.issueDate);
   pdf.setModificationDate(input.issueDate);
 
-  const { regular, bold } = await embedFonts(
-    pdf,
-    hasDevanagari(printedText(input))
-  );
+  const { regular, bold } = await embedFonts(pdf, printedText(input));
   const logo = await pdf.embedPng(await loadLogoBytes());
   const page = pdf.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
 
