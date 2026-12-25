@@ -17,6 +17,18 @@ describe("safeUrl", () => {
     );
   });
 
+  it("replaces a book review link token, for a read and for a send", () => {
+    expect(safeUrl("/api/public/review-link/abc123TOKEN")).toBe(
+      "/api/public/review-link/[Redacted]"
+    );
+    expect(safeUrl("/api/public/review-link/abc123TOKEN?x=1")).toBe(
+      "/api/public/review-link/[Redacted]?x=[Redacted]"
+    );
+    expect(safeUrl("/api/public/Review-Link/abc123TOKEN/")).not.toContain(
+      "abc123TOKEN"
+    );
+  });
+
   it("replaces a session id", () => {
     const out = safeUrl(
       "/api/public/sessions/3f2b8c1e-9a4d-4e7b-8c11-0123456789ab/share"

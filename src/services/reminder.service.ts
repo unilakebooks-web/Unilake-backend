@@ -40,6 +40,7 @@ import { getReminderSettings } from "./reminderSettings.service.js";
 import { isPlaceholderAddress } from "../utils/emailAddress.js";
 import { previewUrl, renderReminderEmail } from "./notification.service.js";
 import { buildUnsubscribeLinks } from "./emailOptOut.service.js";
+import { createReviewLink } from "./bookReview.service.js";
 import { countTeamMail } from "./teamMailCount.service.js";
 import { countConfirmationMail } from "./newsletterMailCount.service.js";
 
@@ -382,7 +383,8 @@ async function reviewBases(
           ),
           lte: now,
         },
-        orderSession: { isSample: false },
+        // Nobody is asked again for a book they already reviewed.
+        orderSession: { isSample: false, bookReview: { is: null } },
       },
       select: {
         id: true,
@@ -794,8 +796,11 @@ async function sendClaimedReminder(
       childName: claim.childName,
       bookTitle: claim.bookTitle,
       coverUrl: claim.coverUrl,
-      link:
-        isReview && reviewUrl ? reviewUrl : previewUrl(claim.orderSessionId),
+      // C: our own review page, one link per send (the Google link stays beside it).
+      link: isReview
+        ? await createReviewLink(claim.orderSessionId)
+        : previewUrl(claim.orderSessionId),
+      googleUrl: isReview ? reviewUrl : null,
       // A promise of deletion only while the preview is still inside its days, and only while automatic deletion
       // of unpaid previews is really switched on (feature 6; the admin's deletion-days setting is no longer used).
       deletionDate:
@@ -960,6 +965,11 @@ export async function purgeOldEmailRows(now: Date): Promise<void> {
         lt: new Date(now.getTime() - UNSUBSCRIBE_TOKEN_RETENTION_DAYS * DAY_MS),
       },
     },
+  });
+  // A review link that ran out long ago is of no use (an email that old is never answered); the review it
+  // led to, if any, stays.
+  await prisma.bookReviewLink.deleteMany({
+    where: { expiresAt: { lt: new Date(now.getTime() - DAY_MS * 30) } },
   });
 }
 

@@ -9,6 +9,7 @@ import { purgeStaffActivityLog } from "./staffActivityLog.service.js";
 import { purgePaymentMessages } from "./paymentMessagePurge.service.js";
 import { recheckErasedFolders, sweepDataErasure } from "./dataErasure.service.js";
 import { sendDailyTeamSummary } from "./teamMail.service.js";
+import { checkRunpodBalance } from "./runpodBalance.service.js";
 import { sweepRefunds } from "./refund.service.js";
 import { sweepExtraPaymentRefunds } from "./extraPayment.service.js";
 import { sweepPaidPreviews } from "./paidPreviewSweep.service.js";
@@ -56,6 +57,8 @@ const SWEEPS: { name: string; run: () => Promise<number> }[] = [
   { name: "payment messages", run: () => purgePaymentMessages() },
   // Before the other email sweeps on purpose: its few mails are counted in the day's budget they share.
   { name: "team summary", run: () => sendDailyTeamSummary() },
+  // Right after the summary on purpose: its one mail shares the same team limits. Reads once a day and never throws.
+  { name: "runpod balance", run: () => checkRunpodBalance() },
   // After the quick sweeps on purpose: it and the broadcast sweep can take the longest, and the others must never wait for them.
   { name: "reminder emails", run: sweepReminders },
   // After the reminders on purpose: they claim the day's budget first, a broadcast takes what is left.

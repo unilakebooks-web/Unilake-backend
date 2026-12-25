@@ -58,9 +58,30 @@ export const logRedaction = {
   censor: LOG_CENSOR,
 };
 
+// Google Cloud Logging sets a log line's severity only from a field called "severity" (pino writes a number
+// called "level", which it ignores), so without this every line is shown as the default severity and an
+// alert cannot tell an error from a routine line. The numeric level stays as well. The text of the line stays
+// in "msg". Not used in development: the pretty printer reads the numeric level.
+const GOOGLE_SEVERITY: Record<string, string> = {
+  trace: "DEBUG",
+  debug: "DEBUG",
+  info: "INFO",
+  warn: "WARNING",
+  error: "ERROR",
+  fatal: "CRITICAL",
+};
+
+export const severityFormatter = {
+  level: (label: string, number: number) => ({
+    severity: GOOGLE_SEVERITY[label] ?? "DEFAULT",
+    level: number,
+  }),
+};
+
 export const logger = pino({
   level: isDev ? "debug" : "info",
   redact: logRedaction,
+  ...(!isDev && { formatters: severityFormatter }),
   ...(isDev && {
     transport: {
       target: "pino-pretty",

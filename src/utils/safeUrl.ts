@@ -1,11 +1,11 @@
 // Makes a request address safe to write to the logs. Pino redaction only
 // works on object keys, not inside a string, so the address is cleaned here.
-// Share links and unsubscribe links carry their only credential in the path,
+// Share links, unsubscribe links and book review links carry their only credential in the path,
 // session ids are UUIDs, and query values can hold tokens, so all of these
 // are replaced and only the shape of the address is kept.
 import { LOG_CENSOR as CENSOR } from "../lib/logCensor.js";
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
-const TOKEN_PATH = /\/(shares|unsubscribe|confirm|click)\/[^/?#]+/gi;
+const TOKEN_PATH = /\/(shares|unsubscribe|confirm|click|review-link)\/[^/?#]+/gi;
 
 export function safeUrl(url: string | undefined | null): string {
   if (!url) return "";

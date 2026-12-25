@@ -37,6 +37,18 @@ vi.mock("../../src/lib/prisma.js", () => ({
     newsletterSubscriber: { findMany: vi.fn(async () => []) },
     reminderSend: { findMany: vi.fn(async () => []) },
     contactEnquiry: { findMany: vi.fn(async () => []) },
+    bookReview: {
+      findMany: vi.fn(async () => [
+        {
+          rating: 5,
+          text: "We love it",
+          displayName: "Priya",
+          status: "PUBLISHED",
+          createdAt: new Date(0),
+          comic: { title: "Pirate Island" },
+        },
+      ]),
+    },
     $queryRaw: db.queryRaw,
   },
 }));
@@ -107,6 +119,20 @@ describe("buildDataExport", () => {
     expect(out.account).toMatchObject({ signInMethods: ["google"] });
     expect(JSON.stringify(out)).not.toContain("rawPhotoUrls");
     expect(out.contactMessagesIncluded).toBe(false);
+  });
+
+  it("includes the person's book reviews with their first name, and no ids", async () => {
+    const out = await buildDataExport(subject);
+    expect(out.bookReviews).toEqual([
+      {
+        book: "Pirate Island",
+        rating: 5,
+        text: "We love it",
+        displayName: "Priya",
+        status: "PUBLISHED",
+        createdAt: new Date(0),
+      },
+    ]);
   });
 
   it("lists the refunds of replaced payments of the person's own orders", async () => {

@@ -3,6 +3,7 @@
 import { config } from "../../../config/env.js";
 import { logger } from "../../../lib/logger.js";
 import { AppError } from "../../../utils/errors.js";
+import { assertUsableResult, type ResultCheckInput } from "./resultCheck.js";
 
 const RUNPOD_BASE_URL = "https://api.runpod.ai/v2";
 
@@ -65,6 +66,8 @@ export type SubmitOptions = {
   resumeJobId?: string | null;
   // Called with the id of a newly submitted job, before waiting for it, so the id can be kept.
   onSubmitted?: (jobId: string) => Promise<void>;
+  // When given, the image that comes back must be a usable page (see assertUsableResult) or the job counts as dead.
+  check?: ResultCheckInput;
 };
 
 export type JobResult = {
@@ -408,6 +411,7 @@ function isDeadJob(err: unknown): boolean {
   return (
     err.code === "RUNPOD_JOB_FAILED" ||
     err.code === "RUNPOD_MALFORMED_OUTPUT" ||
+    err.code === "RUNPOD_BAD_OUTPUT" ||
     /HTTP 404/.test(err.message)
   );
 }
@@ -461,6 +465,7 @@ export async function submitAndAwaitResult(
     try {
       finalResponse = await pollUntilDone(jobId);
       imageBuffer = decodeResultImage(finalResponse);
+      if (options.check) await assertUsableResult(imageBuffer, options.check);
     } catch (err) {
       if (!isDeadJob(err)) throw tagJob(err, jobId);
       logger.warn({ jobId, err }, "[RunPod] The earlier job is gone, submitting a new one");
@@ -474,6 +479,7 @@ export async function submitAndAwaitResult(
     try {
       finalResponse = await pollUntilDone(jobId);
       imageBuffer = decodeResultImage(finalResponse);
+      if (options.check) await assertUsableResult(imageBuffer, options.check);
     } catch (err) {
       throw tagJob(err, jobId);
     }
