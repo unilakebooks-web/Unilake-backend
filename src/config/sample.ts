@@ -33,6 +33,12 @@ export const MAX_LIVE_SAMPLES_OVERALL = 5;
  */
 export const SAMPLE_CHECK_BATCH = 10;
 
+/**
+ * The most one sample PDF download may hold the one build slot of a process. A download that stalls (a client that
+ * stays connected and reads nothing) is cut after this, so it cannot block every other admin.
+ */
+export const SAMPLE_PDF_MAX_HOLD_MS = 15 * 60 * 1000;
+
 /** No new sample while this many sample pages are still queued or generating. */
 export const MAX_SAMPLE_PAGES_IN_FLIGHT = 24;
 

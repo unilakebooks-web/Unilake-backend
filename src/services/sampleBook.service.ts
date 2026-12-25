@@ -20,6 +20,7 @@ import {
   MAX_SAMPLE_PAGES,
   MAX_SAMPLE_PAGES_IN_FLIGHT,
   SAMPLE_CHECK_BATCH,
+  SAMPLE_PDF_MAX_HOLD_MS,
   SAMPLE_TRANSACTION_OPTIONS,
   SAMPLE_TTL_MS,
 } from "../config/sample.js";
@@ -215,9 +216,9 @@ let pdfBuildRunning = false;
  * is never held in memory: only the page being added is. Stores nothing and writes nothing to the
  * database.
  *
- * Everything that can be refused is checked first, and `onReady` is called just before the first byte
- * (the caller sets the headers there). After that a failure ends the connection early, which the
- * browser shows as a failed download.
+ * Everything that can be refused is checked first, including the first page image, which is read and
+ * decoded before `onReady` is called (the caller sets the headers there). After that a failure ends the
+ * connection early, which the browser shows as a failed download.
  *
  * ⚠️ The page steps (flatten on white, JPEG quality 85, page size = image size) copy
  * compilePdfForSession in session.service.ts. Change both together.
@@ -299,26 +300,53 @@ export async function streamSamplePdf(
     );
   }
   pdfBuildRunning = true;
+  // The slot is given back when the download ends, when the client goes away, or after a longest hold, whichever
+  // comes first. Only once, so a later build's slot is never given back by an earlier one.
+  let slotHeld = true;
+  const releaseSlot = () => {
+    if (!slotHeld) return;
+    slotHeld = false;
+    clearTimeout(holdTimer);
+    pdfBuildRunning = false;
+  };
+  const holdTimer = setTimeout(() => {
+    logger.warn({ sessionId }, "Sample PDF held the build slot too long");
+    releaseSlot();
+    out.destroy();
+  }, SAMPLE_PDF_MAX_HOLD_MS);
+  out.once("close", releaseSlot);
 
   try {
     // One page at a time: only one image is in memory at once.
-    async function* pages(): AsyncGenerator<PdfImagePage> {
-      for (const version of chosen) {
-        const png = await downloadFileToBuffer(
-          "public",
-          getKeyFromPublicUrl(version.finalImageUrl)
+    const loadPage = async (
+      version: (typeof chosen)[number]
+    ): Promise<PdfImagePage> => {
+      const png = await downloadFileToBuffer(
+        "public",
+        getKeyFromPublicUrl(version.finalImageUrl)
+      );
+      const jpeg = await sharp(png)
+        .flatten({ background: { r: 255, g: 255, b: 255 } })
+        .jpeg({ quality: 85 })
+        .toBuffer();
+      const { width, height, channels } = await sharp(jpeg).metadata();
+      if (!width || !height || !channels) {
+        throw new ConflictError(
+          `Could not read the size of page ${version.page.pageNumber}`
         );
-        const jpeg = await sharp(png)
-          .flatten({ background: { r: 255, g: 255, b: 255 } })
-          .jpeg({ quality: 85 })
-          .toBuffer();
-        const { width, height, channels } = await sharp(jpeg).metadata();
-        if (!width || !height || !channels) {
-          throw new ConflictError(
-            `Could not read the size of page ${version.page.pageNumber}`
-          );
-        }
-        yield { jpeg, width, height, channels };
+      }
+      return { jpeg, width, height, channels };
+    };
+    // The first page is read before the headers go out, so a failure on it is still answered with a message.
+    let firstPage: PdfImagePage | undefined = await loadPage(chosen[0]!);
+    async function* pages(): AsyncGenerator<PdfImagePage> {
+      if (firstPage) {
+        const page = firstPage;
+        firstPage = undefined;
+        yield page;
+      }
+      for (const version of chosen.slice(1)) {
+        yield await loadPage(version);
       }
     }
 
@@ -351,6 +379,6 @@ export async function streamSamplePdf(
       "Sample PDF sent"
     );
   } finally {
-    pdfBuildRunning = false;
+    releaseSlot();
   }
 }
