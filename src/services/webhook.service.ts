@@ -456,9 +456,9 @@ export async function applyCapturedPayment(
     if (orderFlipped === 1 && order.currency === "INR" && !refused) {
       const billDocument = gstBilling || order.paidPreviewId
         ? await runBillingStepInTx(tx, { orderId: order.id, razorpayPaymentId }, () =>
-            issueBillOfSupplyInTx(tx, order.id, paidAt ?? new Date())
+            issueBillOfSupplyInTx(tx, order.id, paidAt ?? new Date(), order.paidPreviewId)
           )
-        : await issueBillOfSupplyInTx(tx, order.id, paidAt ?? new Date());
+        : await issueBillOfSupplyInTx(tx, order.id, paidAt ?? new Date(), order.paidPreviewId);
       if (billDocument) billDocumentId = billDocument.id;
       else await assignBillNumber(tx, order.id, new Date());
     }

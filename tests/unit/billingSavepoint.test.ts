@@ -77,6 +77,11 @@ describe("runBillingStepInTx and the errors of the database itself", () => {
     ["a lock timeout", "55P03"],
     ["a statement timeout", "57014"],
     ["a lost connection", "08006"],
+    ["the database shutting down by an administrator", "57P01"],
+    ["a crash shutdown", "57P02"],
+    ["a database not yet accepting connections", "57P03"],
+    ["too many connections", "53300"],
+    ["out of memory", "53200"],
   ])("throws %s so the payment is tried again, and swallows nothing", async (_name, code) => {
     const failure = databaseError(code);
     await expect(
@@ -162,6 +167,48 @@ describe("runBillingStepInTx and the errors of the database itself", () => {
     expect(log.error.mock.calls[0]![0]).toMatchObject({
       errorName: "PrismaClientKnownRequestError",
       errorCode: "P2010,23505",
+    });
+  });
+
+  it("logs which model and fields a swallowed error named, and its stack, and none of the values", async () => {
+    const failure = Object.assign(
+      new Error('Unique constraint failed on the fields: (`serial`) for "Asha Rao"'),
+      {
+        name: "PrismaClientKnownRequestError",
+        code: "P2002",
+        meta: { modelName: "BillingDocument", target: ["docType", "orderId"] },
+      }
+    );
+    await runBillingStepInTx(tx as never, { orderId: "o1" }, async () => {
+      throw failure;
+    });
+    const logged = log.error.mock.calls[0]![0];
+    expect(logged).toMatchObject({
+      errorCode: "P2002",
+      errorModel: "BillingDocument",
+      errorFields: "docType,orderId",
+    });
+    // The frames of the stack are kept, the first line (which repeats the message) is not.
+    expect(logged.errorStack).toContain("billingSavepoint.test");
+    expect(logged.errorStack).not.toContain("PrismaClientKnownRequestError");
+    expect(JSON.stringify(logged)).not.toContain("Asha");
+  });
+
+  it("names the table and column an adapter error carries", async () => {
+    await runBillingStepInTx(tx as never, {}, async () => {
+      throw Object.assign(new Error("x"), {
+        name: "PrismaClientKnownRequestError",
+        code: "P2010",
+        meta: {
+          driverAdapterError: {
+            cause: { kind: "UniqueConstraintViolation", constraint: { fields: ["`serial`"] }, table: "billing_documents" },
+          },
+        },
+      });
+    });
+    expect(log.error.mock.calls[0]![0]).toMatchObject({
+      errorModel: "billing_documents",
+      errorFields: "`serial`",
     });
   });
 

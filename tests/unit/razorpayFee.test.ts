@@ -51,14 +51,32 @@ describe("feeFromPayment", () => {
     });
   });
 
-  it("accepts a fee of nothing on a captured payment, and not on one that is not captured", () => {
-    expect(feeFromPayment({ fee: 0, tax: 0, status: "captured" })).toEqual({
-      fee: "0.00",
-      feeGst: "0.00",
-    });
-    expect(feeFromPayment({ fee: 0, tax: 0, status: "authorized" })).toBeNull();
-    expect(feeFromPayment({ fee: 0, tax: 0 })).toBeNull();
-    expect(feeFromPayment({ fee: 0, tax: 10, status: "captured" })).toBeNull();
+  it("accepts a fee of nothing on a captured payment older than an hour, and not on one that is not captured", () => {
+    const old = Math.floor(NOW.getTime() / 1000) - 2 * 3600;
+    const at = NOW.getTime();
+    expect(
+      feeFromPayment({ fee: 0, tax: 0, status: "captured", created_at: old }, at)
+    ).toEqual({ fee: "0.00", feeGst: "0.00" });
+    expect(
+      feeFromPayment({ fee: 0, tax: 0, status: "authorized", created_at: old }, at)
+    ).toBeNull();
+    expect(feeFromPayment({ fee: 0, tax: 0, created_at: old }, at)).toBeNull();
+    expect(
+      feeFromPayment({ fee: 0, tax: 10, status: "captured", created_at: old }, at)
+    ).toBeNull();
+  });
+
+  it("does not believe a fee of nothing on a payment younger than an hour, or one with no age", () => {
+    const at = NOW.getTime();
+    const young = Math.floor(at / 1000) - 30 * 60;
+    expect(
+      feeFromPayment({ fee: 0, tax: 0, status: "captured", created_at: young }, at)
+    ).toBeNull();
+    expect(feeFromPayment({ fee: 0, tax: 0, status: "captured" }, at)).toBeNull();
+    // A real fee is believed at any age.
+    expect(
+      feeFromPayment({ fee: 118, tax: 18, status: "captured", created_at: young }, at)
+    ).toEqual({ fee: "1.00", feeGst: "0.18" });
   });
 
   it.each([
@@ -97,12 +115,29 @@ describe("recordRazorpayFee", () => {
 
   it("saves 0.00 for a captured payment that cost nothing, so it is not asked again", async () => {
     db.billingDocument.findUnique.mockResolvedValue(doc());
-    mocks.fetchPayment.mockResolvedValue({ fee: 0, tax: 0, status: "captured" });
+    mocks.fetchPayment.mockResolvedValue({
+      fee: 0,
+      tax: 0,
+      status: "captured",
+      created_at: Math.floor(Date.now() / 1000) - 2 * 3600,
+    });
     expect(await recordRazorpayFee("d1")).toBe(true);
     expect(db.billingDocument.updateMany).toHaveBeenCalledWith({
       where: { id: "d1", razorpayFee: null },
       data: { razorpayFee: "0.00", razorpayFeeGst: "0.00" },
     });
+  });
+
+  it("leaves a fee of nothing on a young payment empty, to ask again later", async () => {
+    db.billingDocument.findUnique.mockResolvedValue(doc());
+    mocks.fetchPayment.mockResolvedValue({
+      fee: 0,
+      tax: 0,
+      status: "captured",
+      created_at: Math.floor(Date.now() / 1000) - 10 * 60,
+    });
+    expect(await recordRazorpayFee("d1")).toBe(false);
+    expect(db.billingDocument.updateMany).not.toHaveBeenCalled();
   });
 
   it("leaves the fee empty, to try again later, when Razorpay has none yet", async () => {
@@ -180,6 +215,29 @@ describe("backfillRazorpayFees", () => {
     expect(mocks.fetchPayment).toHaveBeenCalledTimes(1);
     await backfillRazorpayFees(new Date(start.getTime() + 4 * 3_600_000), 5);
     expect(mocks.fetchPayment).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops asking for a payment that was refunded or failed and has no fee, and keeps asking for the others", async () => {
+    const start = new Date(NOW.getTime() + 5 * 24 * 3_600_000);
+    db.billingDocument.findMany.mockResolvedValue(
+      ["refunded", "failed", "waiting"].map((id) => ({ id: `gu-${id}` }))
+    );
+    db.billingDocument.findUnique.mockImplementation(async ({ where }) => ({
+      docType: "BOS",
+      razorpayPaymentId: `pay_${where.id}`,
+      razorpayFee: null,
+    }));
+    mocks.fetchPayment.mockImplementation(async (id: string) => ({
+      fee: 0,
+      tax: 0,
+      status: id === "pay_gu-refunded" ? "refunded" : id === "pay_gu-failed" ? "failed" : "authorized",
+    }));
+    await backfillRazorpayFees(start, 5);
+    expect(mocks.fetchPayment).toHaveBeenCalledTimes(3);
+    // Six hours later (past the usual wait) only the one still waiting is asked again.
+    await backfillRazorpayFees(new Date(start.getTime() + 6 * 3_600_000), 5);
+    expect(mocks.fetchPayment).toHaveBeenCalledTimes(4);
+    expect(mocks.fetchPayment).toHaveBeenLastCalledWith("pay_gu-waiting");
   });
 
   it("stops asking once its time is up, whatever is left", async () => {

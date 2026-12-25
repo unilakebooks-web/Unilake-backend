@@ -10,6 +10,7 @@ import { Prisma } from "../../generated/prisma/client.js";
 import { prisma } from "../../lib/prisma.js";
 import { logger } from "../../lib/logger.js";
 import { ConflictError, NotFoundError } from "../../utils/errors.js";
+import { voucherRefundNote } from "../../utils/paidPreview.js";
 import { billingDownloadName } from "./billingDocumentFile.service.js";
 
 // Every function takes the database client last, so a test can run one inside a transaction it rolls back
@@ -418,6 +419,18 @@ export async function cancelBillingDocument(
     select: { id: true, serial: true, docType: true },
   });
   if (!doc) throw new NotFoundError("Document not found");
+  // A Refund Voucher that ended an unused paid preview cannot be undone: the purchase would stay refunded.
+  if (
+    doc.docType === "RFV" &&
+    (await db.paidPreviewRefund.findFirst({
+      where: { failureReason: voucherRefundNote(doc.serial) },
+      select: { id: true },
+    }))
+  ) {
+    throw new ConflictError(
+      "This Refund Voucher ended the paid preview and cannot be cancelled"
+    );
+  }
 
   const cancellation = await inTransaction(db, async (tx) => {
     const { count } = await tx.billingDocument.updateMany({

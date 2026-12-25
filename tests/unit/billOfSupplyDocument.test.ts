@@ -249,6 +249,38 @@ describe("issueBillOfSupplyInTx", () => {
     expect(mocks.issue).not.toHaveBeenCalled();
   });
 
+  it("with the switch off reads nothing more for an order the caller knows has no paid preview", async () => {
+    mocks.flag.mockResolvedValue(false);
+    const tx = fakeTx(
+      orderRow({ previewAdvance: dec("0"), paidPreviewId: null })
+    );
+    expect(
+      await issueBillOfSupplyInTx(
+        tx as unknown as Prisma.TransactionClient,
+        "order-1",
+        ISSUED_AT,
+        null
+      )
+    ).toBeNull();
+    expect(tx.order.findUnique).not.toHaveBeenCalled();
+    expect(tx.paidPreview.findUnique).not.toHaveBeenCalled();
+    expect(tx.order.findUniqueOrThrow).not.toHaveBeenCalled();
+    expect(mocks.issue).not.toHaveBeenCalled();
+  });
+
+  it("with the switch off and a paid preview known still looks for its voucher", async () => {
+    mocks.flag.mockResolvedValue(false);
+    const tx = fakeTx(orderRow(), receipt);
+    const made = await issueBillOfSupplyInTx(
+      tx as unknown as Prisma.TransactionClient,
+      "order-1",
+      ISSUED_AT,
+      "preview-1"
+    );
+    expect(made).toEqual({ id: "doc-1", created: true });
+    expect(tx.order.findUnique).toHaveBeenCalled();
+  });
+
   it("with the switch off still bills a book bought with the advance of a voucher in the new numbering", async () => {
     mocks.flag.mockResolvedValue(false);
     const tx = fakeTx(orderRow(), receipt);

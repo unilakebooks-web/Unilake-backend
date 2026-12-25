@@ -294,10 +294,15 @@ function previewRecordsSql(
             THEN 'used' ELSE 'held' END
           WHEN 'LAPSED' THEN
             -- A fee given back by a Refund Voucher before the lapse is not a kept, taxable fee.
+            -- Two separate lookups, compared as the enum type, so each can use its unique index.
             CASE WHEN EXISTS (
               SELECT 1 FROM billing_documents rfv
-              WHERE rfv."docType"::text = 'RFV' AND rfv.status::text = 'ISSUED'
-                AND (rfv."paidPreviewId" = p.id OR rfv."linkedDocumentId" = p."receiptDocumentId")
+              WHERE rfv."docType" = 'RFV'::"BillingDocType" AND rfv.status = 'ISSUED'::"BillingDocStatus"
+                AND rfv."paidPreviewId" = p.id
+            ) OR EXISTS (
+              SELECT 1 FROM billing_documents rfv
+              WHERE rfv."docType" = 'RFV'::"BillingDocType" AND rfv.status = 'ISSUED'::"BillingDocStatus"
+                AND rfv."linkedDocumentId" = p."receiptDocumentId"
             ) THEN 'refundPending' ELSE 'taxable' END
           ELSE CASE WHEN p."disputeStatus" = 'lost' THEN 'lostDispute' ELSE 'refundPending' END
         END AS bucket,

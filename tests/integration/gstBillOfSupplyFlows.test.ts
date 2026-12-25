@@ -884,33 +884,60 @@ describe("a Credit Note and a Refund Voucher, issued by hand", () => {
     ).toBe(1);
   });
 
-  it("a cancelled document cannot be refunded, and nothing is issued with the switch off", async () => {
+  it("a cancelled document cannot be refunded, and a document that exists can be refunded with the switch off", async () => {
+    // The original document proves the new regime for that purchase, so turning the switch off does not take the
+    // refund of it away.
     const p = await paidPreview("rfvoff");
     const rv = await prisma.billingDocument.findFirstOrThrow({
       where: { docType: "RV", paidPreviewId: p.preview.id },
     });
     await flag(false);
-    await expect(
-      issueRefundVoucher({
-        originalId: rv.id,
-        reason: "Off",
-        adminUserId: ADMIN,
-        issuedAt: REFUND_AT,
-      })
-    ).rejects.toThrow(/not switched on/);
-    await flag(true);
+    try {
+      await expect(
+        issueRefundVoucher({
+          originalId: rv.id,
+          reason: "Off",
+          adminUserId: ADMIN,
+          issuedAt: REFUND_AT,
+        })
+      ).resolves.toMatchObject({ docType: "RFV", linkedDocumentId: rv.id });
+    } finally {
+      await flag(true);
+    }
+
+    const gone = await paidPreview("rfvgone");
+    const rvGone = await prisma.billingDocument.findFirstOrThrow({
+      where: { docType: "RV", paidPreviewId: gone.preview.id },
+    });
     await prisma.billingDocument.update({
-      where: { id: rv.id },
+      where: { id: rvGone.id },
       data: { status: "CANCELLED" },
     });
     await expect(
       issueRefundVoucher({
-        originalId: rv.id,
+        originalId: rvGone.id,
         reason: "Gone",
         adminUserId: ADMIN,
         issuedAt: REFUND_AT,
       })
     ).rejects.toThrow(/cancelled/);
+  });
+
+  it("a Credit Note can be issued with the switch off, against a bill that exists", async () => {
+    const { bos } = await billedAdvanceBook("cnoff");
+    await flag(false);
+    try {
+      await expect(
+        issueCreditNote({
+          originalId: bos.id,
+          reason: "Returned after the switch went off",
+          adminUserId: ADMIN,
+          issuedAt: REFUND_AT,
+        })
+      ).resolves.toMatchObject({ docType: "CN", linkedDocumentId: bos.id });
+    } finally {
+      await flag(true);
+    }
   });
 });
 

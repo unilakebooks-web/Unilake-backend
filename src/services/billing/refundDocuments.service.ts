@@ -9,8 +9,11 @@
 // changed: a refund is a new document linked to it, with its own serial, drawn, stored and emailed like the rest.
 //
 // A Refund Voucher on an advance that is still unused (the paid preview is PAID) refunds the whole advance and ends
-// the purchase as a refunded one in the same transaction. That is paper only: no money is sent and no refund row is
-// made, so nothing is refunded twice and the purchase cannot be bought again by itself.
+// the purchase as a refunded one in the same transaction. That is paper only: no money is sent. The purchase gets
+// one refund row that is already paid out and says so in its note, so the customer is told the fee is refunded, can
+// buy the preview again, the money screens count it as refunded, and the refund sweep has nothing to send (a
+// row left to be requested would be sent to Razorpay by itself and refund the fee twice). The team returns the
+// money by hand, so such a Refund Voucher cannot be cancelled: the purchase would stay refunded.
 
 import type { Prisma } from "../../generated/prisma/client.js";
 import { prisma } from "../../lib/prisma.js";
@@ -22,8 +25,8 @@ import {
 } from "../../utils/errors.js";
 import { BOOK_HSN_CODE } from "../../config/billing.js";
 import { RESERVATION_WINDOW_MINUTES } from "../../config/coupon.js";
+import { PAID_PREVIEW_CURRENCY } from "../../config/paidPreview.js";
 import type { BillingDocType, BillingPdfInput } from "./billingTypes.js";
-import { isGstBillingEnabled } from "./billingFlag.js";
 import {
   finishBillingDocument,
   issueDocumentInTx,
@@ -31,7 +34,8 @@ import {
   thawInput,
 } from "./billingDocument.service.js";
 import { adminDocumentOut } from "./billingDocumentRead.service.js";
-import { notHeld } from "../paidPreviewCredit.service.js";
+import { notDisputed, notHeld } from "../paidPreviewCredit.service.js";
+import { voucherRefundNote } from "../../utils/paidPreview.js";
 import { buildCreditNoteFilename } from "./filenames.js";
 import { moneyToPaise, paiseToMoney } from "./taxMath.js";
 
@@ -82,14 +86,20 @@ async function issueRefundDocument(
 ) {
   const names = KIND[kind];
   const made = await prisma.$transaction(async (tx) => {
-    if (!(await isGstBillingEnabled(tx))) {
-      throw new ConflictError("The new billing is not switched on");
-    }
+    // No check of the switch: the original document proves the purchase belongs to the new billing, so a refund
+    // of it stays possible after the switch is turned off.
     // The purchase of a Receipt Voucher is locked before the voucher, the order a lapse takes them in, so a
     // Refund Voucher and a lapse wait for each other and never deadlock.
     const [purchase] =
       kind === "RFV"
-        ? await tx.$queryRaw<{ id: string; status: string }[]>`SELECT "id", "status"::text AS "status" FROM "paid_previews" WHERE "receiptDocumentId" = ${input.originalId} FOR UPDATE`
+        ? await tx.$queryRaw<
+            {
+              id: string;
+              status: string;
+              razorpayPaymentId: string | null;
+              razorpayOrderId: string;
+            }[]
+          >`SELECT "id", "status"::text AS "status", "razorpayPaymentId", "razorpayOrderId" FROM "paid_previews" WHERE "receiptDocumentId" = ${input.originalId} FOR UPDATE`
         : [];
     // Two admins pressing the button at once: the second waits here, then finds the first one's document.
     await tx.$queryRaw`SELECT "id" FROM "billing_documents" WHERE "id" = ${input.originalId} FOR UPDATE`;
@@ -150,17 +160,44 @@ async function issueRefundDocument(
     // An advance that is still unused ends here: it is refunded whole and the purchase ends as a refunded one, so
     // the credit and the book can no longer use it and the lapse no longer invoices it. A purchase that already
     // ended another way (refunded at Razorpay, bought again) only gets the document.
+    let endedPurchase: { id: string; razorpayPaymentId: string; razorpayOrderId: string } | null = null;
+    // The refund id the team typed is the row's own only if no other row holds it (the column is unique).
+    let endedRefundId: string | null = null;
     if (purchase?.status === "PAID") {
       if (refundPaise !== originalPaise) {
         throw new ValidationError(
           "A Refund Voucher for an advance covers the whole advance"
         );
       }
+      if (!purchase.razorpayPaymentId) {
+        throw new ConflictError(
+          "The payment of this advance is not recorded, so it cannot be refunded here"
+        );
+      }
+      if (
+        await tx.paidPreviewRefund.findUnique({
+          where: { razorpayPaymentId: purchase.razorpayPaymentId },
+          select: { id: true },
+        })
+      ) {
+        throw new ConflictError(
+          "A refund of this fee payment is already recorded"
+        );
+      }
+      if (
+        input.refundRef &&
+        !(await tx.paidPreviewRefund.findUnique({
+          where: { razorpayRefundId: input.refundRef },
+          select: { id: true },
+        }))
+      ) {
+        endedRefundId = input.refundRef;
+      }
       const { count } = await tx.paidPreview.updateMany({
         where: {
           id: purchase.id,
           status: "PAID",
-          AND: [notHeld(new Date())],
+          AND: [notDisputed, notHeld(new Date())],
         },
         data: {
           status: "REFUNDED",
@@ -170,10 +207,22 @@ async function issueRefundDocument(
         },
       });
       if (count !== 1) {
+        // Told apart, so the team is not sent to wait for a book payment when the fee payment is in a dispute.
+        const inDispute =
+          (await tx.paidPreview.count({
+            where: { id: purchase.id, NOT: notDisputed },
+          })) === 1;
         throw new ConflictError(
-          `A book payment using this credit may be in progress. Try again in ${RESERVATION_WINDOW_MINUTES} minutes.`
+          inDispute
+            ? "This fee payment is in a dispute and cannot be refunded yet"
+            : `A book payment using this credit may be in progress. Try again in ${RESERVATION_WINDOW_MINUTES} minutes.`
         );
       }
+      endedPurchase = {
+        id: purchase.id,
+        razorpayPaymentId: purchase.razorpayPaymentId,
+        razorpayOrderId: purchase.razorpayOrderId,
+      };
     }
 
     const before = thawInput(original.pdfInput);
@@ -229,6 +278,24 @@ async function issueRefundDocument(
         sessionString: sessionStringOf(original.orderSessionId),
       },
     });
+
+    // The refund row of the purchase this voucher ended, already paid out and already told: the money is returned by
+    // hand, and nothing here sends it or mails the customer about it.
+    if (endedPurchase) {
+      await tx.paidPreviewRefund.create({
+        data: {
+          paidPreviewId: endedPurchase.id,
+          razorpayPaymentId: endedPurchase.razorpayPaymentId,
+          razorpayOrderId: endedPurchase.razorpayOrderId,
+          razorpayRefundId: endedRefundId,
+          amount: refundPaise,
+          currency: PAID_PREVIEW_CURRENCY,
+          status: "PROCESSED",
+          failureReason: voucherRefundNote(document.serial),
+          notifiedAt: new Date(),
+        },
+      });
+    }
 
     // A Credit Note pairs one to one with its bill: the bill's file name with the new serial in its place.
     if (kind === "CN" && original.pdfFilename) {

@@ -110,11 +110,16 @@ async function hasAdvanceVoucher(
 export async function issueBillOfSupplyInTx(
   tx: Prisma.TransactionClient,
   orderId: string,
-  issuedAt: Date
+  issuedAt: Date,
+  /** What the caller already knows of the order's paid preview: null means it has none, so nothing is read for it. */
+  paidPreviewId?: string | null
 ): Promise<MadeDocument | null> {
   // With the switch off only a book bought with the advance of a Receipt Voucher goes on in the new numbering:
   // that voucher is settled by this bill and by nothing else. Any other order takes the old bill.
-  if (!(await isGstBillingEnabled(tx)) && !(await hasAdvanceVoucher(tx, orderId))) {
+  if (
+    !(await isGstBillingEnabled(tx)) &&
+    (paidPreviewId === null || !(await hasAdvanceVoucher(tx, orderId)))
+  ) {
     return null;
   }
 

@@ -69,5 +69,10 @@ describe("countOrdersBilledTheOldWay", () => {
     expect(sql).toContain('o."billIssuedAt" >=');
     expect(sql).toContain("NOT EXISTS");
     expect(sql).toContain("o.\"currency\" = 'INR'");
+    // Only the last 30 days, and not a book bought with a credit paid before the switch (no voucher), which keeps
+    // the old bill on purpose.
+    expect(sql).toContain("NOW() - INTERVAL '30 days'");
+    expect(sql).toContain('p."receiptDocumentId" IS NOT NULL');
+    expect(sql).toContain('o."paidPreviewId" IS NULL');
   });
 });

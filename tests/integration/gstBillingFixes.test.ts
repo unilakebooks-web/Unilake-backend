@@ -35,7 +35,7 @@ const store = vi.hoisted(() => ({
   failBook: false as false | "logic" | "transient",
   failVoucher: false,
   // What the stubbed Razorpay answers for a payment.
-  fee: null as null | { fee: number; tax: number },
+  fee: null as null | { fee: number; tax: number; created_at?: number },
 }));
 
 vi.mock("../../src/lib/r2.js", async (importOriginal) => ({
@@ -146,7 +146,12 @@ import { prisma } from "../../src/lib/prisma.js";
 import { logger } from "../../src/lib/logger.js";
 import type { Prisma } from "../../src/generated/prisma/client.js";
 import { applyPreviewPayment } from "../../src/services/paidPreview.service.js";
-import { getAdminPaidPreviewSettings } from "../../src/services/paidPreview.service.js";
+import {
+  getAdminPaidPreviewSettings,
+  listPaidPreviews,
+} from "../../src/services/paidPreview.service.js";
+import { getSessionPreviewView } from "../../src/services/paidPreviewView.service.js";
+import { rebuyGuard } from "../../src/utils/paidPreview.js";
 import { sweepPaidPreviews } from "../../src/services/paidPreviewSweep.service.js";
 import { applyCapturedPayment } from "../../src/services/webhook.service.js";
 import { returnUsedCreditInTx } from "../../src/services/paidPreviewCredit.service.js";
@@ -160,6 +165,7 @@ import {
 import { recordRazorpayFee } from "../../src/services/billing/razorpayFee.service.js";
 import { countOrdersBilledTheOldWay } from "../../src/services/billing/billingFlag.js";
 import {
+  cancelBillingDocument,
   getAdminBillingDocument,
   getCustomerBillingDocument,
   listCustomerBillingDocuments,
@@ -585,6 +591,63 @@ describe("a billing error never stops a payment being recorded", () => {
     expect(await countOrdersBilledTheOldWay()).toBeGreaterThanOrEqual(waiting + 1);
   });
 
+  it("the daily count leaves out a book bought with a credit paid before the switch, and an order older than 30 days", async () => {
+    const stamp = `${Date.now()}`.slice(-5);
+    let serialNo = 0;
+    const oldBill = () => {
+      serialNo += 1;
+      return `BOS-99-${stamp.slice(0, 4)}${serialNo}`;
+    };
+    const base = await countOrdersBilledTheOldWay();
+
+    // Billed the old way with a voucher behind its credit: this is the failure the summary is there to show.
+    const withVoucher = await pending("oldwayrv");
+    await capture(withVoucher, "oldwayrv");
+    await newOrder(withVoucher.session.id, withVoucher.id, {
+      paidPreviewId: withVoucher.preview.id,
+      previewAdvance: 49,
+      billNumber: oldBill(),
+      billIssuedAt: new Date(),
+    });
+    const direct = await directOrder("oldwaydirect", {
+      billNumber: oldBill(),
+      billIssuedAt: new Date(),
+    });
+    expect(direct.order.id).toBeTruthy();
+    expect(await countOrdersBilledTheOldWay()).toBe(base + 2);
+
+    // A credit paid before the switch has no voucher: its book keeps the old bill on purpose.
+    const early = await pending("oldwayearly", { status: "PAID" });
+    await newOrder(early.session.id, early.id, {
+      paidPreviewId: early.preview.id,
+      previewAdvance: 49,
+      billNumber: oldBill(),
+      billIssuedAt: new Date(),
+    });
+    expect(await countOrdersBilledTheOldWay()).toBe(base + 2);
+
+    // And one billed more than 30 days ago is not in the summary any more, though the switch was turned on before it.
+    await prisma.systemConfig.update({
+      where: { key: GST_BILLING_FLAG_KEY },
+      data: { updatedAt: new Date(Date.now() - 40 * 86_400_000) },
+    });
+    try {
+      // The earlier orders of other tests now count too, so the count is compared with itself.
+      const counted = await countOrdersBilledTheOldWay();
+      await directOrder("oldwayancient", {
+        billNumber: oldBill(),
+        billIssuedAt: new Date(Date.now() - 31 * 86_400_000),
+      });
+      await directOrder("oldwayrecent", {
+        billNumber: oldBill(),
+        billIssuedAt: new Date(Date.now() - 29 * 86_400_000),
+      });
+      expect(await countOrdersBilledTheOldWay()).toBe(counted + 1);
+    } finally {
+      await flag(true);
+    }
+  });
+
   it("a database error that passes fails the payment transaction instead, so the payment is delivered again", async () => {
     const before = await counterOf("BOS", 2022);
     const { order } = await directOrder("savetransient");
@@ -996,9 +1059,9 @@ describe("a fee bought again twice", () => {
 describe("a Refund Voucher on a fee that is still PAID", () => {
   beforeAll(() => flag(true));
 
-  it("ends the purchase as refunded, with no refund row, and no invoice follows", async () => {
+  it("ends the purchase as refunded, with one refund row already paid out, and no invoice follows", async () => {
     const p = await pending("rfvlapse");
-    await capture(p, "rfvlapse");
+    const paid = await capture(p, "rfvlapse");
     const rv = await prisma.billingDocument.findFirstOrThrow({
       where: { docType: "RV", paidPreviewId: p.preview.id },
     });
@@ -1017,9 +1080,28 @@ describe("a Refund Voucher on a fee that is still PAID", () => {
     expect(ended.status).toBe("REFUNDED");
     expect(ended.refundedAt).not.toBeNull();
     expect(ended.heldOrderId).toBeNull();
-    // Paper only: no refund is sent, so none is recorded, and the purchase cannot be bought again by itself.
+    // Paper only, but the purchase is not stranded: its refund is recorded as paid out, so nothing is sent to
+    // Razorpay (a row still to be requested would be sent by the sweep) and the customer is not mailed.
+    const rows = await prisma.paidPreviewRefund.findMany({
+      where: { paidPreviewId: p.preview.id },
+    });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      razorpayPaymentId: paid,
+      razorpayOrderId: p.preview.razorpayOrderId,
+      razorpayRefundId: null,
+      amount: 4900,
+      currency: "INR",
+      status: "PROCESSED",
+    });
+    expect(rows[0]!.notifiedAt).not.toBeNull();
     expect(
-      await prisma.paidPreviewRefund.count({ where: { paidPreviewId: p.preview.id } })
+      await prisma.paidPreviewRefund.count({
+        where: {
+          paidPreviewId: p.preview.id,
+          status: { in: ["REQUESTED", "PENDING"] },
+        },
+      })
     ).toBe(0);
 
     await withMadePage(p.session.id, p.preview.id);
@@ -1139,7 +1221,10 @@ describe("a Refund Voucher on a fee that is still PAID", () => {
       adminUserId: ADMIN,
       issuedAt: REFUND_AT,
     });
-    // How such a purchase was left before a Refund Voucher ended it.
+    // How such a purchase was left before a Refund Voucher ended it: still PAID, and no refund row.
+    await prisma.paidPreviewRefund.deleteMany({
+      where: { paidPreviewId: p.preview.id },
+    });
     await prisma.paidPreview.update({
       where: { id: p.preview.id },
       data: { status: "PAID", refundedAt: null },
@@ -1173,8 +1258,9 @@ describe("a Refund Voucher on a fee that is still PAID", () => {
     ).toBe(0);
   });
 
-  it("and a lapse racing it end with exactly one of the two documents", async () => {
-    for (const label of ["race1", "race2"]) {
+  it("and a lapse racing it end with exactly one of the two documents, over several rounds", async () => {
+    const won = { RFV: 0, INV: 0 };
+    for (const label of ["race1", "race2", "race3", "race4", "race5", "race6"]) {
       const p = await pending(label);
       await capture(p, label);
       const rv = await prisma.billingDocument.findFirstOrThrow({
@@ -1197,19 +1283,28 @@ describe("a Refund Voucher on a fee that is still PAID", () => {
         },
         select: { docType: true },
       });
-      // Never both, and one of them always: the other was refused or never started.
+      // The invariant: exactly one of the two documents, never both and never none.
       expect(made).toHaveLength(1);
+      const kind = made[0]!.docType as "RFV" | "INV";
+      won[kind] += 1;
       const status = (
         await prisma.paidPreview.findUniqueOrThrow({ where: { id: p.preview.id } })
       ).status;
-      if (made[0]!.docType === "RFV") {
+      const rows = await prisma.paidPreviewRefund.count({
+        where: { paidPreviewId: p.preview.id },
+      });
+      // The purchase and its refund row agree with the document that was made.
+      if (kind === "RFV") {
         expect(refund!.status).toBe("fulfilled");
         expect(status).toBe("REFUNDED");
+        expect(rows).toBe(1);
       } else {
         expect(refund!.status).toBe("rejected");
         expect(status).toBe("LAPSED");
+        expect(rows).toBe(0);
       }
     }
+    expect(won.RFV + won.INV).toBe(6);
   });
 
   it("cannot be issued once the advance is settled by a Tax Invoice or a Bill of Supply", async () => {
@@ -1251,6 +1346,233 @@ describe("a Refund Voucher on a fee that is still PAID", () => {
         issuedAt: REFUND_AT,
       })
     ).rejects.toThrow("used for Bill of Supply");
+  });
+});
+
+describe("a Refund Voucher that ends an unused fee: what follows", () => {
+  beforeAll(() => flag(true));
+
+  /** What the customer's book page shows of the purchase. */
+  async function customerView(sessionId: string) {
+    const session = await prisma.orderSession.findUniqueOrThrow({
+      where: { id: sessionId },
+      include: { order: { select: { status: true } }, paidPreview: true },
+    });
+    return getSessionPreviewView(session as never, []);
+  }
+
+  async function paidWithVoucher(label: string) {
+    const p = await pending(label);
+    const paid = await capture(p, label);
+    return { ...p, paid, rv: await voucherOf(paid) };
+  }
+
+  const voucher = (originalId: string, over: Record<string, unknown> = {}) =>
+    issueRefundVoucher({
+      originalId,
+      reason: "Refunded by hand",
+      adminUserId: ADMIN,
+      issuedAt: REFUND_AT,
+      ...over,
+    });
+
+  it("shows the customer a fee that is refunded, which can be bought again, and the admin a refunded fee", async () => {
+    const p = await paidWithVoucher("rfvview");
+    await voucher(p.rv.id);
+
+    const view = await customerView(p.session.id);
+    expect(view.paidPreview).toMatchObject({
+      status: "REFUNDED",
+      canBuyAgain: true,
+      refund: { state: "PAID_OUT" },
+    });
+    // The same guard checkout uses to let the preview be bought again.
+    expect(
+      await prisma.paidPreview.count({ where: { id: p.preview.id, ...rebuyGuard } })
+    ).toBe(1);
+
+    const listed = await listPaidPreviews({ page: 1, pageSize: 100, status: "REFUNDED" });
+    const entry = listed.entries.find((e) => e.id === p.preview.id);
+    expect(entry?.feeRefund).toBe("DONE");
+  });
+
+  it("is refused while the fee payment is in a dispute, with its own message, and changes nothing", async () => {
+    const p = await paidWithVoucher("rfvdispute");
+    await prisma.paidPreview.update({
+      where: { id: p.preview.id },
+      data: { disputeId: `disp_${MARK}${RUN}`, disputeStatus: "open" },
+    });
+    await expect(voucher(p.rv.id)).rejects.toThrow(
+      "This fee payment is in a dispute and cannot be refunded yet"
+    );
+    expect(
+      (await prisma.paidPreview.findUniqueOrThrow({ where: { id: p.preview.id } }))
+        .status
+    ).toBe("PAID");
+    expect(
+      await prisma.billingDocument.count({
+        where: { docType: "RFV", linkedDocumentId: p.rv.id },
+      })
+    ).toBe(0);
+    expect(
+      await prisma.paidPreviewRefund.count({ where: { paidPreviewId: p.preview.id } })
+    ).toBe(0);
+
+    // A dispute that is over (won) no longer stops it.
+    await prisma.paidPreview.update({
+      where: { id: p.preview.id },
+      data: { disputeStatus: "won" },
+    });
+    await expect(voucher(p.rv.id)).resolves.toMatchObject({ docType: "RFV" });
+  });
+
+  it("is refused with the book payment message only while a book payment holds the credit", async () => {
+    const p = await paidWithVoucher("rfvheld");
+    await prisma.paidPreview.update({
+      where: { id: p.preview.id },
+      data: { heldAt: new Date() },
+    });
+    await expect(voucher(p.rv.id)).rejects.toThrow(
+      "A book payment using this credit may be in progress"
+    );
+    expect(
+      (await prisma.paidPreview.findUniqueOrThrow({ where: { id: p.preview.id } }))
+        .status
+    ).toBe("PAID");
+    expect(
+      await prisma.paidPreviewRefund.count({ where: { paidPreviewId: p.preview.id } })
+    ).toBe(0);
+  });
+
+  it("goes through a purchase bought again: its second voucher can end it too, with a refund id typed twice", async () => {
+    const p = await paidWithVoucher("rfvrebuy");
+    const ref = `rfnd_${MARK}${RUN}rfvrebuy`;
+    await voucher(p.rv.id, { refundRef: ref });
+    const first = await prisma.paidPreviewRefund.findFirstOrThrow({
+      where: { paidPreviewId: p.preview.id },
+    });
+    expect(first.razorpayRefundId).toBe(ref);
+    expect(first.status).toBe("PROCESSED");
+
+    // The customer buys it again: the same row goes back to unpaid with a new Razorpay order, as checkout does.
+    const secondOrder = `order_${MARK}${RUN}rfvrebuy2`;
+    await prisma.paidPreview.update({
+      where: { id: p.preview.id },
+      data: {
+        status: "PENDING",
+        razorpayOrderId: secondOrder,
+        paidAt: null,
+        expiresAt: null,
+        refundedAt: null,
+        receiptDocumentId: null,
+        supersededRazorpayOrderIds: {
+          push: [p.preview.razorpayOrderId, `pay:${p.paid}`],
+        },
+      },
+    });
+    const secondPay = `pay_${MARK}${RUN}rfvrebuy2`;
+    await applyPreviewPayment(
+      p.preview.id,
+      secondOrder,
+      secondPay,
+      paymentAt(new Date("2023-03-01T15:00:00+05:30"))
+    );
+    const rv2 = await voucherOf(secondPay);
+    expect(
+      (await prisma.paidPreview.findUniqueOrThrow({ where: { id: p.preview.id } }))
+        .status
+    ).toBe("PAID");
+
+    // The same reference typed again does not break the second voucher: the unique column is left empty.
+    await expect(voucher(rv2.id, { refundRef: ref })).resolves.toMatchObject({
+      docType: "RFV",
+      linkedDocumentId: rv2.id,
+    });
+    const rows = await prisma.paidPreviewRefund.findMany({
+      where: { paidPreviewId: p.preview.id },
+      orderBy: { createdAt: "asc" },
+    });
+    expect(rows.map((r) => r.razorpayPaymentId)).toEqual([p.paid, secondPay]);
+    expect(rows.map((r) => r.status)).toEqual(["PROCESSED", "PROCESSED"]);
+    expect(rows[1]!.razorpayRefundId).toBeNull();
+    const ended = await prisma.paidPreview.findUniqueOrThrow({
+      where: { id: p.preview.id },
+    });
+    expect(ended.status).toBe("REFUNDED");
+    // The customer sees the second refund as paid out, and the first one's row is untouched.
+    expect(await customerView(p.session.id)).toMatchObject({
+      paidPreview: { canBuyAgain: true, refund: { state: "PAID_OUT" } },
+    });
+  });
+
+  it("is not undone or doubled by a later message from Razorpay about the same payment", async () => {
+    const { recordPreviewRefundEvent } = await vi.importActual<
+      typeof import("../../src/services/paidPreviewRefund.service.js")
+    >("../../src/services/paidPreviewRefund.service.js");
+    const p = await paidWithVoucher("rfvevent");
+    const ref = `rfnd_${MARK}${RUN}rfvevent`;
+    await voucher(p.rv.id, { refundRef: ref });
+    const before = await prisma.paidPreviewRefund.findFirstOrThrow({
+      where: { paidPreviewId: p.preview.id },
+    });
+
+    // The team also refunded the money in the Razorpay dashboard (a refund with no receipt of ours), and the same
+    // refund is reported again under the id that was typed on the voucher, in each state it passes through.
+    const outside = { id: `rfnd_${MARK}${RUN}dash`, amount: 4900, receipt: null, status: "processed" };
+    await expect(recordPreviewRefundEvent(p.paid, outside, "PROCESSED")).resolves.toBe(true);
+    for (const status of ["PENDING", "PROCESSED", "FAILED"] as const) {
+      await expect(
+        recordPreviewRefundEvent(p.paid, { ...outside, id: ref }, status)
+      ).resolves.toBe(true);
+    }
+    const after = await prisma.paidPreviewRefund.findMany({
+      where: { paidPreviewId: p.preview.id },
+    });
+    expect(after).toHaveLength(1);
+    expect(after[0]).toMatchObject({
+      id: before.id,
+      status: "PROCESSED",
+      razorpayRefundId: ref,
+      failureReason: before.failureReason,
+      notifiedAt: before.notifiedAt,
+    });
+    expect(
+      (await prisma.paidPreview.findUniqueOrThrow({ where: { id: p.preview.id } }))
+        .status
+    ).toBe("REFUNDED");
+    // And no mail went to the customer for any of it, beyond the voucher's own.
+    expect(store.mails.filter((m) => /refund/i.test(m.subject) && !/voucher/i.test(m.subject))).toHaveLength(0);
+  });
+
+  it("cannot be cancelled once it ended the purchase, and a voucher that did not end one still can", async () => {
+    const p = await paidWithVoucher("rfvcancel");
+    const rfv = await voucher(p.rv.id);
+    await expect(
+      cancelBillingDocument(rfv.id, "Issued by mistake", ADMIN)
+    ).rejects.toThrow(
+      "This Refund Voucher ended the paid preview and cannot be cancelled"
+    );
+    expect(
+      (await prisma.billingDocument.findUniqueOrThrow({ where: { id: rfv.id } })).status
+    ).toBe("ISSUED");
+    expect(
+      await prisma.billingDocumentCancellation.count({ where: { documentId: rfv.id } })
+    ).toBe(0);
+    expect(
+      (await prisma.paidPreview.findUniqueOrThrow({ where: { id: p.preview.id } }))
+        .status
+    ).toBe("REFUNDED");
+
+    // A purchase refunded at Razorpay first: the voucher is paper only and may be cancelled as before.
+    const q = await paidWithVoucher("rfvcancelpaper");
+    await prisma.paidPreview.update({
+      where: { id: q.preview.id },
+      data: { status: "REFUNDED", refundedAt: new Date() },
+    });
+    const paper = await voucher(q.rv.id);
+    await expect(
+      cancelBillingDocument(paper.id, "Issued by mistake", ADMIN)
+    ).resolves.toMatchObject({ status: "CANCELLED" });
   });
 });
 
@@ -1579,7 +1901,8 @@ describe("Razorpay's fee", () => {
   });
 
   it("of nothing on a captured payment is saved as 0.00 and not asked for again", async () => {
-    store.fee = { fee: 0, tax: 0 };
+    // Razorpay's own time of the payment: two hours ago, so a fee of nothing is believed.
+    store.fee = { fee: 0, tax: 0, created_at: Math.floor(Date.now() / 1000) - 2 * 3600 };
     const { order } = await directOrder("feezero");
     await pay(order.id, new Date("2023-03-15T11:00:00+05:30"));
     const [bos] = await bosOf(order.id);
@@ -1595,6 +1918,27 @@ describe("Razorpay's fee", () => {
     );
     // Saved, so it is no longer a candidate of the backfill.
     expect(await recordRazorpayFee(bos!.id)).toBe(false);
+  });
+
+  it("of nothing on a payment that is only minutes old is left empty, and saved once it is older", async () => {
+    store.fee = { fee: 0, tax: 0, created_at: Math.floor(Date.now() / 1000) - 5 * 60 };
+    const p = await pending("feeyoung");
+    await capture(p, "feeyoung");
+    const rv = await prisma.billingDocument.findFirstOrThrow({
+      where: { docType: "RV", paidPreviewId: p.preview.id },
+    });
+    await settled(rv.id);
+    expect(await recordRazorpayFee(rv.id)).toBe(false);
+    expect(
+      (await prisma.billingDocument.findUniqueOrThrow({ where: { id: rv.id } }))
+        .razorpayFee
+    ).toBeNull();
+    store.fee = { fee: 0, tax: 0, created_at: Math.floor(Date.now() / 1000) - 2 * 3600 };
+    expect(await recordRazorpayFee(rv.id)).toBe(true);
+    expect(
+      (await prisma.billingDocument.findUniqueOrThrow({ where: { id: rv.id } }))
+        .razorpayFee?.toString()
+    ).toBe("0");
   });
 
   it("is left empty when Razorpay has none yet, and filled in by the sweep later", async () => {
@@ -1659,8 +2003,13 @@ describe("the old paid preview tax screens include the new Tax Invoices", () => 
     expect(csv).toContain(
       `${inv.serial},Tax invoice,2023-03-31,Uttar Pradesh,,41.53,3.74,3.74,0.00,-0.01,49.00`
     );
-    // The row adds up: taxable value, taxes and round off give the total.
-    expect(41.53 + 3.74 + 3.74 + 0.0 - 0.01).toBeCloseTo(49.0, 2);
+    // The row adds up: taxable value, the three taxes and the round off give the total, read from the row itself.
+    const cells = csv
+      .split("\n")
+      .find((line) => line.startsWith(inv.serial))!
+      .split(",");
+    const [taxable, cgst, sgst, igst, roundOff, total] = cells.slice(5, 11).map(Number);
+    expect(taxable! + cgst! + sgst! + igst! + roundOff!).toBeCloseTo(total!, 2);
 
     const after = await getPaidPreviewMoney(null);
     const diff = (a: { toString(): string }, b: { toString(): string }) =>
@@ -1680,7 +2029,7 @@ describe("the old paid preview screens and a Refund Voucher", () => {
   const diff = (a: { toString(): string }, b: { toString(): string }) =>
     (Number(a.toString()) - Number(b.toString())).toFixed(2);
 
-  it("count a fee given back by a Refund Voucher as refund pending, never as a kept, taxable fee", async () => {
+  it("count a fee given back by a Refund Voucher as refunded, never as a kept, taxable fee or a refund still pending", async () => {
     const before = await getPaidPreviewMoney(null);
     const p = await pending("financerfv");
     await capture(p, "financerfv");
@@ -1698,10 +2047,23 @@ describe("the old paid preview screens and a Refund Voucher", () => {
     expect(after.lifetime.held.count - before.lifetime.held.count).toBe(0);
     expect(
       after.lifetime.refundPending.count - before.lifetime.refundPending.count
-    ).toBe(1);
-    expect(diff(after.lifetime.refundPending.amount, before.lifetime.refundPending.amount)).toBe(
+    ).toBe(0);
+    expect(after.lifetime.refunded.count - before.lifetime.refunded.count).toBe(1);
+    expect(diff(after.lifetime.refunded.amount, before.lifetime.refunded.amount)).toBe(
       "49.00"
     );
+
+    // The record list of the revenue screen has it as a refunded fee, with the note of the voucher.
+    const records = await listPaidPreviewRecords(
+      "preview-refunds",
+      "all",
+      undefined,
+      "refunded",
+      { page: 1, pageSize: 100 }
+    );
+    const row = records.rows.find((r) => r.previewId === p.preview.id);
+    expect(row).toMatchObject({ bucket: "refunded", amount: "49.00" });
+    expect(row?.refund?.status).toBe("PROCESSED");
   });
 
   it("do the same for a purchase that lapsed after its Refund Voucher (one an earlier version left PAID)", async () => {
@@ -1715,6 +2077,9 @@ describe("the old paid preview screens and a Refund Voucher", () => {
       reason: "Refunded by hand",
       adminUserId: ADMIN,
       issuedAt: REFUND_AT,
+    });
+    await prisma.paidPreviewRefund.deleteMany({
+      where: { paidPreviewId: p.preview.id },
     });
     await prisma.paidPreview.update({
       where: { id: p.preview.id },

@@ -224,6 +224,13 @@ export const isRetryRow = (row: {
   failureReason: string | null;
 }): boolean => isRetryNote(row.failureReason) || (row.status === "REQUESTED" && !!row.razorpayRefundId);
 
+/**
+ * The note on the refund row a Refund Voucher writes when it ends an unused purchase: the money is returned by hand,
+ * so the row is already paid out. The voucher is found again by this exact text, so it cannot be cancelled.
+ */
+export const voucherRefundNote = (serial: string) =>
+  `Refunded by hand, see Refund Voucher ${serial}.`;
+
 /** When the customer's refund was really started: the retry time after a retry, else the request. */
 export function refundStartedAt(row: { createdAt: Date; failureReason: string | null }): Date {
   const asked = row.failureReason?.match(RETRY_NOTE)?.[1];
