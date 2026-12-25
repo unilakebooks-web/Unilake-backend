@@ -101,8 +101,21 @@ export async function buildPdfInputFromRow(
   if (!context)
     throw new ConflictError("This document is not ready to download yet");
 
+  // The voucher of the purchase as it stands now (a purchase bought again has a second one), then the first.
+  const purchase =
+    !doc.linkedDocument && doc.paidPreviewId && doc.docType !== "RV"
+      ? await db.paidPreview.findUnique({
+          where: { id: doc.paidPreviewId },
+          select: { receiptDocumentId: true },
+        })
+      : null;
   const linked =
     doc.linkedDocument ??
+    (purchase?.receiptDocumentId
+      ? await db.billingDocument.findFirst({
+          where: { docType: "RV", id: purchase.receiptDocumentId },
+        })
+      : null) ??
     (doc.paidPreviewId && doc.docType !== "RV"
       ? await db.billingDocument.findFirst({
           where: { docType: "RV", paidPreviewId: doc.paidPreviewId },

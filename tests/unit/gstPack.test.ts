@@ -256,7 +256,7 @@ describe("the GST pack workbook", () => {
     }),
   ];
 
-  it("has the five sheets in the brief's order", async () => {
+  it("has the five sheets in the accountant's order", async () => {
     const { workbook } = await buildWorkbook(docs);
     expect(workbook.worksheets.map((w) => w.name)).toEqual([
       GST_PACK_SHEETS.exempt,

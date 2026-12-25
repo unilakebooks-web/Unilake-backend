@@ -38,6 +38,15 @@ vi.mock("../../src/lib/r2.js", async (importOriginal) => ({
     return file;
   },
 }));
+// Razorpay is never called: the fee of a payment is asked for after each document, and here it is not known yet.
+vi.mock("../../src/lib/razorpay.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/lib/razorpay.js")>()),
+  razorpay: {
+    payments: {
+      fetch: async (id: string) => ({ id, fee: null, tax: null }),
+    },
+  },
+}));
 vi.mock("../../src/lib/email.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/email.js")>()),
   sendEmail: async (params: (typeof store.mails)[number]) => {
@@ -58,6 +67,7 @@ import { applyPreviewPayment } from "../../src/services/paidPreview.service.js";
 import { sweepPaidPreviews } from "../../src/services/paidPreviewSweep.service.js";
 import { useCreditInTx } from "../../src/services/paidPreviewCredit.service.js";
 import { GST_BILLING_FLAG_KEY } from "../../src/config/billing.js";
+import { deleteTestBillingDocuments } from "../setup/billingCleanup.js";
 
 const MARK = "__vitest_gstflow__";
 const RUN = Math.random().toString(36).slice(2, 8);
@@ -70,6 +80,9 @@ let userId = "";
 let pageId = "";
 let flagBefore: string | null = null;
 let counter = 0;
+// The books this file made. The sweeps run with a made up clock and are told to look at these only: the test
+// database is shared, and a sweep must not invoice or draw anyone else's purchase.
+const ours: string[] = [];
 
 async function flag(on: boolean) {
   await prisma.systemConfig.upsert({
@@ -98,6 +111,7 @@ async function pending(
       shippingPhone: "9876543210",
     },
   });
+  ours.push(session.id);
   const preview = await prisma.paidPreview.create({
     data: {
       orderSessionId: session.id,
@@ -187,20 +201,8 @@ async function cleanUp() {
   });
   const ids = previews.map((p) => p.id);
   // The one place a billing document is ever removed: this test database, its own rows, guard off for the statement.
-  await prisma.$transaction([
-    prisma.$executeRawUnsafe(
-      `ALTER TABLE "billing_documents" DISABLE TRIGGER USER`
-    ),
-    prisma.billingDocument.deleteMany({
-      where: { paidPreviewId: { in: ids }, docType: "INV" },
-    }),
-    prisma.billingDocument.deleteMany({
-      where: { paidPreviewId: { in: ids } },
-    }),
-    prisma.$executeRawUnsafe(
-      `ALTER TABLE "billing_documents" ENABLE TRIGGER USER`
-    ),
-  ]);
+  // Only the documents of these tests, and never those of a financial year real documents are made in.
+  await deleteTestBillingDocuments({ paidPreviewId: { in: ids } });
   await prisma.paidPreviewRefund.deleteMany({
     where: { paidPreview: bySession },
   });
@@ -278,7 +280,7 @@ describe("with the new billing off", () => {
     const p = await pending("offlapse");
     await capture(p, p.id);
     await withMadePage(p.session.id, p.preview.id);
-    await sweepPaidPreviews(SWEEP_AT);
+    await sweepPaidPreviews(SWEEP_AT, ours);
     const row = await prisma.paidPreview.findUniqueOrThrow({
       where: { id: p.preview.id },
     });
@@ -446,7 +448,7 @@ describe("with the new billing on: the Tax Invoice at lapse", () => {
     await settled(rv!.id);
 
     // The sweep runs five days after the offer ended.
-    await sweepPaidPreviews(SWEEP_AT);
+    await sweepPaidPreviews(SWEEP_AT, ours);
 
     const row = await prisma.paidPreview.findUniqueOrThrow({
       where: { id: p.preview.id },
@@ -483,7 +485,7 @@ describe("with the new billing on: the Tax Invoice at lapse", () => {
     expect(store.mails.filter((m) => m.attachments?.length)).toHaveLength(2);
 
     // Another sweep makes nothing more.
-    await sweepPaidPreviews(new Date("2099-07-21T12:00:00+05:30"));
+    await sweepPaidPreviews(new Date("2099-07-21T12:00:00+05:30"), ours);
     expect(await docsOf(p.preview.id)).toHaveLength(2);
   });
 
@@ -494,7 +496,7 @@ describe("with the new billing on: the Tax Invoice at lapse", () => {
     });
     await capture(p, p.id);
     await withMadePage(p.session.id, p.preview.id);
-    await sweepPaidPreviews(SWEEP_AT);
+    await sweepPaidPreviews(SWEEP_AT, ours);
     const inv = (await docsOf(p.preview.id)).find((d) => d.docType === "INV")!;
     expect(inv.taxableValue.toString()).toBe("41.53");
     expect(inv.cgst.toString()).toBe("3.74");
@@ -511,7 +513,7 @@ describe("with the new billing on: the Tax Invoice at lapse", () => {
     });
     await capture(p, p.id);
     await withMadePage(p.session.id, p.preview.id);
-    await sweepPaidPreviews(SWEEP_AT);
+    await sweepPaidPreviews(SWEEP_AT, ours);
     const row = await prisma.paidPreview.findUniqueOrThrow({
       where: { id: p.preview.id },
     });
@@ -529,7 +531,7 @@ describe("with the new billing on: the Tax Invoice at lapse", () => {
         useCreditInTx(tx, p.preview.id, `${MARK}${RUN}ob`)
       )
     ).toBe(true);
-    await sweepPaidPreviews(SWEEP_AT);
+    await sweepPaidPreviews(SWEEP_AT, ours);
     const row = await prisma.paidPreview.findUniqueOrThrow({
       where: { id: p.preview.id },
     });
@@ -541,7 +543,7 @@ describe("with the new billing on: the Tax Invoice at lapse", () => {
     const p = await pending("lapsefirst");
     await capture(p, p.id);
     await withMadePage(p.session.id, p.preview.id);
-    await sweepPaidPreviews(SWEEP_AT);
+    await sweepPaidPreviews(SWEEP_AT, ours);
     expect(
       await prisma.$transaction((tx) =>
         useCreditInTx(tx, p.preview.id, `${MARK}${RUN}ol`)
@@ -562,7 +564,7 @@ describe("with the new billing on: the Tax Invoice at lapse", () => {
       const orderId = `${MARK}${RUN}order${i}`;
       const [used] = await Promise.all([
         prisma.$transaction((tx) => useCreditInTx(tx, p.preview.id, orderId)),
-        sweepPaidPreviews(SWEEP_AT),
+        sweepPaidPreviews(SWEEP_AT, ours),
       ]);
       const row = await prisma.paidPreview.findUniqueOrThrow({
         where: { id: p.preview.id },
@@ -601,7 +603,7 @@ describe("billing documents are never lost", () => {
     store.files.delete(done0.pdfKey!);
     store.mails.length = 0;
 
-    await sweepPaidPreviews(new Date(Date.now() + 10 * 60 * 1000));
+    await sweepPaidPreviews(new Date(Date.now() + 10 * 60 * 1000), ours);
 
     const done = await settled(rv!.id);
     expect(store.files.has(done.pdfKey!)).toBe(true);

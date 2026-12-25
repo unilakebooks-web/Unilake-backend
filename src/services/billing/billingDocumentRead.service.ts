@@ -63,6 +63,7 @@ export async function listCustomerBillingDocuments(
       where: { userId },
       select: {
         id: true,
+        orderSessionId: true,
         receiptDocumentId: true,
         orderSession: {
           select: { childName: true, comic: { select: { title: true } } },
@@ -91,6 +92,13 @@ export async function listCustomerBillingDocuments(
         { paidPreviewId: { in: previews.map((p) => p.id) } },
         // The voucher of a fee bought again after a refund carries no purchase id.
         { id: { in: previews.flatMap((p) => p.receiptDocumentId ?? []) } },
+        // Every voucher of a purchase bought again more than once, and the Refund Vouchers against them, through
+        // the book they were made for.
+        {
+          docType: { in: ["RV", "RFV"] },
+          paidPreviewId: null,
+          orderSessionId: { in: previews.map((p) => p.orderSessionId) },
+        },
       ],
     },
     orderBy: [{ issueDate: "asc" }, { seq: "asc" }],
@@ -102,6 +110,9 @@ export async function listCustomerBillingDocuments(
     previews.flatMap((p) =>
       p.receiptDocumentId ? [[p.receiptDocumentId, p.id] as const] : []
     )
+  );
+  const previewOfSession = new Map(
+    previews.map((p) => [p.orderSessionId, p.id] as const)
   );
   const group = (
     rows: { id: string; orderSession: (typeof previews)[number]["orderSession"] }[],
@@ -123,7 +134,11 @@ export async function listCustomerBillingDocuments(
       previews,
       (doc, id) =>
         !(doc.orderId && orderIds.has(doc.orderId)) &&
-        (doc.paidPreviewId ?? previewOfReceipt.get(doc.id)) === id
+        (doc.paidPreviewId ??
+          previewOfReceipt.get(doc.id) ??
+          ((doc.docType === "RV" || doc.docType === "RFV") && doc.orderSessionId
+            ? previewOfSession.get(doc.orderSessionId)
+            : undefined)) === id
     ).map(({ id, ...rest }) => ({ paidPreviewId: id, ...rest })),
     orders: group(orders, (doc, id) => doc.orderId === id).map(
       ({ id, ...rest }) => ({ orderId: id, ...rest })
@@ -165,6 +180,20 @@ export async function getCustomerBillingDocument(
   if (!owned && doc.docType === "RV") {
     const preview = await db.paidPreview.findFirst({
       where: { receiptDocumentId: doc.id },
+      select: { userId: true },
+    });
+    owned = preview?.userId === userId;
+  }
+  // An earlier voucher of a purchase bought again, and a Refund Voucher against such a voucher, carry no purchase
+  // id: they belong to whoever owns the purchase of the book they were made for.
+  if (
+    !owned &&
+    !doc.paidPreviewId &&
+    (doc.docType === "RV" || doc.docType === "RFV") &&
+    doc.orderSessionId
+  ) {
+    const preview = await db.paidPreview.findUnique({
+      where: { orderSessionId: doc.orderSessionId },
       select: { userId: true },
     });
     owned = preview?.userId === userId;
@@ -332,7 +361,7 @@ export async function listOrderBillingDocuments(
   const purchase = order.paidPreviewId
     ? await db.paidPreview.findUnique({
         where: { id: order.paidPreviewId },
-        select: { receiptDocumentId: true },
+        select: { receiptDocumentId: true, orderSessionId: true },
       })
     : null;
   const docs = await db.billingDocument.findMany({
@@ -345,6 +374,16 @@ export async function listOrderBillingDocuments(
         // The voucher of a fee bought again after a refund carries no purchase id.
         ...(purchase?.receiptDocumentId
           ? [{ id: purchase.receiptDocumentId }]
+          : []),
+        // Every voucher of the purchase and the Refund Vouchers against them, through the book they were made for.
+        ...(purchase
+          ? [
+              {
+                docType: { in: ["RV", "RFV"] as ("RV" | "RFV")[] },
+                paidPreviewId: null,
+                orderSessionId: purchase.orderSessionId,
+              },
+            ]
           : []),
       ],
     },

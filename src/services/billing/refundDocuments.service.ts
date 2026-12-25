@@ -7,6 +7,10 @@
 // printed. The amount is the whole original by default, or less. There is one document of each kind for an
 // original (the table allows no second), so a partial refund is also the last. The original document is never
 // changed: a refund is a new document linked to it, with its own serial, drawn, stored and emailed like the rest.
+//
+// A Refund Voucher on an advance that is still unused (the paid preview is PAID) refunds the whole advance and ends
+// the purchase as a refunded one in the same transaction. That is paper only: no money is sent and no refund row is
+// made, so nothing is refunded twice and the purchase cannot be bought again by itself.
 
 import type { Prisma } from "../../generated/prisma/client.js";
 import { prisma } from "../../lib/prisma.js";
@@ -17,6 +21,7 @@ import {
   ValidationError,
 } from "../../utils/errors.js";
 import { BOOK_HSN_CODE } from "../../config/billing.js";
+import { RESERVATION_WINDOW_MINUTES } from "../../config/coupon.js";
 import type { BillingDocType, BillingPdfInput } from "./billingTypes.js";
 import { isGstBillingEnabled } from "./billingFlag.js";
 import {
@@ -26,6 +31,7 @@ import {
   thawInput,
 } from "./billingDocument.service.js";
 import { adminDocumentOut } from "./billingDocumentRead.service.js";
+import { notHeld } from "../paidPreviewCredit.service.js";
 import { buildCreditNoteFilename } from "./filenames.js";
 import { moneyToPaise, paiseToMoney } from "./taxMath.js";
 
@@ -51,21 +57,20 @@ const KIND = {
   },
 } as const;
 
-/** A paid preview voucher whose advance a book or an invoice already used cannot be refunded as an advance. */
+/**
+ * A paid preview voucher whose advance a book or an invoice already used cannot be refunded as an advance. Found
+ * through the link to this very voucher: a purchase bought again after a refund has a second voucher, and the
+ * book or invoice of that second payment says nothing about the first.
+ */
 async function usedAdvanceDocument(
   tx: Prisma.TransactionClient,
-  receipt: { id: string; paidPreviewId: string | null }
+  receipt: { id: string }
 ) {
   return tx.billingDocument.findFirst({
     where: {
       docType: { in: ["BOS", "INV"] },
       status: "ISSUED",
-      OR: [
-        { linkedDocumentId: receipt.id },
-        ...(receipt.paidPreviewId
-          ? [{ paidPreviewId: receipt.paidPreviewId }]
-          : []),
-      ],
+      linkedDocumentId: receipt.id,
     },
     select: { docType: true, serial: true },
   });
@@ -80,6 +85,12 @@ async function issueRefundDocument(
     if (!(await isGstBillingEnabled(tx))) {
       throw new ConflictError("The new billing is not switched on");
     }
+    // The purchase of a Receipt Voucher is locked before the voucher, the order a lapse takes them in, so a
+    // Refund Voucher and a lapse wait for each other and never deadlock.
+    const [purchase] =
+      kind === "RFV"
+        ? await tx.$queryRaw<{ id: string; status: string }[]>`SELECT "id", "status"::text AS "status" FROM "paid_previews" WHERE "receiptDocumentId" = ${input.originalId} FOR UPDATE`
+        : [];
     // Two admins pressing the button at once: the second waits here, then finds the first one's document.
     await tx.$queryRaw`SELECT "id" FROM "billing_documents" WHERE "id" = ${input.originalId} FOR UPDATE`;
     const original = await tx.billingDocument.findUnique({
@@ -113,6 +124,11 @@ async function issueRefundDocument(
         );
       }
     }
+    if (purchase && (purchase.status === "APPLIED" || purchase.status === "LAPSED")) {
+      throw new ConflictError(
+        "This advance was used or invoiced and cannot be refunded as an advance"
+      );
+    }
     if (!original.pdfInput || !original.orderSessionId) {
       throw new ConflictError("This document cannot be refunded here");
     }
@@ -130,6 +146,35 @@ async function issueRefundDocument(
     }
     const refund = paiseToMoney(refundPaise);
     const originalTotal = paiseToMoney(originalPaise);
+
+    // An advance that is still unused ends here: it is refunded whole and the purchase ends as a refunded one, so
+    // the credit and the book can no longer use it and the lapse no longer invoices it. A purchase that already
+    // ended another way (refunded at Razorpay, bought again) only gets the document.
+    if (purchase?.status === "PAID") {
+      if (refundPaise !== originalPaise) {
+        throw new ValidationError(
+          "A Refund Voucher for an advance covers the whole advance"
+        );
+      }
+      const { count } = await tx.paidPreview.updateMany({
+        where: {
+          id: purchase.id,
+          status: "PAID",
+          AND: [notHeld(new Date())],
+        },
+        data: {
+          status: "REFUNDED",
+          refundedAt: new Date(),
+          heldOrderId: null,
+          heldAt: null,
+        },
+      });
+      if (count !== 1) {
+        throw new ConflictError(
+          `A book payment using this credit may be in progress. Try again in ${RESERVATION_WINDOW_MINUTES} minutes.`
+        );
+      }
+    }
 
     const before = thawInput(original.pdfInput);
     const session = await tx.orderSession.findUniqueOrThrow({

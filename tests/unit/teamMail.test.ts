@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const db = vi.hoisted(() => ({
   $executeRaw: vi.fn(),
+  $queryRaw: vi.fn(),
   $transaction: vi.fn(),
   order: { findUnique: vi.fn(), count: vi.fn() },
   pageVersion: { count: vi.fn() },
@@ -115,6 +116,7 @@ beforeEach(() => {
   });
   db.pageVersion.count.mockResolvedValue(0);
   db.bookReview.count.mockResolvedValue(0);
+  db.systemConfig.findUnique.mockResolvedValue(null);
 });
 
 describe("without team addresses", () => {
@@ -268,6 +270,43 @@ describe("daily summary", () => {
     expect(db.bookReview.count).toHaveBeenCalledWith({
       where: { status: "PENDING" },
     });
+  });
+
+  it("reports the orders paid with the new billing on and billed the old way, only when there are some", async () => {
+    db.systemConfig.findUnique.mockResolvedValue({
+      value: "on",
+      updatedAt: new Date("2026-12-20T00:00:00Z"),
+    });
+    db.$queryRaw.mockResolvedValue([{ count: 2 }]);
+    db.bookReview.count.mockResolvedValue(1);
+    expect(await sendDailyTeamSummary(MORNING)).toBe(2);
+    expect(firstMail().html).toContain(
+      "Orders paid with the new billing on but billed the old way: <strong>2</strong>"
+    );
+
+    sendEmail.mockClear();
+    db.systemConfig.findUnique.mockResolvedValue({
+      value: "on",
+      updatedAt: new Date("2026-12-20T00:00:00Z"),
+    });
+    db.$queryRaw.mockResolvedValue([{ count: 0 }]);
+    expect(await sendDailyTeamSummary(MORNING)).toBe(2);
+    expect(firstMail().html).not.toContain("billed the old way");
+  });
+
+  it("a day with only such an order is still reported, and a failed count never stops the summary", async () => {
+    db.systemConfig.findUnique.mockResolvedValue({
+      value: "on",
+      updatedAt: new Date("2026-12-20T00:00:00Z"),
+    });
+    db.$queryRaw.mockResolvedValue([{ count: 1 }]);
+    expect(await sendDailyTeamSummary(MORNING)).toBe(2);
+
+    sendEmail.mockClear();
+    db.$queryRaw.mockRejectedValue(new Error("database"));
+    db.bookReview.count.mockResolvedValue(1);
+    expect(await sendDailyTeamSummary(MORNING)).toBe(2);
+    expect(firstMail().html).not.toContain("billed the old way");
   });
 
   it("the first ever day is claimed by creating the row", async () => {

@@ -12,7 +12,10 @@ vi.mock("../../src/services/billing/pdf/renderBillingPdf.js", () => ({
   renderBillingPdf: mocks.render,
 }));
 
-import { loadBillingPdf } from "../../src/services/billing/billingDocumentFile.service.js";
+import {
+  buildPdfInputFromRow,
+  loadBillingPdf,
+} from "../../src/services/billing/billingDocumentFile.service.js";
 import { ConflictError } from "../../src/utils/errors.js";
 
 const ISSUED = new Date("2026-12-29T10:00:00Z");
@@ -74,5 +77,79 @@ describe("loadBillingPdf", () => {
       loadBillingPdf(row({ pdfKey: "k", pdfSha256: "abc" }))
     ).rejects.toBeInstanceOf(ConflictError);
     expect(mocks.render).not.toHaveBeenCalled();
+  });
+});
+
+describe("a Bill of Supply with no frozen content and no link to its voucher", () => {
+  const decimal = (value: string) => ({
+    gt: (other: number) => Number(value) > other,
+    toFixed: (digits: number) => Number(value).toFixed(digits),
+  });
+  const legacy = {
+    id: "d9",
+    docType: "BOS",
+    serial: "BOS-26-27-00009",
+    orderId: null,
+    paidPreviewId: "pp1",
+    linkedDocument: null,
+    customerName: "Asha",
+    contact: "9876543210",
+    stateName: "Karnataka",
+    stateCode: "29",
+    hsnSac: "4903",
+    issueDate: ISSUED,
+    grandTotal: decimal("1049"),
+    basePrice: decimal("1200"),
+    discount: decimal("151"),
+    advanceAdjusted: decimal("49"),
+    balancePaid: decimal("1000"),
+  } as never;
+
+  it("cites the voucher the purchase has now, which is the second one after a fee was bought again", async () => {
+    const db = {
+      order: { findUnique: vi.fn() },
+      paidPreview: {
+        findUnique: vi.fn().mockResolvedValue({
+          expiresAt: new Date("2027-01-28T18:29:59.999Z"),
+          receiptDocumentId: "rv2",
+          orderSession: { childName: "Kiansh", comic: { title: "Book" } },
+        }),
+      },
+      billingDocument: {
+        findFirst: vi.fn().mockResolvedValue({
+          serial: "RV-26-27-00002",
+          issueDate: ISSUED,
+        }),
+      },
+    };
+    const input = await buildPdfInputFromRow(legacy, db as never);
+    expect(db.billingDocument.findFirst).toHaveBeenCalledWith({
+      where: { docType: "RV", id: "rv2" },
+    });
+    expect(input.advanceRefSerial).toBe("RV-26-27-00002");
+  });
+
+  it("falls back to the voucher of the purchase id when the purchase names none", async () => {
+    const db = {
+      order: { findUnique: vi.fn() },
+      paidPreview: {
+        findUnique: vi.fn().mockResolvedValue({
+          expiresAt: new Date("2027-01-28T18:29:59.999Z"),
+          receiptDocumentId: null,
+          orderSession: { childName: "Kiansh", comic: { title: "Book" } },
+        }),
+      },
+      billingDocument: {
+        findFirst: vi.fn().mockResolvedValue({
+          serial: "RV-26-27-00001",
+          issueDate: ISSUED,
+        }),
+      },
+    };
+    const input = await buildPdfInputFromRow(legacy, db as never);
+    expect(db.billingDocument.findFirst).toHaveBeenCalledWith({
+      where: { docType: "RV", paidPreviewId: "pp1" },
+    });
+    expect(input.advanceRefSerial).toBe("RV-26-27-00001");
   });
 });

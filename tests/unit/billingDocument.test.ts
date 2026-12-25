@@ -203,9 +203,19 @@ describe("file keys", () => {
   });
 });
 
+/** The answer to the read that checks the claim is still held: the claim this call wrote, no checksum yet. */
+const claimStillHeld = async () => ({
+  pdfKey: db.billingDocument.updateMany.mock.calls
+    .map((c) => c[0].data.pdfKey as string | undefined)
+    .find((key) => key?.includes("#claimed:")),
+  pdfSha256: null,
+});
+
 describe("renderAndStoreDocument", () => {
   it("draws from the frozen row, uploads once and writes the checksum last", async () => {
-    db.billingDocument.findUnique.mockResolvedValue(stored);
+    db.billingDocument.findUnique
+      .mockResolvedValueOnce(stored)
+      .mockImplementationOnce(claimStillHeld);
     mocks.render.mockResolvedValue(new Uint8Array(BYTES));
 
     expect(await renderAndStoreDocument("d1")).toBe("stored");
@@ -251,8 +261,56 @@ describe("renderAndStoreDocument", () => {
     expect(mocks.render).not.toHaveBeenCalled();
   });
 
+  it("uploads nothing when the claim was given back and taken by another meanwhile", async () => {
+    db.billingDocument.findUnique
+      .mockResolvedValueOnce(stored)
+      .mockResolvedValueOnce({
+        pdfKey: "billing/26-27/RV/RV-26-27-00001.pdf#claimed:1",
+        pdfSha256: null,
+      });
+    mocks.render.mockResolvedValue(new Uint8Array(BYTES));
+
+    expect(await renderAndStoreDocument("d1")).toBe("busy");
+
+    expect(mocks.upload).not.toHaveBeenCalled();
+    // Only the claim write was made: nothing is given back that is not this call's own.
+    expect(db.billingDocument.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("uploads nothing when the row was finished by another holder meanwhile", async () => {
+    db.billingDocument.findUnique
+      .mockResolvedValueOnce(stored)
+      .mockResolvedValueOnce({ pdfKey: "billing/26-27/RV/RV-26-27-00001.pdf", pdfSha256: SHA });
+    mocks.render.mockResolvedValue(new Uint8Array(BYTES));
+
+    expect(await renderAndStoreDocument("d1")).toBe("busy");
+    expect(mocks.upload).not.toHaveBeenCalled();
+  });
+
+  it("uploads nothing when its own claim has grown old enough for the sweep to take it", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-12-30T10:00:00Z"));
+      db.billingDocument.findUnique
+        .mockResolvedValueOnce(stored)
+        .mockImplementationOnce(claimStillHeld);
+      // The drawing takes longer than half of the time after which a claim is taken as lost.
+      mocks.render.mockImplementation(async () => {
+        vi.setSystemTime(new Date("2026-12-30T10:09:00Z"));
+        return new Uint8Array(BYTES);
+      });
+
+      expect(await renderAndStoreDocument("d1")).toBe("busy");
+      expect(mocks.upload).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("gives the claim back when the upload fails, so the sweep can try again", async () => {
-    db.billingDocument.findUnique.mockResolvedValue(stored);
+    db.billingDocument.findUnique
+      .mockResolvedValueOnce(stored)
+      .mockImplementationOnce(claimStillHeld);
     mocks.render.mockResolvedValue(new Uint8Array(BYTES));
     mocks.upload.mockRejectedValue(new Error("R2 down"));
 
@@ -374,6 +432,7 @@ describe("settleBillingDocuments", () => {
       .mockResolvedValueOnce([{ id: "b" }]);
     db.billingDocument.findUnique
       .mockResolvedValueOnce(stored) // a, to draw
+      .mockImplementationOnce(claimStillHeld) // a, the claim is still held
       .mockResolvedValueOnce({
         ...stored,
         id: "b",
@@ -400,6 +459,25 @@ describe("settleBillingDocuments", () => {
     const grace = db.billingDocument.findMany.mock.calls[1]![0].where;
     expect(grace.pdfKey).toBeNull();
     expect(grace.createdAt.lt.getTime()).toBeLessThan(NOW.getTime());
+  });
+
+  it("looks at the oldest claims first, and at nothing but the given documents when it is told which", async () => {
+    db.billingDocument.findMany.mockResolvedValue([]);
+
+    await settleBillingDocuments(NOW);
+    expect(db.billingDocument.findMany.mock.calls[0]![0].orderBy).toEqual({
+      createdAt: "asc",
+    });
+    for (const call of db.billingDocument.findMany.mock.calls) {
+      expect(call[0].where).not.toHaveProperty("id");
+    }
+
+    db.billingDocument.findMany.mockClear();
+    await settleBillingDocuments(NOW, ["a", "b"]);
+    expect(db.billingDocument.findMany).toHaveBeenCalledTimes(3);
+    for (const call of db.billingDocument.findMany.mock.calls) {
+      expect(call[0].where.id).toEqual({ in: ["a", "b"] });
+    }
   });
 
   it("measures a lost claim from when it was made, not from when the document was made", async () => {

@@ -3,8 +3,8 @@
 // It runs inside the payment-captured transaction, only for the call that flipped the order to PAID, and calls
 // the database only. It returns the document, so the caller can draw, store and email it with
 // finishBillingDocument once the transaction has committed. It returns null when the new documents do not apply
-// (the switch is off, or the book was bought with a paid preview that has no Receipt Voucher because it was paid
-// before the switch), and the caller then takes the old bill number as before.
+// (the switch is off and the book was not bought with the advance of a Receipt Voucher, or the book was bought
+// with a paid preview that has no Receipt Voucher because it was paid before the switch), and the caller then takes the old bill number as before.
 //
 // What an issued Bill of Supply does and does not do when the order is cancelled later: nothing deletes it and
 // nothing edits it. A cancelled order with a refund keeps its Bill of Supply as issued; the books are put right
@@ -85,6 +85,23 @@ export function billOfSupplyAmounts(args: {
   };
 }
 
+/** Whether the order was priced with the advance of a paid preview that has a Receipt Voucher. */
+async function hasAdvanceVoucher(
+  tx: Prisma.TransactionClient,
+  orderId: string
+): Promise<boolean> {
+  const order = await tx.order.findUnique({
+    where: { id: orderId },
+    select: { paidPreviewId: true, previewAdvance: true },
+  });
+  if (!order?.paidPreviewId || !order.previewAdvance.gt(0)) return false;
+  const purchase = await tx.paidPreview.findUnique({
+    where: { id: order.paidPreviewId },
+    select: { receiptDocumentId: true },
+  });
+  return !!purchase?.receiptDocumentId;
+}
+
 /**
  * Issues the Bill of Supply of an order that has just been flipped to PAID, in the same transaction.
  * Also copies the number, date and book title onto the order, where the rest of the system looks for "this
@@ -95,7 +112,11 @@ export async function issueBillOfSupplyInTx(
   orderId: string,
   issuedAt: Date
 ): Promise<MadeDocument | null> {
-  if (!(await isGstBillingEnabled(tx))) return null;
+  // With the switch off only a book bought with the advance of a Receipt Voucher goes on in the new numbering:
+  // that voucher is settled by this bill and by nothing else. Any other order takes the old bill.
+  if (!(await isGstBillingEnabled(tx)) && !(await hasAdvanceVoucher(tx, orderId))) {
+    return null;
+  }
 
   const order = await tx.order.findUniqueOrThrow({
     where: { id: orderId },
@@ -139,6 +160,21 @@ export async function issueBillOfSupplyInTx(
         where: { docType: "RV", id: purchase.receiptDocumentId },
       })
     : null;
+  // A Refund Voucher means the advance was given back: the credit is gone, as when it is used up. The payment
+  // check refuses such a credit before it gets here; this keeps a book from citing an advance that was refunded.
+  const refundVoucher = receipt
+    ? await tx.billingDocument.findFirst({
+        where: { docType: "RFV", linkedDocumentId: receipt.id, status: "ISSUED" },
+        select: { serial: true },
+      })
+    : null;
+  if (refundVoucher) {
+    logger.error(
+      { orderId, receiptDocumentId: receipt?.id, refundSerial: refundVoucher.serial },
+      "The advance of this book was refunded by a Refund Voucher, the order keeps the old bill number"
+    );
+    return null;
+  }
   if (withAdvance && !receipt) {
     // The preview was paid before the new documents started: it has no voucher to refer to, so this book keeps
     // the old bill, as the lapsed fee of such a preview keeps its old invoice.

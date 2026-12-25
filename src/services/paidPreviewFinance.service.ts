@@ -125,7 +125,13 @@ export async function getPaidPreviewMoney(since: Date | null, until: Date | null
                 AND o.status::text IN (${Prisma.join(REVENUE_STATUSES)})
                 AND o."refundedAmount" < o.amount
               THEN 'used' ELSE 'held' END
-            WHEN 'LAPSED' THEN 'taxable'
+            WHEN 'LAPSED' THEN
+            -- A fee given back by a Refund Voucher before the lapse is not a kept, taxable fee.
+            CASE WHEN EXISTS (
+              SELECT 1 FROM billing_documents rfv
+              WHERE rfv."docType"::text = 'RFV' AND rfv.status::text = 'ISSUED'
+                AND (rfv."paidPreviewId" = p.id OR rfv."linkedDocumentId" = p."receiptDocumentId")
+            ) THEN 'refundPending' ELSE 'taxable' END
             ELSE CASE WHEN p."disputeStatus" = 'lost' THEN 'lostDispute' ELSE 'refundPending' END
           END AS bucket,
           CASE p.status::text
@@ -247,6 +253,7 @@ const REPORT_HEADERS = [
   "CGST",
   "SGST",
   "IGST",
+  "Round off",
   "Total",
 ];
 
@@ -254,6 +261,8 @@ const toIstDate = (date: Date) =>
   date.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 
 function csvCell(value: string): string {
+  // A plain number (the round off can be negative) is a number, not a formula to defuse.
+  if (/^-?\d+(\.\d+)?$/.test(value)) return value;
   let text = value;
   if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
@@ -306,6 +315,7 @@ export async function exportPreviewTaxReportCsv(
       cgst: true,
       sgst: true,
       igst: true,
+      roundOff: true,
       grandTotal: true,
     },
   });
@@ -314,6 +324,7 @@ export async function exportPreviewTaxReportCsv(
     cgst: ZERO(),
     sgst: ZERO(),
     igst: ZERO(),
+    roundOff: ZERO(),
     fee: ZERO(),
   };
   const documentLines = documents.map((doc) => {
@@ -321,6 +332,7 @@ export async function exportPreviewTaxReportCsv(
     total.cgst = total.cgst.plus(doc.cgst);
     total.sgst = total.sgst.plus(doc.sgst);
     total.igst = total.igst.plus(doc.igst);
+    total.roundOff = total.roundOff.plus(doc.roundOff);
     total.fee = total.fee.plus(doc.grandTotal);
     return [
       doc.serial,
@@ -332,6 +344,7 @@ export async function exportPreviewTaxReportCsv(
       doc.cgst.toFixed(2),
       doc.sgst.toFixed(2),
       doc.igst.toFixed(2),
+      doc.roundOff.toFixed(2),
       doc.grandTotal.toFixed(2),
     ]
       .map(csvCell)
@@ -354,6 +367,7 @@ export async function exportPreviewTaxReportCsv(
       tax.cgst.toFixed(2),
       tax.sgst.toFixed(2),
       tax.igst.toFixed(2),
+      "0.00",
       row.fee.toFixed(2),
     ]
       .map(csvCell)
@@ -369,6 +383,7 @@ export async function exportPreviewTaxReportCsv(
     total.cgst.toFixed(2),
     total.sgst.toFixed(2),
     total.igst.toFixed(2),
+    total.roundOff.toFixed(2),
     total.fee.toFixed(2),
   ]
     .map(csvCell)

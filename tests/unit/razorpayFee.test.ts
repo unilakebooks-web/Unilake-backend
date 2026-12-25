@@ -51,6 +51,16 @@ describe("feeFromPayment", () => {
     });
   });
 
+  it("accepts a fee of nothing on a captured payment, and not on one that is not captured", () => {
+    expect(feeFromPayment({ fee: 0, tax: 0, status: "captured" })).toEqual({
+      fee: "0.00",
+      feeGst: "0.00",
+    });
+    expect(feeFromPayment({ fee: 0, tax: 0, status: "authorized" })).toBeNull();
+    expect(feeFromPayment({ fee: 0, tax: 0 })).toBeNull();
+    expect(feeFromPayment({ fee: 0, tax: 10, status: "captured" })).toBeNull();
+  });
+
   it.each([
     [{}],
     [{ fee: null, tax: null }],
@@ -82,6 +92,16 @@ describe("recordRazorpayFee", () => {
     expect(db.billingDocument.updateMany).toHaveBeenCalledWith({
       where: { id: "d1", razorpayFee: null },
       data: { razorpayFee: "20.00", razorpayFeeGst: "3.60" },
+    });
+  });
+
+  it("saves 0.00 for a captured payment that cost nothing, so it is not asked again", async () => {
+    db.billingDocument.findUnique.mockResolvedValue(doc());
+    mocks.fetchPayment.mockResolvedValue({ fee: 0, tax: 0, status: "captured" });
+    expect(await recordRazorpayFee("d1")).toBe(true);
+    expect(db.billingDocument.updateMany).toHaveBeenCalledWith({
+      where: { id: "d1", razorpayFee: null },
+      data: { razorpayFee: "0.00", razorpayFeeGst: "0.00" },
     });
   });
 
@@ -160,6 +180,32 @@ describe("backfillRazorpayFees", () => {
     expect(mocks.fetchPayment).toHaveBeenCalledTimes(1);
     await backfillRazorpayFees(new Date(start.getTime() + 4 * 3_600_000), 5);
     expect(mocks.fetchPayment).toHaveBeenCalledTimes(2);
+  });
+
+  it("stops asking once its time is up, whatever is left", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(NOW);
+      const later = new Date(NOW.getTime() + 24 * 3_600_000);
+      db.billingDocument.findMany.mockResolvedValue(
+        ["a", "b", "c", "d"].map((id) => ({ id: `bt-${id}` }))
+      );
+      db.billingDocument.findUnique.mockResolvedValue({
+        docType: "RV",
+        razorpayPaymentId: "pay_t",
+        razorpayFee: null,
+      });
+      // Every answer takes ten seconds of the clock.
+      mocks.fetchPayment.mockImplementation(async () => {
+        vi.setSystemTime(new Date(Date.now() + 10_000));
+        return { fee: 118, tax: 18 };
+      });
+      // The default time is 30 seconds: three answers fit, the fourth is not asked.
+      expect(await backfillRazorpayFees(later, 20)).toBe(3);
+      expect(mocks.fetchPayment).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("never throws", async () => {

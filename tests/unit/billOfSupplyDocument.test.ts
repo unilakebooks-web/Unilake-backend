@@ -31,7 +31,7 @@ const dec = (value: string) => ({
   gt: (other: number) => Number(value) > other,
 });
 
-describe("billOfSupplyAmounts: the worked cases of the brief", () => {
+describe("billOfSupplyAmounts: the worked cases of the accountant's guide", () => {
   it("hardcover, 200 offer, 49 advance, no coupon: 1,200 less 151 is 1,049, less 49 leaves 1,000", () => {
     expect(
       billOfSupplyAmounts({
@@ -174,6 +174,7 @@ function fakeTx(order: Record<string, unknown>, receipt: unknown = null) {
   return {
     order: {
       findUniqueOrThrow: vi.fn().mockResolvedValue(order),
+      findUnique: vi.fn().mockResolvedValue(order),
       update: vi.fn().mockResolvedValue({}),
     },
     billingDocument: {
@@ -232,9 +233,11 @@ beforeEach(() => {
 });
 
 describe("issueBillOfSupplyInTx", () => {
-  it("does nothing with the switch off: no query, no document, the old number is used", async () => {
+  it("does nothing with the switch off for an order with no advance: no document, the old number is used", async () => {
     mocks.flag.mockResolvedValue(false);
-    const tx = fakeTx(orderRow());
+    const tx = fakeTx(
+      orderRow({ previewAdvance: dec("0"), paidPreviewId: null })
+    );
     expect(
       await issueBillOfSupplyInTx(
         tx as unknown as Prisma.TransactionClient,
@@ -244,6 +247,50 @@ describe("issueBillOfSupplyInTx", () => {
     ).toBeNull();
     expect(tx.order.findUniqueOrThrow).not.toHaveBeenCalled();
     expect(mocks.issue).not.toHaveBeenCalled();
+  });
+
+  it("with the switch off still bills a book bought with the advance of a voucher in the new numbering", async () => {
+    mocks.flag.mockResolvedValue(false);
+    const tx = fakeTx(orderRow(), receipt);
+    const made = await issueBillOfSupplyInTx(
+      tx as unknown as Prisma.TransactionClient,
+      "order-1",
+      ISSUED_AT
+    );
+    expect(made).toEqual({ id: "doc-1", created: true });
+    const params = mocks.issue.mock.calls[0]![1];
+    expect(params.links.linkedDocumentId).toBe("rv-1");
+    expect(params.pdf.advanceRefSerial).toBe("RV-26-27-00001");
+  });
+
+  it("with the switch off keeps the old bill for an advance that has no voucher", async () => {
+    mocks.flag.mockResolvedValue(false);
+    const tx = fakeTx(orderRow(), null);
+    expect(
+      await issueBillOfSupplyInTx(
+        tx as unknown as Prisma.TransactionClient,
+        "order-1",
+        ISSUED_AT
+      )
+    ).toBeNull();
+    expect(mocks.issue).not.toHaveBeenCalled();
+  });
+
+  it("keeps the old bill when the advance it would cite was refunded by a Refund Voucher", async () => {
+    const tx = fakeTx(orderRow(), receipt);
+    tx.billingDocument.findFirst
+      .mockReset()
+      .mockResolvedValueOnce(receipt)
+      .mockResolvedValueOnce({ serial: "RFV-26-27-00001" });
+    expect(
+      await issueBillOfSupplyInTx(
+        tx as unknown as Prisma.TransactionClient,
+        "order-1",
+        ISSUED_AT
+      )
+    ).toBeNull();
+    expect(mocks.issue).not.toHaveBeenCalled();
+    expect(tx.order.update).not.toHaveBeenCalled();
   });
 
   it("with an advance: cites the voucher, links it and deducts the advance", async () => {
@@ -354,6 +401,7 @@ describe("issueBillOfSupplyInTx", () => {
     tx.billingDocument.findFirst
       .mockReset()
       .mockResolvedValueOnce(receipt)
+      .mockResolvedValueOnce(null) // no Refund Voucher
       .mockResolvedValueOnce({ id: "earlier-bos" });
     await issueBillOfSupplyInTx(
       tx as unknown as Prisma.TransactionClient,

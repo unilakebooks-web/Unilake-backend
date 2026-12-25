@@ -119,6 +119,25 @@ describe("checkout while the session is edited", () => {
     });
   });
 
+  it("saves state 26 on the order in the short spelling the courier accepts", async () => {
+    arrangeFresh();
+    prismaMock.orderSession.findUnique.mockResolvedValue(
+      session({ shippingState: "Dadra and Nagar Haveli and Daman and Diu" })
+    );
+    prismaMock.orderSession.updateMany.mockResolvedValue({ count: 1 });
+    prismaMock.orderSession.findUnique
+      .mockResolvedValueOnce(
+        session({ shippingState: "Dadra and Nagar Haveli and Daman and Diu" })
+      )
+      .mockResolvedValueOnce({ filesDeletedAt: null, photoDeletedAt: null });
+
+    await initiateCheckout("s1");
+
+    expect(prismaMock.order.create.mock.calls[0]![0].data.shippingState).toBe(
+      "Dadra and Nagar Haveli"
+    );
+  });
+
   it("refuses with a conflict when the session changed after it was read", async () => {
     arrangeFresh();
     prismaMock.orderSession.updateMany.mockResolvedValue({ count: 0 });

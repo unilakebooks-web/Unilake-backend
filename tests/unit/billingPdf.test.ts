@@ -4,7 +4,7 @@
 // The text checks read the PDF with `pdftotext` (poppler-utils) and are skipped when it is missing.
 import { describe, it, expect } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { PDFDict, PDFDocument, PDFName } from "pdf-lib";
@@ -17,13 +17,38 @@ import {
   formatSignedMoney,
   isZeroMoney,
 } from "../../src/services/billing/pdf/pdfKit.js";
+import { SELLER_PRINT_LINES } from "../../src/services/billing/pdf/billingPdfText.js";
 import {
-  BOOK_HSN,
-  LAPSED_FEE_SAC,
-  SELLER_PRINT_LINES,
-} from "../../src/services/billing/pdf/billingPdfText.js";
+  BOOK_HSN_CODE,
+  LAPSED_FEE_SAC_CODE,
+} from "../../src/config/billing.js";
 
 const hasPdftotext = spawnSync("pdftotext", ["-v"]).status !== null;
+const hasPdftohtml = spawnSync("pdftohtml", ["-v"]).status !== null;
+
+/** The texts a PDF draws in a bold font, read from pdftohtml's XML (which wraps bold runs in <b>). */
+function boldTextsOf(pdf: Uint8Array): { bold: string[]; plain: string[] } {
+  const dir = mkdtempSync(path.join(tmpdir(), "billing-pdf-"));
+  try {
+    writeFileSync(path.join(dir, "doc.pdf"), pdf);
+    const out = spawnSync(
+      "pdftohtml",
+      ["-xml", "-i", "-q", path.join(dir, "doc.pdf"), path.join(dir, "out")],
+      { encoding: "utf8" }
+    );
+    if (out.status !== 0) throw new Error(`pdftohtml failed: ${out.stderr}`);
+    const xml = readFileSync(path.join(dir, "out.xml"), "utf8");
+    const bold: string[] = [];
+    const plain: string[] = [];
+    for (const [, inner] of xml.matchAll(/<text [^>]*>(.*?)<\/text>/g)) {
+      const asBold = /^<b>(.*)<\/b>$/.exec(inner!);
+      (asBold ? bold : plain).push((asBold ? asBold[1]! : inner!).trim());
+    }
+    return { bold, plain };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 /** All the text of a PDF with whitespace collapsed, so wrapped lines read as one. */
 function textOf(pdf: Uint8Array): string {
@@ -74,7 +99,7 @@ const base: BillingPdfInput = {
   customer,
   placeOfSupply: { stateName: "Karnataka", stateCode: "29" },
   description: "Kiansh",
-  hsnOrSac: BOOK_HSN,
+  hsnOrSac: BOOK_HSN_CODE,
   quantity: 1,
   amount: "1200.00",
   grandTotal: "1100.00",
@@ -107,7 +132,7 @@ const inv: BillingPdfInput = {
   docType: "INV",
   serial: "INV-26-27-00001",
   description: "Little Book of Profession",
-  hsnOrSac: LAPSED_FEE_SAC,
+  hsnOrSac: LAPSED_FEE_SAC_CODE,
   amount: "41.53",
   discount: undefined,
   taxableValue: "41.53",
@@ -521,6 +546,24 @@ describe.skipIf(!hasPdftotext)("billing PDFs (need pdftotext)", () => {
       textOf(await renderBillingPdf({ ...inv, description: book }))
     );
     expect(text).toContain(`Designer Charges (Forfeited Advance) ${book}`);
+  });
+});
+
+describe.skipIf(!hasPdftohtml)("the table headers of the vouchers (need pdftohtml)", () => {
+  const HEADERS = ["S.No", "Description", "HSN", "GST Rate", "Amount"];
+
+  it.each([
+    ["Receipt Voucher", rv],
+    ["Refund Voucher", rfv],
+  ])("%s prints every header of its table in bold", async (_name, input) => {
+    const { bold } = boldTextsOf(await renderBillingPdf(input));
+    for (const header of HEADERS) expect(bold, header).toContain(header);
+  });
+
+  it("tells a bold header from a plain one: the Bill of Supply's Description is plain, its Amount bold", async () => {
+    const { bold, plain } = boldTextsOf(await renderBillingPdf(base));
+    expect(plain).toContain("Description");
+    expect(bold).toContain("Amount");
   });
 });
 

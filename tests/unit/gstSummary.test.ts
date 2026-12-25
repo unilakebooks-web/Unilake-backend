@@ -1,5 +1,5 @@
 // The four cards and the self check of the monthly GST summary, worked from the facts the queries read. The
-// brief's sample month is the reference: 3,347.00 net cash, 3,249.00 of books, 41.53 of designer charges, 7.48 of
+// accountant's sample month is the reference: 3,347.00 net cash, 3,249.00 of books, 41.53 of designer charges, 7.48 of
 // GST and 49.00 of open advances.
 import { describe, expect, it } from "vitest";
 import { Prisma } from "../../src/generated/prisma/client.js";
@@ -54,7 +54,7 @@ function sampleMonth(): GstSummaryFacts {
   };
 }
 
-describe("buildGstSummary, the brief's sample month", () => {
+describe("buildGstSummary, the accountant's sample month", () => {
   const summary = buildGstSummary("2026-12", sampleMonth());
 
   it("Card 1: net cash collected is 3,347.00 (3,396.00 in, 49.00 refunded)", () => {

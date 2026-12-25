@@ -41,6 +41,15 @@ vi.mock("../../src/lib/r2.js", async (importOriginal) => ({
     return file;
   },
 }));
+// Razorpay is never called: the fee of a payment is asked for after each document, and here it is not known yet.
+vi.mock("../../src/lib/razorpay.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/lib/razorpay.js")>()),
+  razorpay: {
+    payments: {
+      fetch: async (id: string) => ({ id, fee: null, tax: null }),
+    },
+  },
+}));
 vi.mock("../../src/lib/email.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/email.js")>()),
   sendEmail: async (params: (typeof store.mails)[number]) => {
@@ -82,6 +91,7 @@ import {
 import { listCustomerBillingDocuments } from "../../src/services/billing/billingDocumentRead.service.js";
 import { getAdminOrderDetail as getAdminOrder } from "../../src/services/order.service.js";
 import { GST_BILLING_FLAG_KEY } from "../../src/config/billing.js";
+import { deleteTestBillingDocuments } from "../setup/billingCleanup.js";
 
 const MARK = "__vitest_gstbos__";
 const RUN = Math.random().toString(36).slice(2, 8);
@@ -265,31 +275,13 @@ async function cleanUp() {
   const orderIds = orders.map((o) => o.id);
   const previewIds = previews.map((p) => p.id);
   // The one place a billing document is ever removed: this test database, its own rows, guard off for the statement.
-  await prisma.$transaction([
-    prisma.$executeRawUnsafe(
-      `ALTER TABLE "billing_documents" DISABLE TRIGGER USER`
-    ),
-    prisma.billingDocument.deleteMany({
-      where: {
-        docType: { in: ["CN", "RFV", "INV"] },
-        OR: [
-          { orderId: { in: orderIds } },
-          { paidPreviewId: { in: previewIds } },
-        ],
-      },
-    }),
-    prisma.billingDocument.deleteMany({
-      where: {
-        OR: [
-          { orderId: { in: orderIds } },
-          { paidPreviewId: { in: previewIds } },
-        ],
-      },
-    }),
-    prisma.$executeRawUnsafe(
-      `ALTER TABLE "billing_documents" ENABLE TRIGGER USER`
-    ),
-  ]);
+  // Only the documents of these tests, and never those of a financial year real documents are made in.
+  await deleteTestBillingDocuments({
+    OR: [
+      { orderId: { in: orderIds } },
+      { paidPreviewId: { in: previewIds } },
+    ],
+  });
   await prisma.orderRefund.deleteMany({ where: { orderId: { in: orderIds } } });
   await prisma.webhookEvent.deleteMany({
     where: { orderId: { in: orderIds } },
@@ -544,7 +536,7 @@ describe("with the new billing on: a book bought with a paid preview", () => {
 
     const [bos, ...more] = await bosOf(order.id);
     expect(more).toHaveLength(0);
-    // The brief's worked case: 1,200 less 151 = 1,049, less the advance 49 = 1,000.
+    // The accountant's worked case: 1,200 less 151 = 1,049, less the advance 49 = 1,000.
     expect(bos).toMatchObject({
       linkedDocumentId: rv.id,
       paidPreviewId: preview.id,

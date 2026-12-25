@@ -52,10 +52,17 @@ const recipient = (...emails: (string | null | undefined)[]): string | null => {
  * Unused credits: finishes pages that were never queued, sends back the fee of a book that was
  * paid without it, and lapses those whose days are over.
  */
-export async function sweepPaidPreviews(now = new Date()): Promise<number> {
+export async function sweepPaidPreviews(
+  now = new Date(),
+  /** Only for tests that run with a made up clock: the books to look at, every other purchase is left alone. */
+  onlyOrderSessionIds?: string[]
+): Promise<number> {
   let handled = 0;
   const open = await prisma.paidPreview.findMany({
-    where: { status: "PAID" },
+    where: {
+      status: "PAID",
+      ...(onlyOrderSessionIds && { orderSessionId: { in: onlyOrderSessionIds } }),
+    },
     include: { orderSession: { include: { order: true } } },
     orderBy: { expiresAt: "asc" },
   });
@@ -114,16 +121,26 @@ export async function sweepPaidPreviews(now = new Date()): Promise<number> {
     }
   }
   // The new billing documents: draws, stores and emails any a failure left behind. It runs whatever the switch
-  // says, because a document that exists must always be finished. Once the new billing is switched on it is not
-  // switched off again: vouchers already issued would never be settled by the old numbering.
+  // says, because a document that exists must always be finished. A purchase that has a voucher keeps the new
+  // documents (its invoice, its book bill) even when the switch is turned off later.
   try {
-    handled += await settleBillingDocuments(now);
+    handled += await settleBillingDocuments(
+      now,
+      onlyOrderSessionIds &&
+        (
+          await prisma.billingDocument.findMany({
+            where: { orderSessionId: { in: onlyOrderSessionIds } },
+            select: { id: true },
+          })
+        ).map((doc) => doc.id)
+    );
   } catch (err) {
     logger.error({ err }, "Sweep could not finish the billing documents");
   }
-  // Razorpay's fee on the payments of the last 30 days that have none saved yet (never throws).
-  handled += await backfillRazorpayFees(now);
-  return handled + (await emailInvoices(now)) + (await sendReminders(now));
+  handled += (await emailInvoices(now)) + (await sendReminders(now));
+  // Razorpay's fee on the payments of the last 30 days that have none saved yet. Last, with its own time limit
+  // (never throws), so it can never delay an invoice, a mail or a reminder.
+  return handled + (await backfillRazorpayFees(now));
 }
 
 async function lapse(

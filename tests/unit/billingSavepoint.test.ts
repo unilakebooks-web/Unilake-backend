@@ -1,13 +1,15 @@
 // A billing step runs in a savepoint, so an error in it never stops the payment being recorded.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const log = vi.hoisted(() => ({ error: vi.fn() }));
+const log = vi.hoisted(() => ({ error: vi.fn(), warn: vi.fn() }));
 vi.mock("../../src/lib/logger.js", () => ({
-  logger: { info: vi.fn(), warn: vi.fn(), error: log.error, debug: vi.fn() },
+  logger: { info: vi.fn(), warn: log.warn, error: log.error, debug: vi.fn() },
 }));
 
 import {
   BILLING_STEP_FAILED_EVENT,
+  BILLING_STEP_RETRY_EVENT,
+  isTransientDatabaseError,
   runBillingStepInTx,
 } from "../../src/services/billing/billingSavepoint.js";
 
@@ -22,6 +24,8 @@ const tx = {
 beforeEach(() => {
   statements.length = 0;
   log.error.mockClear();
+  log.warn.mockClear();
+  tx.$executeRaw.mockClear();
 });
 
 describe("runBillingStepInTx", () => {
@@ -55,5 +59,118 @@ describe("runBillingStepInTx", () => {
       event: "billing_document_failed_payment_kept",
       orderId: "o1",
     });
+  });
+});
+
+/** An error shaped as a database error comes out of Prisma with the Neon adapter. */
+const databaseError = (code: string, message = "database said no") =>
+  Object.assign(new Error(message), {
+    name: "PrismaClientKnownRequestError",
+    code: "P2010",
+    meta: { code },
+  });
+
+describe("runBillingStepInTx and the errors of the database itself", () => {
+  it.each([
+    ["a serialization failure", "40001"],
+    ["a deadlock", "40P01"],
+    ["a lock timeout", "55P03"],
+    ["a statement timeout", "57014"],
+    ["a lost connection", "08006"],
+  ])("throws %s so the payment is tried again, and swallows nothing", async (_name, code) => {
+    const failure = databaseError(code);
+    await expect(
+      runBillingStepInTx(tx as never, { orderId: "o1" }, async () => {
+        throw failure;
+      })
+    ).rejects.toBe(failure);
+    // The whole transaction is going to be undone: there is no point in rolling back to the savepoint.
+    expect(statements).toEqual(["SAVEPOINT billing_document"]);
+    expect(log.warn.mock.calls[0]![0]).toMatchObject({
+      event: BILLING_STEP_RETRY_EVENT,
+      orderId: "o1",
+      errorCode: expect.stringContaining(code),
+    });
+    expect(log.error).not.toHaveBeenCalled();
+  });
+
+  it("knows the same errors by the names Prisma and its adapters give them", () => {
+    expect(isTransientDatabaseError({ code: "P2034" })).toBe(true);
+    expect(
+      isTransientDatabaseError({
+        code: "P2010",
+        meta: { driverAdapterError: { cause: { kind: "TransactionWriteConflict" } } },
+      })
+    ).toBe(true);
+    expect(
+      isTransientDatabaseError({
+        meta: { driverAdapterError: { cause: { originalCode: "40P01" } } },
+      })
+    ).toBe(true);
+    expect(isTransientDatabaseError(new Error("deadlock detected"))).toBe(true);
+    // Logic and data errors are not.
+    expect(isTransientDatabaseError(databaseError("23505"))).toBe(false);
+    expect(isTransientDatabaseError({ code: "P2002" })).toBe(false);
+    expect(isTransientDatabaseError(new RangeError("needs a tie"))).toBe(false);
+    expect(isTransientDatabaseError("text")).toBe(false);
+  });
+
+  it("logs the original error before it rolls back to the savepoint", async () => {
+    const order: string[] = [];
+    log.error.mockImplementationOnce(() => order.push("log"));
+    tx.$executeRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+      order.push(strings.join("").trim());
+      return 0;
+    });
+    await runBillingStepInTx(tx as never, {}, async () => {
+      throw databaseError("23505");
+    });
+    expect(order).toEqual([
+      "SAVEPOINT billing_document",
+      "log",
+      "ROLLBACK TO SAVEPOINT billing_document",
+    ]);
+  });
+
+  it("throws the original error, not the rollback's, when the rollback fails too", async () => {
+    const original = databaseError("23505");
+    tx.$executeRaw
+      .mockResolvedValueOnce(0)
+      .mockRejectedValueOnce(new Error("connection is gone"));
+    await expect(
+      runBillingStepInTx(tx as never, { orderId: "o1" }, async () => {
+        throw original;
+      })
+    ).rejects.toBe(original);
+    // It was logged first.
+    expect(log.error.mock.calls[0]![0]).toMatchObject({
+      event: BILLING_STEP_FAILED_EVENT,
+      orderId: "o1",
+    });
+  });
+
+  it("logs no customer data: a database error's message is left out, only its type and codes are kept", async () => {
+    await runBillingStepInTx(tx as never, { orderId: "o1" }, async () => {
+      throw databaseError(
+        "23505",
+        'Invalid `prisma.billingDocument.create()` invocation: customerName: "Asha Rao", contact: "9876543210"'
+      );
+    });
+    const logged = JSON.stringify(log.error.mock.calls[0]![0]);
+    expect(logged).not.toContain("Asha");
+    expect(logged).not.toContain("9876543210");
+    expect(log.error.mock.calls[0]![0]).toMatchObject({
+      errorName: "PrismaClientKnownRequestError",
+      errorCode: "P2010,23505",
+    });
+  });
+
+  it("keeps a short message of an error of our own, one line only", async () => {
+    await runBillingStepInTx(tx as never, {}, async () => {
+      throw new RangeError("A billing document needs something to be tied to\nmore");
+    });
+    expect(log.error.mock.calls[0]![0].errorMessage).toBe(
+      "A billing document needs something to be tied to"
+    );
   });
 });

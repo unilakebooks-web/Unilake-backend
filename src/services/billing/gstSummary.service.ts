@@ -1,4 +1,4 @@
-// The four money cards of the admin Revenue screen for one month, the way the GST billing brief defines them,
+// The four money cards of the admin Revenue screen for one month, the way the accountant's GST billing guide defines them,
 // and the line that proves they agree with each other. Read only: nothing is written.
 //
 //   Card 1  Cash Collected (Net)      by the day the money moved (IST): book payments, advances captured and

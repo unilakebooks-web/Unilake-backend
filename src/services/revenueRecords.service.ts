@@ -292,7 +292,13 @@ function previewRecordsSql(
               AND o.status::text IN (${Prisma.join(REVENUE_STATUSES)})
               AND o."refundedAmount" < o.amount
             THEN 'used' ELSE 'held' END
-          WHEN 'LAPSED' THEN 'taxable'
+          WHEN 'LAPSED' THEN
+            -- A fee given back by a Refund Voucher before the lapse is not a kept, taxable fee.
+            CASE WHEN EXISTS (
+              SELECT 1 FROM billing_documents rfv
+              WHERE rfv."docType"::text = 'RFV' AND rfv.status::text = 'ISSUED'
+                AND (rfv."paidPreviewId" = p.id OR rfv."linkedDocumentId" = p."receiptDocumentId")
+            ) THEN 'refundPending' ELSE 'taxable' END
           ELSE CASE WHEN p."disputeStatus" = 'lost' THEN 'lostDispute' ELSE 'refundPending' END
         END AS bucket,
         CASE p.status::text

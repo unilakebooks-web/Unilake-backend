@@ -192,7 +192,7 @@ beforeAll(async () => {
     })
   ).id;
 
-  // The brief's sample month, June 2097.
+  // The accountant's sample month, June 2097.
   // 2 direct hardcovers, 1100 each after a 100 coupon.
   const o1 = await order("direct1");
   const o2 = await order("direct2");
@@ -318,7 +318,7 @@ afterAll(async () => {
   await prisma.$disconnect();
 });
 
-describe("the brief's sample month in the database", () => {
+describe("the accountant's sample month in the database", () => {
   it("June: 3,347.00 net cash, 3,249.00 books, 41.53 designer charges, 7.48 GST, 49.00 open", async () => {
     const baseline = await readOpenAdvances(tx, JUNE.firstDay, JUNE.since);
     const s = await getGstSummary(tx, JUNE);
@@ -392,6 +392,31 @@ describe("the GST pack from the database", () => {
     expect(rv.total).toBe(4);
     expect(rv.cancelled).toBe(0);
     expect(data.register.find((g) => g.docType === "RFV")!.total).toBe(1);
+  });
+
+  it("keeps each state text that is not on the list as its own group, and merges one state code spelled two ways", async () => {
+    const AUGUST = parseReportMonth("2097-08")!;
+    const money = (value: string) => ({ basePrice: D(value), grandTotal: D(value) });
+    await doc("unknown-a1", "BOS", "2097-08-03", { stateName: "Atlantis", stateCode: "", ...money("100.00") });
+    await doc("unknown-a2", "BOS", "2097-08-04", { stateName: "Atlantis", stateCode: "", ...money("200.00") });
+    await doc("unknown-n", "BOS", "2097-08-05", { stateName: "Narnia", stateCode: "", ...money("300.00") });
+    await doc("coded-1", "BOS", "2097-08-06", { stateName: "Karnataka", stateCode: "29", ...money("400.00") });
+    await doc("coded-2", "BOS", "2097-08-07", { stateName: "KARNATAKA", stateCode: "29", ...money("500.00") });
+
+    const data = await readGstPackData(tx, AUGUST);
+    const bos = data.byState.filter((g) => g.docType === "BOS");
+    expect(
+      bos.map((g) => [g.stateCode, g.n, g.grandTotal?.toFixed(2)])
+    ).toEqual([
+      ["", 2, "300.00"],
+      ["", 1, "300.00"],
+      ["29", 2, "900.00"],
+    ]);
+    // The two texts without a code are two groups with their own names, not one group under one of them.
+    expect(bos.filter((g) => g.stateCode === "").map((g) => g.stateName).sort()).toEqual([
+      "Atlantis",
+      "Narnia",
+    ]);
   });
 
   it("writes a workbook of five sheets with the ledger of the month", async () => {

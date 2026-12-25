@@ -37,6 +37,15 @@ vi.mock("../../src/lib/r2.js", async (importOriginal) => {
     },
   };
 });
+// Razorpay is never called: the fee of a payment is asked for after each document, and here it is not known yet.
+vi.mock("../../src/lib/razorpay.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/lib/razorpay.js")>()),
+  razorpay: {
+    payments: {
+      fetch: async (id: string) => ({ id, fee: null, tax: null }),
+    },
+  },
+}));
 vi.mock("../../src/lib/email.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/email.js")>()),
   sendEmail: async () => ({ messageId: "test" }),
@@ -54,6 +63,7 @@ import { applyCapturedPayment } from "../../src/services/webhook.service.js";
 import { runErasure } from "../../src/services/dataErasure.service.js";
 import { settleBillingDocuments } from "../../src/services/billing/billingDocument.service.js";
 import { GST_BILLING_FLAG_KEY } from "../../src/config/billing.js";
+import { deleteTestBillingDocuments } from "../setup/billingCleanup.js";
 
 const MARK = "__vitest_gsterase__";
 const RUN = Math.random().toString(36).slice(2, 8);
@@ -72,15 +82,7 @@ async function cleanUp() {
     select: { id: true },
   });
   const orderIds = orders.map((o) => o.id);
-  await prisma.$transaction([
-    prisma.$executeRawUnsafe(
-      `ALTER TABLE "billing_documents" DISABLE TRIGGER USER`
-    ),
-    prisma.billingDocument.deleteMany({ where: { orderId: { in: orderIds } } }),
-    prisma.$executeRawUnsafe(
-      `ALTER TABLE "billing_documents" ENABLE TRIGGER USER`
-    ),
-  ]);
+  await deleteTestBillingDocuments({ orderId: { in: orderIds } });
   await prisma.webhookEvent.deleteMany({
     where: { orderId: { in: orderIds } },
   });
@@ -278,7 +280,7 @@ describe("data erasure and the billing documents", () => {
     }
 
     // The sweep that finishes documents does not delete or redraw it either.
-    await settleBillingDocuments(new Date());
+    await settleBillingDocuments(new Date(), [doc!.id]);
     expect(
       (
         await prisma.billingDocument.findUniqueOrThrow({

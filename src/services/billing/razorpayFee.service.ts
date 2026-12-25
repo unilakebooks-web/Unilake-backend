@@ -12,6 +12,7 @@ import { prisma } from "../../lib/prisma.js";
 import { razorpay } from "../../lib/razorpay.js";
 import { logger } from "../../lib/logger.js";
 import {
+  BILLING_FEE_BACKFILL_BUDGET_MS,
   BILLING_FEE_BACKFILL_DAYS,
   BILLING_SWEEP_BATCH,
 } from "../../config/billing.js";
@@ -27,9 +28,14 @@ const lastAsked = new Map<string, number>();
 export function feeFromPayment(payment: {
   fee?: unknown;
   tax?: unknown;
+  status?: unknown;
 }): { fee: string; feeGst: string } | null {
   const fee = payment.fee;
   const tax = payment.tax ?? 0;
+  // A captured payment that cost nothing (a waived fee) is a real answer: 0.00 is saved and it is not asked again.
+  if (fee === 0 && tax === 0 && payment.status === "captured") {
+    return { fee: "0.00", feeGst: "0.00" };
+  }
   if (
     typeof fee !== "number" ||
     typeof tax !== "number" ||
@@ -68,7 +74,9 @@ export async function recordRazorpayFee(documentId: string): Promise<boolean> {
         );
       }),
     ]).finally(() => clearTimeout(timer));
-    const figures = feeFromPayment(payment as { fee?: unknown; tax?: unknown });
+    const figures = feeFromPayment(
+      payment as { fee?: unknown; tax?: unknown; status?: unknown }
+    );
     if (!figures) return false;
     const saved = await prisma.billingDocument.updateMany({
       where: { id: documentId, razorpayFee: null },
@@ -87,12 +95,15 @@ export async function recordRazorpayFee(documentId: string): Promise<boolean> {
 /**
  * The sweep: documents of the last 30 days that still have no fee, a few at a time, newest first. Returns how
  * many got one. A document Razorpay gave no fee for is left alone for a few hours before it is asked again, so
- * the same few do not use every run.
+ * the same few do not use every run. The whole run stops asking once its time is up (the cap is 20 documents and
+ * the time 30 seconds), so a slow Razorpay never holds up the rest of the sweep.
  */
 export async function backfillRazorpayFees(
   now = new Date(),
-  limit = BILLING_SWEEP_BATCH
+  limit = BILLING_SWEEP_BATCH,
+  budgetMs = BILLING_FEE_BACKFILL_BUDGET_MS
 ): Promise<number> {
+  const started = Date.now();
   try {
     const candidates = await prisma.billingDocument.findMany({
       where: {
@@ -110,7 +121,7 @@ export async function backfillRazorpayFees(
     let saved = 0;
     let asked = 0;
     for (const { id } of candidates) {
-      if (asked >= limit) break;
+      if (asked >= limit || Date.now() - started >= budgetMs) break;
       const before = lastAsked.get(id);
       if (before !== undefined && now.getTime() - before < FEE_RETRY_AFTER_MS) {
         continue;

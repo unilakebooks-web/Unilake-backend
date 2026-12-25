@@ -6,7 +6,8 @@
 //
 // Both run inside the transaction of the event that causes them (fee capture, lapse) and call the database
 // only. They return the document, so the caller can draw, store and email one made now after the commit with
-// finishBillingDocument. They return null when the step does not apply: the switch is off, or the purchase
+// finishBillingDocument. They return null when the step does not apply: the switch is off (for the voucher; a
+// purchase that has a voucher keeps the new documents when the switch is turned off later), or the purchase
 // belongs to the time before the new documents and keeps the old behaviour.
 
 import type { Prisma } from "../../generated/prisma/client.js";
@@ -155,7 +156,8 @@ export async function issueTaxInvoiceInTx(
   tx: Prisma.TransactionClient,
   args: { paidPreviewId: string }
 ): Promise<MadeDocument | SkippedInvoice | null> {
-  if (!(await isGstBillingEnabled(tx))) return null;
+  // No look at the switch: a purchase that has a Receipt Voucher keeps the new documents for its whole life, also
+  // when the switch is turned off later. One without a voucher returns null just below.
   const preview = await tx.paidPreview.findUniqueOrThrow({
     where: { id: args.paidPreviewId },
     select: {
@@ -171,6 +173,9 @@ export async function issueTaxInvoiceInTx(
     },
   });
   if (!preview.receiptDocumentId || !preview.expiresAt) return null;
+  // The same row lock a Refund Voucher takes (after the purchase row, which the caller has just written), so a
+  // Refund Voucher and a lapse wait for each other and only one of the two documents is made.
+  await tx.$queryRaw`SELECT "id" FROM "billing_documents" WHERE "id" = ${preview.receiptDocumentId} FOR UPDATE`;
   const receipt = await tx.billingDocument.findUnique({
     where: { id: preview.receiptDocumentId },
   });

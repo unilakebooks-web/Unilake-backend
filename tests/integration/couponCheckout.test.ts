@@ -1657,7 +1657,7 @@ describe("used-up coupons are switched off", () => {
       payload: {
         payment: {
           entity: {
-            id: `pay_${MARK}_swf`,
+            id: `pay_${MARK}_swf_${RUN}`,
             order_id: rzp,
             amount: 99900,
             currency: "INR",
@@ -1670,10 +1670,21 @@ describe("used-up coupons are switched off", () => {
       .update(body)
       .digest("hex");
 
-    // Only the switch-off uses a raw "execute" in this flow; make it fail.
-    const client = prisma as unknown as { $executeRaw: unknown };
+    // Only the switch-off uses a raw "execute" in this flow (apart from the savepoint of the new billing, which
+    // is let through); make it fail.
+    const client = prisma as unknown as {
+      $executeRaw: (...args: unknown[]) => Promise<unknown>;
+    };
     const realExecute = client.$executeRaw;
-    client.$executeRaw = () => Promise.reject(new Error("database timeout"));
+    client.$executeRaw = function (
+      this: unknown,
+      strings: TemplateStringsArray,
+      ...rest: unknown[]
+    ) {
+      return /SAVEPOINT/.test(strings.join(""))
+        ? realExecute.call(this, strings, ...rest)
+        : Promise.reject(new Error("database timeout"));
+    } as never;
     try {
       await expect(
         handleRazorpayWebhook(
@@ -1712,7 +1723,7 @@ describe("used-up coupons are switched off", () => {
       payload: {
         payment: {
           entity: {
-            id: `pay_${MARK}_sw`,
+            id: `pay_${MARK}_sw_${RUN}`,
             order_id: rzp,
             amount: 99900,
             currency: "INR",

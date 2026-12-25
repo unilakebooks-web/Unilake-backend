@@ -36,6 +36,15 @@ vi.mock("../../src/lib/r2.js", async (importOriginal) => ({
     return file;
   },
 }));
+// Razorpay is never called: the fee of a payment is asked for after each document, and here it is not known yet.
+vi.mock("../../src/lib/razorpay.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/lib/razorpay.js")>()),
+  razorpay: {
+    payments: {
+      fetch: async (id: string) => ({ id, fee: null, tax: null }),
+    },
+  },
+}));
 vi.mock("../../src/lib/email.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/email.js")>()),
   sendEmail: async (params: (typeof store.mails)[number]) => {
@@ -70,6 +79,7 @@ import { applyPreviewPayment } from "../../src/services/paidPreview.service.js";
 import { applyCapturedPayment } from "../../src/services/webhook.service.js";
 import { findUsableCredit } from "../../src/services/paidPreviewCredit.service.js";
 import { GST_BILLING_FLAG_KEY } from "../../src/config/billing.js";
+import { deleteTestBillingDocuments } from "../setup/billingCleanup.js";
 
 const MARK = "__vitest_gstcredit__";
 const RUN = Math.random().toString(36).slice(2, 8);
@@ -211,31 +221,13 @@ async function cleanUp() {
   const orderIds = orders.map((o) => o.id);
   const previewIds = previews.map((p) => p.id);
   // The one place a billing document is ever removed: this test database, its own rows, guard off for the statement.
-  await prisma.$transaction([
-    prisma.$executeRawUnsafe(
-      `ALTER TABLE "billing_documents" DISABLE TRIGGER USER`
-    ),
-    prisma.billingDocument.deleteMany({
-      where: {
-        docType: { in: ["CN", "RFV", "INV"] },
-        OR: [
-          { orderId: { in: orderIds } },
-          { paidPreviewId: { in: previewIds } },
-        ],
-      },
-    }),
-    prisma.billingDocument.deleteMany({
-      where: {
-        OR: [
-          { orderId: { in: orderIds } },
-          { paidPreviewId: { in: previewIds } },
-        ],
-      },
-    }),
-    prisma.$executeRawUnsafe(
-      `ALTER TABLE "billing_documents" ENABLE TRIGGER USER`
-    ),
-  ]);
+  // Only the documents of these tests, and never those of a financial year real documents are made in.
+  await deleteTestBillingDocuments({
+    OR: [
+      { orderId: { in: orderIds } },
+      { paidPreviewId: { in: previewIds } },
+    ],
+  });
   await prisma.orderRefund.deleteMany({ where: { orderId: { in: orderIds } } });
   await prisma.webhookEvent.deleteMany({
     where: { orderId: { in: orderIds } },
@@ -341,29 +333,52 @@ describe("the end of the offer, with the new billing on", () => {
 });
 
 describe("the end of the offer, with the new billing off", () => {
-  it("nothing changed: a book paid after the end, on an order that held the credit, still gets it", async () => {
-    const { session, preview, order } = await creditedOrder("off");
+  /** The order's credit window opened before the end, so the old grace still honours a payment a moment after it. */
+  async function paidAfterTheEnd(label: string, withoutVoucher: boolean) {
+    const { session, preview, order } = await creditedOrder(label);
+    if (withoutVoucher) {
+      // As a purchase paid before the new documents started: it has no voucher.
+      await prisma.paidPreview.update({
+        where: { id: preview.id },
+        data: { receiptDocumentId: null },
+      });
+    }
     await flag(false);
-    const owner = { id: session.id, userId, comicId };
-    // The old grace: an order whose payment window opened before the end still counts a moment after it.
-    await prisma.paidPreview.update({
-      where: { id: preview.id },
-      data: { heldAt: new Date("2099-07-15T23:59:00+05:30") },
-    });
-    expect(
-      (
-        await findUsableCredit(
-          owner,
-          new Date("2099-07-16T00:00:10+05:30"),
-          order.id
-        )
-      )?.id
-    ).toBe(preview.id);
-    await pay(order.id, new Date("2099-07-16T00:00:10+05:30"));
-    const done = await state(preview.id, order.id);
+    try {
+      const owner = { id: session.id, userId, comicId };
+      await prisma.paidPreview.update({
+        where: { id: preview.id },
+        data: { heldAt: new Date("2099-07-15T23:59:00+05:30") },
+      });
+      expect(
+        (
+          await findUsableCredit(
+            owner,
+            new Date("2099-07-16T00:00:10+05:30"),
+            order.id
+          )
+        )?.id
+      ).toBe(preview.id);
+      await pay(order.id, new Date("2099-07-16T00:00:10+05:30"));
+    } finally {
+      await flag(true);
+    }
+    return state(preview.id, order.id);
+  }
+
+  it("nothing changed for a purchase with no voucher: a book paid after the end still gets the credit and the old bill number", async () => {
+    const done = await paidAfterTheEnd("off", true);
     expect(done.order.status).toBe("PAID");
     expect(done.preview.status).toBe("APPLIED");
     expect(done.order.billNumber).toMatch(/^BOS-\d{2}-\d{5}$/);
     expect(done.bos).toBe(0);
+  });
+
+  it("a purchase that has a voucher keeps the new bill when the switch is turned off after the fee was paid", async () => {
+    const done = await paidAfterTheEnd("offvoucher", false);
+    expect(done.order.status).toBe("PAID");
+    expect(done.preview.status).toBe("APPLIED");
+    expect(done.bos).toBe(1);
+    expect(done.order.billNumber).toMatch(/^BOS-\d{2}-\d{2}-\d{5}$/);
   });
 });

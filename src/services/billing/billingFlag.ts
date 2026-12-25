@@ -15,3 +15,29 @@ export async function isGstBillingEnabled(
   });
   return row?.value === "on";
 }
+
+/**
+ * How many orders were paid with the new billing switched on and got the old kind of bill number all the same
+ * (the new document failed and was undone, see billingSavepoint.ts), so the team can settle them by hand. The
+ * switch has no history of its own: the moment it was turned on is taken as the update time of its row, which a
+ * later save of the same value moves forward, so the count can only be short, never too long. Zero while the
+ * switch is off. The old numbers look like BOS-26-00001 and the new ones like BOS-26-27-00001.
+ */
+export async function countOrdersBilledTheOldWay(): Promise<number> {
+  const row = await prisma.systemConfig.findUnique({
+    where: { key: GST_BILLING_FLAG_KEY },
+    select: { value: true, updatedAt: true },
+  });
+  if (row?.value !== "on") return 0;
+  const [found] = await prisma.$queryRaw<{ count: number }[]>`
+    SELECT COUNT(*)::int AS "count"
+    FROM "orders" o
+    WHERE o."currency" = 'INR'
+      AND o."billIssuedAt" >= ${row.updatedAt}
+      AND o."billNumber" ~ '^BOS-[0-9]{2}-[0-9]{5}$'
+      AND NOT EXISTS (
+        SELECT 1 FROM "billing_documents" d
+        WHERE d."docType"::text = 'BOS' AND d."orderId" = o."id"
+      )`;
+  return found?.count ?? 0;
+}

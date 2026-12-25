@@ -10,10 +10,12 @@ const db = vi.hoisted(() => ({
   $transaction: vi.fn(),
 }));
 const tx = vi.hoisted(() => ({
+  $executeRaw: vi.fn(async () => 0),
   order: { updateMany: vi.fn(), findUnique: vi.fn() },
   orderSession: { updateMany: vi.fn(), findUnique: vi.fn() },
 }));
 const mocks = vi.hoisted(() => ({
+  flag: vi.fn(),
   handlePreview: vi.fn(),
   useCredit: vi.fn(),
   returnCredit: vi.fn(),
@@ -59,7 +61,7 @@ vi.mock("../../src/services/refund.service.js", () => ({
   emailCancellationOnce: mocks.announce,
 }));
 vi.mock("../../src/services/billing/billingFlag.js", () => ({
-  isGstBillingEnabled: vi.fn(async () => false),
+  isGstBillingEnabled: mocks.flag,
 }));
 vi.mock("../../src/services/billing/billOfSupplyDocument.service.js", () => ({
   issueBillOfSupplyInTx: vi.fn(async () => null),
@@ -159,6 +161,8 @@ beforeEach(() => {
     photoDeletedAt: null,
     filesDeletedAt: null,
   });
+  tx.$executeRaw.mockResolvedValue(0);
+  mocks.flag.mockResolvedValue(false);
   mocks.cancel.mockResolvedValue({ id: "r1" });
   mocks.send.mockResolvedValue({});
   mocks.announce.mockResolvedValue(undefined);
@@ -194,6 +198,17 @@ describe("payment.captured and the paid preview", () => {
     expect(mocks.useCredit).toHaveBeenCalledWith(tx, "pp1", "o1", undefined);
     expect(mocks.bill).toHaveBeenCalled();
     expect(mocks.cancel).not.toHaveBeenCalled();
+  });
+
+  it("still records the payment when the billing switch cannot be read, and keeps the event row", async () => {
+    mocks.flag.mockRejectedValue(new Error("db down"));
+    mocks.useCredit.mockResolvedValue(true);
+    await expect(capture()).resolves.toBeUndefined();
+    expect(tx.order.updateMany).toHaveBeenCalled();
+    expect(mocks.bill).toHaveBeenCalled();
+    expect(db.webhookEvent.delete).not.toHaveBeenCalled();
+    // The longer transaction limits are used, as for the new billing, because the answer is not known.
+    expect(db.$transaction.mock.calls[0]![1]).toBeDefined();
   });
 
   it("hands the time of the payment to the credit, so a late message does not cost an early payer", async () => {

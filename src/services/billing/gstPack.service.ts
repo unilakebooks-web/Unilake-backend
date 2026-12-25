@@ -341,7 +341,7 @@ export function planHsnSheet(data: GstPackData): SheetPlan {
     sgst: ZERO(),
     igst: ZERO(),
   });
-  // The two codes of the brief always have a line, even in a month with no sale.
+  // The two codes of the accountant's guide always have a line, even in a month with no sale.
   codes.set(BOOK_HSN_CODE, fresh());
   codes.set(LAPSED_FEE_SAC_CODE, fresh());
 

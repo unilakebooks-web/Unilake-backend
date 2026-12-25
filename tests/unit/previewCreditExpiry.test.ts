@@ -4,7 +4,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const db = vi.hoisted(() => ({
-  paidPreview: { findMany: vi.fn(), updateMany: vi.fn() },
+  paidPreview: { findMany: vi.fn(), updateMany: vi.fn(), findUnique: vi.fn() },
+  billingDocument: { findFirst: vi.fn() },
 }));
 const mocks = vi.hoisted(() => ({ flag: vi.fn() }));
 
@@ -26,6 +27,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   db.paidPreview.findMany.mockResolvedValue([]);
   db.paidPreview.updateMany.mockResolvedValue({ count: 1 });
+  db.paidPreview.findUnique.mockResolvedValue({ receiptDocumentId: null });
+  db.billingDocument.findFirst.mockResolvedValue(null);
 });
 
 /** The conditions of the where clause, as text, so a test reads what the query asks for. */
@@ -55,6 +58,25 @@ describe("useCreditInTx", () => {
     await useCreditInTx(db as never, "pp1", "o1", END);
     const { AND } = db.paidPreview.updateMany.mock.calls[0]![0].where;
     expect(asked(AND)).not.toContain("expiresAt");
+  });
+
+  it("says false for an advance the team refunded with a Refund Voucher, and takes nothing", async () => {
+    mocks.flag.mockResolvedValue(true);
+    db.paidPreview.findUnique.mockResolvedValue({ receiptDocumentId: "rv1" });
+    db.billingDocument.findFirst.mockResolvedValue({ id: "rfv1" });
+    expect(await useCreditInTx(db as never, "pp1", "o1", END)).toBe(false);
+    expect(db.billingDocument.findFirst.mock.calls[0]![0].where).toEqual({
+      docType: "RFV",
+      linkedDocumentId: "rv1",
+      status: "ISSUED",
+    });
+    expect(db.paidPreview.updateMany).not.toHaveBeenCalled();
+  });
+
+  it("looks for no Refund Voucher when the purchase has no voucher", async () => {
+    mocks.flag.mockResolvedValue(true);
+    await useCreditInTx(db as never, "pp1", "o1", END);
+    expect(db.billingDocument.findFirst).not.toHaveBeenCalled();
   });
 
   it("says false when nothing was updated, so the order is cancelled and refunded", async () => {

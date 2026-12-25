@@ -354,16 +354,16 @@ describe("the tax report", () => {
       invoice({ invoiceNumber: "PRV-26-00003", invoiceGstin: null, invoiceGstRate: null, buyerState: null }),
     ]);
     expect(lines[0]).toBe(
-      "Invoice number,Type,Issue date,Buyer state,Place of supply note,Taxable value,CGST,SGST,IGST,Total"
+      "Invoice number,Type,Issue date,Buyer state,Place of supply note,Taxable value,CGST,SGST,IGST,Round off,Total"
     );
-    expect(lines[1]).toBe("PRV-26-00001,Tax invoice,2027-01-02,Kerala,,41.53,0.00,0.00,7.47,49.00");
-    expect(lines[2]).toBe("PRV-26-00002,Tax invoice,2027-01-03,Uttar Pradesh,,41.52,3.74,3.74,0.00,49.00");
+    expect(lines[1]).toBe("PRV-26-00001,Tax invoice,2027-01-02,Kerala,,41.53,0.00,0.00,7.47,0.00,49.00");
+    expect(lines[2]).toBe("PRV-26-00002,Tax invoice,2027-01-03,Uttar Pradesh,,41.52,3.74,3.74,0.00,0.00,49.00");
     // A receipt has no tax and says why its place of supply is blank.
     expect(lines[3]).toBe(
-      'PRV-26-00003,Receipt,2027-01-02,,"State not given, treated as Uttar Pradesh",49.00,0.00,0.00,0.00,49.00'
+      'PRV-26-00003,Receipt,2027-01-02,,"State not given, treated as Uttar Pradesh",49.00,0.00,0.00,0.00,0.00,49.00'
     );
     // Taxable value, taxes and total add up over the documents.
-    expect(lines[4]).toBe("Total,3 documents,,,,132.05,3.74,3.74,7.47,147.00");
+    expect(lines[4]).toBe("Total,3 documents,,,,132.05,3.74,3.74,7.47,0.00,147.00");
     const call = prismaMock.paidPreview.findMany.mock.calls[0]![0];
     expect(call.orderBy).toEqual({ invoiceNumber: "asc" });
     expect(call.where.status).toBe("LAPSED");
@@ -375,7 +375,7 @@ describe("the tax report", () => {
 
   it("has only a totals row when nothing was issued", async () => {
     const lines = await read([]);
-    expect(lines[1]).toBe("Total,0 documents,,,,0.00,0.00,0.00,0.00,0.00");
+    expect(lines[1]).toBe("Total,0 documents,,,,0.00,0.00,0.00,0.00,0.00,0.00");
   });
 
   it("quotes a buyer state that could be read as a formula", async () => {
@@ -393,14 +393,21 @@ describe("the tax report", () => {
         cgst: D("0.00"),
         sgst: D("0.00"),
         igst: D("7.48"),
+        roundOff: D("-0.01"),
         grandTotal: D("49.00"),
       },
     ]);
     const lines = await read([invoice({})]);
     expect(lines[2]).toBe(
-      "INV-26-27-00001,Tax invoice,2027-01-24,Karnataka,,41.53,0.00,0.00,7.48,49.00"
+      "INV-26-27-00001,Tax invoice,2027-01-24,Karnataka,,41.53,0.00,0.00,7.48,-0.01,49.00"
     );
-    expect(lines[3]).toBe("Total,2 documents,,,,83.06,0.00,0.00,14.95,98.00");
+    expect(lines[3]).toBe("Total,2 documents,,,,83.06,0.00,0.00,14.95,-0.01,98.00");
+    // Every row adds up: taxable value, the taxes and the round off give the total.
+    for (const line of lines.slice(1)) {
+      const cells = line.split(",");
+      const [taxable, cgst, sgst, igst, roundOff, total] = cells.slice(-6).map(Number);
+      expect(taxable! + cgst! + sgst! + igst! + roundOff!).toBeCloseTo(total!, 2);
+    }
     const call = prismaMock.billingDocument.findMany.mock.calls[0]![0];
     expect(call.where).toMatchObject({ docType: "INV", status: "ISSUED" });
     expect(call.where.issueDateIst.gte).toEqual(at("2027-01-01T00:00:00Z"));

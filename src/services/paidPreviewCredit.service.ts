@@ -296,6 +296,24 @@ export async function useCreditInTx(
   const endsAfter: Prisma.PaidPreviewWhereInput = (await isGstBillingEnabled(tx))
     ? { expiresAt: { gt: paidAt ?? new Date() } }
     : {};
+  // An advance the team refunded with a Refund Voucher is gone, whatever the purchase still says.
+  const purchase = await tx.paidPreview.findUnique({
+    where: { id: paidPreviewId },
+    select: { receiptDocumentId: true },
+  });
+  if (
+    purchase?.receiptDocumentId &&
+    (await tx.billingDocument.findFirst({
+      where: {
+        docType: "RFV",
+        linkedDocumentId: purchase.receiptDocumentId,
+        status: "ISSUED",
+      },
+      select: { id: true },
+    }))
+  ) {
+    return false;
+  }
   const { count } = await tx.paidPreview.updateMany({
     where: { id: paidPreviewId, status: "PAID", AND: [notDisputed, endsAfter] },
     data: { status: "APPLIED", heldOrderId: orderId, heldAt: new Date() },

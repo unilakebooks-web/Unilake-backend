@@ -48,3 +48,5 @@ export const BILLING_STALE_CLAIM_MS = 15 * 60 * 1000;
 export const BILLING_EMAIL_RETRY_DAYS = 7;
 /** The sweep asks Razorpay for the fee of any document this young that has none saved yet. */
 export const BILLING_FEE_BACKFILL_DAYS = 30;
+/** The sweep stops asking Razorpay for fees after this long in one run, whatever is left. */
+export const BILLING_FEE_BACKFILL_BUDGET_MS = 30 * 1000;

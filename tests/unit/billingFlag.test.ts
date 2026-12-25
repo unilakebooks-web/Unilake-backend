@@ -1,11 +1,17 @@
 // The cut-over switch is off unless the team set it to "on".
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-const db = vi.hoisted(() => ({ systemConfig: { findUnique: vi.fn() } }));
+const db = vi.hoisted(() => ({
+  systemConfig: { findUnique: vi.fn() },
+  $queryRaw: vi.fn(),
+}));
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: db }));
 
 import type { Prisma } from "../../src/generated/prisma/client.js";
-import { isGstBillingEnabled } from "../../src/services/billing/billingFlag.js";
+import {
+  countOrdersBilledTheOldWay,
+  isGstBillingEnabled,
+} from "../../src/services/billing/billingFlag.js";
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -37,5 +43,31 @@ describe("isGstBillingEnabled", () => {
     ).toBe(true);
     expect(tx.systemConfig.findUnique).toHaveBeenCalledTimes(1);
     expect(db.systemConfig.findUnique).not.toHaveBeenCalled();
+  });
+});
+
+describe("countOrdersBilledTheOldWay", () => {
+  const ON_SINCE = new Date("2026-12-26T06:00:00Z");
+
+  it("is zero, and asks nothing more, while the switch is off", async () => {
+    db.systemConfig.findUnique.mockResolvedValue({ value: "off", updatedAt: ON_SINCE });
+    expect(await countOrdersBilledTheOldWay()).toBe(0);
+    db.systemConfig.findUnique.mockResolvedValue(null);
+    expect(await countOrdersBilledTheOldWay()).toBe(0);
+    expect(db.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it("counts the orders billed after the switch was turned on that have an old style number and no new bill", async () => {
+    db.systemConfig.findUnique.mockResolvedValue({ value: "on", updatedAt: ON_SINCE });
+    db.$queryRaw.mockResolvedValue([{ count: 3 }]);
+    expect(await countOrdersBilledTheOldWay()).toBe(3);
+    const [strings, since] = db.$queryRaw.mock.calls[0]!;
+    const sql = (strings as TemplateStringsArray).join("?");
+    expect(since).toEqual(ON_SINCE);
+    // Old numbers are BOS-26-00001 and new ones BOS-26-27-00001: only the first kind is counted.
+    expect(sql).toContain("'^BOS-[0-9]{2}-[0-9]{5}$'");
+    expect(sql).toContain('o."billIssuedAt" >=');
+    expect(sql).toContain("NOT EXISTS");
+    expect(sql).toContain("o.\"currency\" = 'INR'");
   });
 });

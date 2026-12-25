@@ -229,7 +229,8 @@ export async function renderAndStoreDocument(
     return "failed";
   }
   const key = pdfKeyOf(doc);
-  const claimed = claimValue(key, new Date());
+  const claimedAt = new Date();
+  const claimed = claimValue(key, claimedAt);
   const claim = await prisma.billingDocument.updateMany({
     where: { id: documentId, pdfKey: null, pdfSha256: null },
     data: { pdfKey: claimed },
@@ -239,6 +240,24 @@ export async function renderAndStoreDocument(
   try {
     const bytes = Buffer.from(await renderBillingPdf(thawInput(doc.pdfInput)));
     const sha256 = createHash("sha256").update(bytes).digest("hex");
+    // A draw that took so long that the sweep may already have given its claim back must not put its bytes in the
+    // place of the next holder's: the file is uploaded only while the claim is still this call's own and young
+    // enough that the sweep cannot take it before the upload is done. A holder that lost the claim leaves.
+    const holder = await prisma.billingDocument.findUnique({
+      where: { id: documentId },
+      select: { pdfKey: true, pdfSha256: true },
+    });
+    if (
+      holder?.pdfKey !== claimed ||
+      holder.pdfSha256 !== null ||
+      Date.now() - claimedAt.getTime() > BILLING_STALE_CLAIM_MS / 2
+    ) {
+      logger.warn(
+        { documentId, serial: doc.serial },
+        "Billing document claim was lost while it was drawn, its file is not uploaded"
+      );
+      return "busy";
+    }
     await uploadFile("private", key, bytes, "application/pdf");
     const done = await prisma.billingDocument.updateMany({
       where: { id: documentId, pdfKey: claimed, pdfSha256: null },
@@ -336,13 +355,17 @@ export async function finishBillingDocument(documentId: string): Promise<void> {
  * that were never sent. Returns how many documents it finished.
  */
 export async function settleBillingDocuments(
-  now = new Date()
+  now = new Date(),
+  /** Only for tests that run with a made up clock: the documents to look at, every other row is left alone. */
+  onlyDocumentIds?: string[]
 ): Promise<number> {
+  const only = onlyDocumentIds ? { id: { in: onlyDocumentIds } } : {};
   // A claim older than the limit, counted from when it was made, is taken as lost. Each is given back only while
   // it still reads as it was seen, so a draw that finished or was claimed again meanwhile is not disturbed.
   const claims = await prisma.billingDocument.findMany({
-    where: { pdfSha256: null, pdfKey: { not: null } },
+    where: { pdfSha256: null, pdfKey: { not: null }, ...only },
     select: { id: true, pdfKey: true, createdAt: true },
+    orderBy: { createdAt: "asc" },
     take: BILLING_SWEEP_BATCH,
   });
   for (const claim of claims) {
@@ -360,6 +383,7 @@ export async function settleBillingDocuments(
       pdfSha256: null,
       pdfKey: null,
       createdAt: { lt: new Date(now.getTime() - BILLING_RENDER_GRACE_MS) },
+      ...only,
     },
     select: { id: true },
     orderBy: { createdAt: "asc" },
@@ -377,6 +401,7 @@ export async function settleBillingDocuments(
       createdAt: {
         gt: new Date(now.getTime() - BILLING_EMAIL_RETRY_DAYS * DAY_MS),
       },
+      ...only,
     },
     select: { id: true },
     orderBy: { createdAt: "asc" },

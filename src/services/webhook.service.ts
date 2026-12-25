@@ -387,7 +387,12 @@ export async function applyCapturedPayment(
   let billDocumentId: string | undefined;
   // Read before the transaction opens: with the new billing on the numbered bill adds queries and a counter lock,
   // so the transaction gets the longer limits, and the bill is made in a savepoint (see below).
-  const gstBilling = await isGstBillingEnabled();
+  // If the read fails the payment must still be recorded: the answer then is "on", which only means the longer
+  // limits and a savepoint, and the read inside the transaction decides what is made.
+  const gstBilling = await isGstBillingEnabled().catch((err) => {
+    logger.warn({ err, orderId: order.id }, "Could not read the billing switch, taking it as on for the limits");
+    return true;
+  });
   await prisma.$transaction(async (tx) => {
     const { count: orderFlipped } = await tx.order.updateMany({
       where: { id: order.id, status: "CREATED", razorpayOrderId },
@@ -449,7 +454,7 @@ export async function applyCapturedPayment(
     // A failure of the new document never stops the payment being recorded: it is undone alone, logged, and the
     // order takes the old bill number.
     if (orderFlipped === 1 && order.currency === "INR" && !refused) {
-      const billDocument = gstBilling
+      const billDocument = gstBilling || order.paidPreviewId
         ? await runBillingStepInTx(tx, { orderId: order.id, razorpayPaymentId }, () =>
             issueBillOfSupplyInTx(tx, order.id, paidAt ?? new Date())
           )

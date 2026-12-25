@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   issue: vi.fn(),
 }));
 const tx = vi.hoisted(() => ({
+  $queryRaw: vi.fn(),
   paidPreview: { findUniqueOrThrow: vi.fn(), update: vi.fn() },
   user: { findUnique: vi.fn() },
   billingDocument: { findUnique: vi.fn(), findFirst: vi.fn() },
@@ -191,19 +192,48 @@ describe("issueTaxInvoiceInTx", () => {
     ...changes,
   });
 
-  it("does nothing while the new billing is off, or for a purchase with no voucher", async () => {
-    mocks.flag.mockResolvedValue(false);
-    expect(
-      await issueTaxInvoiceInTx(tx as never, { paidPreviewId: "pp1" })
-    ).toBeNull();
-    mocks.flag.mockResolvedValue(true);
+  it("does nothing for a purchase with no voucher, whatever the switch says", async () => {
     tx.paidPreview.findUniqueOrThrow.mockResolvedValue(
       invoiceRow({ receiptDocumentId: null })
     );
+    for (const on of [true, false]) {
+      mocks.flag.mockResolvedValue(on);
+      expect(
+        await issueTaxInvoiceInTx(tx as never, { paidPreviewId: "pp1" })
+      ).toBeNull();
+    }
+    expect(mocks.issue).not.toHaveBeenCalled();
+    expect(tx.$queryRaw).not.toHaveBeenCalled();
+  });
+
+  it("with the switch turned off, still makes the invoice of a purchase that has a voucher", async () => {
+    mocks.flag.mockResolvedValue(false);
+    tx.paidPreview.findUniqueOrThrow.mockResolvedValue(invoiceRow());
+    tx.billingDocument.findUnique.mockResolvedValue(receipt("29", "Karnataka"));
     expect(
       await issueTaxInvoiceInTx(tx as never, { paidPreviewId: "pp1" })
-    ).toBeNull();
-    expect(mocks.issue).not.toHaveBeenCalled();
+    ).toEqual({ id: "doc1", created: true });
+    expect(mocks.issue.mock.calls[0]![1].links.linkedDocumentId).toBe("rv1");
+  });
+
+  it("locks the voucher row before it looks for a Refund Voucher, as a Refund Voucher does", async () => {
+    const order: string[] = [];
+    tx.$queryRaw.mockImplementation(async () => {
+      order.push("lock");
+      return [];
+    });
+    tx.paidPreview.findUniqueOrThrow.mockResolvedValue(invoiceRow());
+    tx.billingDocument.findUnique.mockResolvedValue(receipt("29", "Karnataka"));
+    tx.billingDocument.findFirst.mockImplementation(async () => {
+      order.push("look");
+      return null;
+    });
+    await issueTaxInvoiceInTx(tx as never, { paidPreviewId: "pp1" });
+    expect(order).toEqual(["lock", "look"]);
+    const sql = (tx.$queryRaw.mock.calls[0]![0] as TemplateStringsArray).join("?");
+    expect(sql).toContain('FROM "billing_documents"');
+    expect(sql).toContain("FOR UPDATE");
+    expect(tx.$queryRaw.mock.calls[0]![1]).toBe("rv1");
   });
 
   it("splits 49.00 into CGST and SGST in Uttar Pradesh", async () => {

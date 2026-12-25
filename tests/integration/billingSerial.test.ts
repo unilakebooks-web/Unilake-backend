@@ -10,13 +10,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { prisma } from "../../src/lib/prisma.js";
 import { Prisma } from "../../src/generated/prisma/client.js";
 import { issueSerial } from "../../src/services/billing/issueSerial.js";
+import { deleteTestCounters } from "../setup/billingCleanup.js";
 
 const FY = 2099;
 const AT = new Date("2099-06-15T10:00:00+05:30");
 const ROLLBACK = new Error("rollback on purpose");
 
 async function clearCounters() {
-  await prisma.documentCounter.deleteMany({ where: { financialYear: FY } });
+  await deleteTestCounters([FY]);
 }
 
 beforeAll(clearCounters);
@@ -74,7 +75,7 @@ describe("issueSerial under concurrency", () => {
     );
     expect(first.financialYear).toBe(2100);
     expect(first.serial).toBe("BOS-00-01-00001");
-    await prisma.documentCounter.deleteMany({ where: { financialYear: 2100 } });
+    await deleteTestCounters([2100]);
   });
 });
 

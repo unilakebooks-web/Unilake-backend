@@ -25,12 +25,6 @@ export const SELLER_PRINT_LINES = [
   `Phone: ${SELLER_PHONE}`,
 ];
 
-/** HSN code of the printed book (exempt supply). */
-export const BOOK_HSN = "4903";
-
-/** SAC code of the Tax Invoice for a lapsed paid preview fee. One constant controls it everywhere. */
-export const LAPSED_FEE_SAC = "998391";
-
 /**
  * Printed in front of every amount. The approved layouts show plain figures ("0.00"), so it is
  * empty; set it to "₹" to print the rupee sign on every amount.
