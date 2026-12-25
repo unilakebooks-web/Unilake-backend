@@ -153,6 +153,12 @@ import {
 } from "../controllers/feedback.controller.js";
 import { updateFeedbackStatusSchema } from "../validators/feedback.schema.js";
 import {
+  deleteBookReviewHandler,
+  listBookReviewsHandler,
+  setBookReviewStatusHandler,
+} from "../controllers/bookReview.controller.js";
+import { updateBookReviewStatusSchema } from "../validators/bookReview.schema.js";
+import {
   deleteContactEnquiryHandler,
   getAllContactEnquiriesHandler,
   updateContactEnquiryStatusHandler,
@@ -966,5 +972,10 @@ router.get("/data-requests/:id/preview", previewDataRequestHandler);
 router.get("/data-requests/:id/export", exportDataRequestHandler);
 router.post("/data-requests/:id/run", validateBody(runErasureSchema), runDataRequestHandler);
 router.post("/data-requests/:id/refuse", validateBody(refuseDataRequestSchema), refuseDataRequestHandler);
+
+// book reviews by buyers: Master only (not in the sub-admin list).
+router.get("/book-reviews", listBookReviewsHandler);
+router.patch("/book-reviews/:id/status", validateBody(updateBookReviewStatusSchema), setBookReviewStatusHandler);
+router.delete("/book-reviews/:id", deleteBookReviewHandler);
 
 export default router;

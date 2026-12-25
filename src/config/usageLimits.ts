@@ -36,6 +36,9 @@ export const USAGE_LIMITS = {
   // The browser's reports about the website's content policy: a page that breaks the policy can send a handful at
   // once, and one visitor opens a few pages in an hour.
   cspReport: { max: 120, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+  // Sending a book review through the link in the review request email: a family writes one or two, and the
+  // link is single use, so this only stops a script from trying links.
+  reviewLink: { max: 20, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
 } as const;
 
 export type UsageLimitName = keyof typeof USAGE_LIMITS;
