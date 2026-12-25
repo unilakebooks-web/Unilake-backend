@@ -6,7 +6,10 @@ import { sendSuccess } from "../utils/response.js";
 import { PUBLIC_CACHE_NO_STALE_MS } from "../config/publicCache.js";
 import { publicCache } from "../utils/publicCache.js";
 import { retryFailedFeeRefund } from "../services/paidPreviewRefund.service.js";
-import { taxReportQuerySchema } from "../validators/paidPreview.schema.js";
+import {
+  paidPreviewCheckoutBodySchema,
+  taxReportQuerySchema,
+} from "../validators/paidPreview.schema.js";
 import { checkoutParamsSchema } from "../validators/checkout.schema.js";
 import {
   checkoutPaidPreview,
@@ -67,7 +70,15 @@ export const getPublicPaidPreviewSettingsHandler = asyncHandler(
 
 export const checkoutPaidPreviewHandler = asyncHandler(
   async (req: Request, res: Response) => {
-    const result = await checkoutPaidPreview(sessionIdOf(req), req.user!.id);
+    const body = paidPreviewCheckoutBodySchema.safeParse(req.body ?? {});
+    if (!body.success) {
+      throw new ValidationError("Choose your state to continue.");
+    }
+    const result = await checkoutPaidPreview(
+      sessionIdOf(req),
+      req.user!.id,
+      body.data.stateCode
+    );
     res.setHeader("Cache-Control", "no-store");
     sendSuccess(res, 200, result, "Checkout initiated");
   }

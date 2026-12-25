@@ -7,6 +7,9 @@ export const PAID_PREVIEW_SETTING_ID = "singleton";
 
 /** How long the book, photo and pages are kept, and the credit lasts, from the payment. */
 export const PAID_PREVIEW_VALID_DAYS = 30;
+/** The range an admin may set the days to. */
+export const MIN_PAID_PREVIEW_VALID_DAYS = 1;
+export const MAX_PAID_PREVIEW_VALID_DAYS = 90;
 /** Reminders to buy the book, in days after payment. */
 export const PAID_PREVIEW_REMINDER_DAYS = [1, 7, 25];
 
@@ -25,6 +28,7 @@ export const DEFAULT_PAID_PREVIEW_SETTINGS = {
   softcoverAdjustment: "49",
   hardcoverAdjustment: "150",
   previewPercent: 75,
+  validDays: PAID_PREVIEW_VALID_DAYS,
   heading: "See more of your book before you buy",
   description:
     "Pay ₹{price} to see {percent}% of the book. It comes off the price when you buy it.",

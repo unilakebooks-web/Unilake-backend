@@ -2,6 +2,19 @@
 // page, refund and mail code. The database, Razorpay and the mail sender are pretend ones.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
+// The new billing documents are off in these tests (the cut-over switch is off): nothing of them runs.
+vi.mock("../../src/services/billing/billingFlag.js", () => ({
+  isGstBillingEnabled: async () => false,
+}));
+vi.mock("../../src/services/billing/billingDocument.service.js", () => ({
+  finishBillingDocument: vi.fn(),
+  settleBillingDocuments: vi.fn(),
+}));
+vi.mock("../../src/services/billing/previewDocuments.service.js", () => ({
+  issueReceiptVoucherInTx: vi.fn(),
+  issueTaxInvoiceInTx: vi.fn(),
+}));
+
 const mocks = vi.hoisted(() => ({
   sendEmail: vi.fn(
     async (_mail: { to: string; subject: string; html: string }) => ({

@@ -1,6 +1,6 @@
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
-import { sendEmail, emailDomain } from "../lib/email.js";
+import { sendEmail, emailDomain, type SendEmailParams } from "../lib/email.js";
 import { config } from "../config/env.js";
 import { RESERVATION_WINDOW_MINUTES } from "../config/coupon.js";
 import { PAID_PREVIEW_VALID_DAYS } from "../config/paidPreview.js";
@@ -210,10 +210,16 @@ type NotifyResult =
 async function safeSend(
   to: string,
   subject: string,
-  html: string
+  html: string,
+  extra?: Pick<SendEmailParams, "attachments" | "idempotencyKey">
 ): Promise<NotifyResult> {
   try {
-    const result = await sendEmail({ to, subject: cleanSubject(subject), html });
+    const result = await sendEmail({
+      to,
+      subject: cleanSubject(subject),
+      html,
+      ...extra,
+    });
     return { sent: true, messageId: result.messageId };
   } catch (err) {
     logger.error(
@@ -1288,4 +1294,82 @@ export async function notifyPreviewFeeReceived(paidPreviewId: string): Promise<N
     renderSignOff("Cheers,"),
   ].join("\n    ");
   return safeSend(to, "We received your preview fee", renderEmailShell(body));
+}
+
+const BILLING_DOCUMENT_NAME: Record<string, string> = {
+  BOS: "bill of supply",
+  RV: "receipt voucher",
+  INV: "tax invoice",
+  RFV: "refund voucher",
+  CN: "credit note",
+};
+
+/**
+ * A billing document (receipt voucher, tax invoice, bill of supply, refund voucher or credit note) with its PDF
+ * attached. The words say "paid preview" like the rest of the site; the printed document follows its approved
+ * layout. Never throws; the caller decides what to do with a failed send.
+ */
+export async function notifyBillingDocument(
+  documentId: string,
+  pdf: Buffer
+): Promise<NotifyResult> {
+  const doc = await prisma.billingDocument.findUnique({
+    where: { id: documentId },
+    select: {
+      docType: true,
+      serial: true,
+      grandTotal: true,
+      pdfFilename: true,
+      paidPreviewId: true,
+      orderId: true,
+      orderSessionId: true,
+    },
+  });
+  if (!doc?.pdfFilename) return { sent: false, reason: "not_found" };
+  const [preview, order, session] = await Promise.all([
+    doc.paidPreviewId
+      ? prisma.paidPreview.findUnique({
+          where: { id: doc.paidPreviewId },
+          select: { notificationEmail: true },
+        })
+      : null,
+    doc.orderId
+      ? prisma.order.findUnique({
+          where: { id: doc.orderId },
+          select: { notificationEmail: true },
+        })
+      : null,
+    doc.orderSessionId
+      ? prisma.orderSession.findUnique({
+          where: { id: doc.orderSessionId },
+          select: { notificationEmail: true, childName: true },
+        })
+      : null,
+  ]);
+  const to = resolveRecipient(
+    session?.notificationEmail,
+    order?.notificationEmail ?? preview?.notificationEmail
+  );
+  if (!to) return { sent: false, reason: "no_recipient_email" };
+  const name = BILLING_DOCUMENT_NAME[doc.docType] ?? "document";
+  const book = `${kids(session?.childName ?? null)} personalized book`;
+  const about =
+    doc.docType === "BOS" || doc.docType === "CN"
+      ? `for ${book}`
+      : `for the paid preview of ${book}`;
+  const body = [
+    "<p>Hi,</p>",
+    `<p>Attached is the ${name} ${escapeHtml(about)}, for <strong>₹${escapeHtml(plainAmount(doc.grandTotal))}</strong>.</p>`,
+    `<p>Reference: ${escapeHtml(doc.serial)}</p>`,
+    renderSignOff("Regards,"),
+  ].join("\n    ");
+  return safeSend(
+    to,
+    `Your ${name}`,
+    renderEmailShell(body),
+    {
+      attachments: [{ filename: doc.pdfFilename, content: pdf }],
+      idempotencyKey: `billing-document-${documentId}`,
+    }
+  );
 }

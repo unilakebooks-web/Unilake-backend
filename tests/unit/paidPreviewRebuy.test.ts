@@ -1,6 +1,19 @@
 // Buying the preview of a book again after its fee was given back: which ends allow it, what the
 // reopened purchase looks like, and that money, refund rows and invoices are left alone.
 import { describe, it, expect, vi, beforeEach } from "vitest";
+
+// The new billing documents are off in these tests (the cut-over switch is off): nothing of them runs.
+vi.mock("../../src/services/billing/billingFlag.js", () => ({
+  isGstBillingEnabled: async () => false,
+}));
+vi.mock("../../src/services/billing/billingDocument.service.js", () => ({
+  finishBillingDocument: vi.fn(),
+  settleBillingDocuments: vi.fn(),
+}));
+vi.mock("../../src/services/billing/previewDocuments.service.js", () => ({
+  issueReceiptVoucherInTx: vi.fn(),
+  issueTaxInvoiceInTx: vi.fn(),
+}));
 import { Prisma } from "../../src/generated/prisma/client.js";
 
 const db = vi.hoisted(() => ({

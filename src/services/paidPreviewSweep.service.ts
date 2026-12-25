@@ -34,6 +34,12 @@ import {
 } from "./paidPreviewCredit.service.js";
 import { OPEN_DISPUTE_STATUSES } from "../config/refunds.js";
 import { refundPreviewFee } from "./paidPreviewRefund.service.js";
+import { isGstBillingEnabled } from "./billing/billingFlag.js";
+import { issueTaxInvoiceInTx } from "./billing/previewDocuments.service.js";
+import {
+  finishBillingDocument,
+  settleBillingDocuments,
+} from "./billing/billingDocument.service.js";
 
 const recipient = (...emails: (string | null | undefined)[]): string | null => {
   const email = emails.map((e) => e?.trim().toLowerCase()).find(Boolean);
@@ -105,6 +111,14 @@ export async function sweepPaidPreviews(now = new Date()): Promise<number> {
       );
     }
   }
+  // The new billing documents: draws, stores and emails any a failure left behind.
+  try {
+    if (await isGstBillingEnabled()) {
+      handled += await settleBillingDocuments(now);
+    }
+  } catch (err) {
+    logger.error({ err }, "Sweep could not finish the billing documents");
+  }
   return handled + (await emailInvoices(now)) + (await sendReminders(now));
 }
 
@@ -115,7 +129,8 @@ async function lapse(
   now: Date
 ): Promise<boolean> {
   const settings = await getPaidPreviewSettings();
-  return prisma.$transaction(async (tx) => {
+  let invoiceId = null as string | null;
+  const done = await prisma.$transaction(async (tx) => {
     const { count } = await tx.paidPreview.updateMany({
       // The hold as it was read: a checkout resumed since then keeps the credit.
       where: {
@@ -134,6 +149,13 @@ async function lapse(
       },
     });
     if (count !== 1) return false;
+    // The new Tax Invoice, dated on the day the offer ended. A purchase made before the new documents has no
+    // Receipt Voucher: it keeps the old numbering and the old invoice below.
+    const invoice = await issueTaxInvoiceInTx(tx, { paidPreviewId: id });
+    if (invoice) {
+      invoiceId = invoice.created ? invoice.id : null;
+      return true;
+    }
     const { orderSession } = await tx.paidPreview.findUniqueOrThrow({
       where: { id },
       select: {
@@ -157,6 +179,9 @@ async function lapse(
     });
     return true;
   });
+  // Draws, stores and emails the invoice; never throws, and the next sweep finishes it if this is cut short.
+  if (invoiceId) await finishBillingDocument(invoiceId);
+  return done;
 }
 
 async function emailInvoices(now: Date): Promise<number> {
