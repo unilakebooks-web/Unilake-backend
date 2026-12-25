@@ -3,7 +3,10 @@ import { logger } from "../lib/logger.js";
 import { sendEmail, emailDomain, type SendEmailParams } from "../lib/email.js";
 import { config } from "../config/env.js";
 import { RESERVATION_WINDOW_MINUTES } from "../config/coupon.js";
-import { PAID_PREVIEW_VALID_DAYS } from "../config/paidPreview.js";
+import {
+  PAID_PREVIEW_VALID_DAYS,
+  previewReminderDays,
+} from "../config/paidPreview.js";
 import { plainAmount } from "../utils/paidPreview.js";
 import type { Prisma } from "../generated/prisma/client.js";
 
@@ -1169,14 +1172,18 @@ export function renderPreviewReminderEmail(args: {
   childName: string | null;
   keptUntil: Date;
   stopUrl: string;
-  /** The reminder: 1, 7 or 25 days after the payment. */
+  /** The reminder: 1, 7 or 25 days after the payment (see previewReminderDays). */
   day: number;
+  /** The days this purchase is valid for; 30 when not given. */
+  validDays?: number;
   fee: Prisma.Decimal;
   softcoverOff: Prisma.Decimal;
   hardcoverOff: Prisma.Decimal;
 }): { subject: string; html: string } {
   const until = args.keptUntil.toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata" });
-  const daysLeft = Math.max(PAID_PREVIEW_VALID_DAYS - args.day, 0);
+  const validDays = args.validDays ?? PAID_PREVIEW_VALID_DAYS;
+  const daysLeft = Math.max(validDays - args.day, 0);
+  const reminderDays = previewReminderDays(validDays);
   const fee = `₹${plainAmount(args.fee)}`;
   const left = `${daysLeft} ${daysLeft === 1 ? "day" : "days"}`;
   const [subject, lead] =
@@ -1185,7 +1192,7 @@ export function renderPreviewReminderEmail(args: {
           `${Kids(args.childName)} book: your ${fee} preview fee comes off the price`,
           `Thank you for buying the preview of ${kids(args.childName)} personalized book. When you buy the book, the ${fee} you paid is taken off the price. You have ${left} left.`,
         ]
-      : args.day < 25
+      : args.day < reminderDays[reminderDays.length - 1]!
         ? [
             `${left} left to use your ${fee} preview fee`,
             `${kids(args.childName)} personalized book is still waiting. You have ${left} left to buy it with your ${fee} preview fee taken off.`,
@@ -1215,11 +1222,13 @@ export function renderPreviewInvoiceEmail(args: {
   fee: Prisma.Decimal;
   /** True for a tax invoice, false for a receipt without GSTIN. */
   taxed: boolean;
+  /** The days this purchase was valid for; 30 when not given. */
+  validDays?: number;
 }): { subject: string; html: string } {
   const document = args.taxed ? "tax invoice" : "receipt";
   const body = [
     "<p>Hi,</p>",
-    `<p>Attached is the ${document} for the preview fee of <strong>₹${escapeHtml(plainAmount(args.fee))}</strong> you paid for ${escapeHtml(kids(args.childName))} personalized book. We are sending it because the book was not bought within ${PAID_PREVIEW_VALID_DAYS} days.</p>`,
+    `<p>Attached is the ${document} for the preview fee of <strong>₹${escapeHtml(plainAmount(args.fee))}</strong> you paid for ${escapeHtml(kids(args.childName))} personalized book. We are sending it because the book was not bought within ${args.validDays ?? PAID_PREVIEW_VALID_DAYS} days.</p>`,
     `<p>Reference: ${escapeHtml(args.invoiceNumber)}</p>`,
     renderSignOff("Regards,"),
   ].join("\n    ");
@@ -1283,6 +1292,7 @@ export async function notifyPreviewFeeReceived(paidPreviewId: string): Promise<N
       hardcoverAdjustment: true,
       pageIds: true,
       expiresAt: true,
+      receiptDocumentId: true,
       notificationEmail: true,
       orderSession: { select: { id: true, notificationEmail: true, childName: true } },
     },
@@ -1295,6 +1305,12 @@ export async function notifyPreviewFeeReceived(paidPreviewId: string): Promise<N
     "<p>Hi,</p>",
     `<p>We received your preview fee of <strong>₹${escapeHtml(plainAmount(row.fee))}</strong>. You can now see ${row.pageIds.length} more pages of ${escapeHtml(kids(row.orderSession.childName))} personalized book. They appear as they are made.</p>`,
     `<p>When you buy the book, ₹${escapeHtml(plainAmount(row.softcoverAdjustment))} is taken off the softcover or ₹${escapeHtml(plainAmount(row.hardcoverAdjustment))} off the hardcover, including the fee you paid. This is valid until <strong>${escapeHtml(until)}</strong>.</p>`,
+    // Only a purchase made with the new billing on has a receipt voucher; it comes in its own email, drawn after this one.
+    ...(row.receiptDocumentId
+      ? [
+          `<p>Your receipt voucher for this payment is coming in a separate email, with the PDF attached. The offer is valid until <strong>${escapeHtml(until)}</strong>.</p>`,
+        ]
+      : []),
     renderButton(previewUrl(row.orderSession.id), "See the Pages"),
     renderSignOff("Cheers,"),
   ].join("\n    ");
@@ -1335,7 +1351,7 @@ export async function notifyBillingDocument(
     doc.paidPreviewId
       ? prisma.paidPreview.findUnique({
           where: { id: doc.paidPreviewId },
-          select: { notificationEmail: true },
+          select: { notificationEmail: true, expiresAt: true, validDays: true },
         })
       : null,
     doc.orderId
@@ -1362,9 +1378,17 @@ export async function notifyBillingDocument(
     doc.docType === "BOS" || doc.docType === "CN"
       ? `for ${book}`
       : `for the paid preview of ${book}`;
+  // What the buyer needs to know about the paid preview's time, in the words the site uses.
+  const timing =
+    doc.docType === "RV" && preview?.expiresAt
+      ? `<p>The paid preview offer is valid until <strong>${escapeHtml(preview.expiresAt.toLocaleDateString("en-GB", { timeZone: "Asia/Kolkata" }))}</strong>.</p>`
+      : doc.docType === "INV"
+        ? `<p>The book was not bought within ${preview?.validDays ?? PAID_PREVIEW_VALID_DAYS} days, so this tax invoice is issued for the paid preview fee, GST included.</p>`
+        : "";
   const body = [
     "<p>Hi,</p>",
     `<p>Attached is the ${name} ${escapeHtml(about)}, for <strong>₹${escapeHtml(plainAmount(doc.grandTotal))}</strong>.</p>`,
+    ...(timing ? [timing] : []),
     `<p>Reference: ${escapeHtml(doc.serial)}</p>`,
     renderSignOff("Regards,"),
   ].join("\n    ");
