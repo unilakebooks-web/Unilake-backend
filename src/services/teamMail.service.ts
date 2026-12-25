@@ -12,6 +12,10 @@ import {
 import { istDayStart, istHour } from "../utils/reminderTime.js";
 import { sendTeamEmail } from "./notification.service.js";
 import { countOrdersNeedingAttention } from "./orderAttention.service.js";
+import {
+  countRefundAttention,
+  REFUND_ATTENTION_KEYS,
+} from "./refundAttention.service.js";
 import { countBudgetUsed } from "./reminder.service.js";
 import { getReminderSettings } from "./reminderSettings.service.js";
 import {
@@ -163,7 +167,7 @@ async function claimSummary(today: string): Promise<boolean> {
 }
 
 /**
- * The scheduled sweep: once per India day, from 9 am. Nothing is sent on a day with nothing to report.
+ * The scheduled sweep: once per India day, from 10 am (after the quiet hours). Nothing is sent on a day with nothing to report.
  * Returns how many mails went out.
  */
 export async function sendDailyTeamSummary(
@@ -192,6 +196,8 @@ export async function sendDailyTeamSummary(
       shipmentFailed,
       awaitingDimensions,
       enquiries,
+      refunds,
+      failedPages,
     ] = await Promise.all([
       prisma.order.count({
         where: {
@@ -208,6 +214,14 @@ export async function sendDailyTeamSummary(
         where: { status: "READY_TO_SHIP", awbNumber: null },
       }),
       prisma.contactEnquiry.count({ where: { status: "OPEN" } }),
+      countRefundAttention(now),
+      // Pages that gave up in the last day: the customer's book or preview is waiting on them.
+      prisma.pageVersion.count({
+        where: {
+          status: "FAILED",
+          updatedAt: { gte: new Date(now.getTime() - DAY_MS) },
+        },
+      }),
     ]);
     figures = [
       paidYesterday,
@@ -215,6 +229,8 @@ export async function sendDailyTeamSummary(
       shipmentFailed,
       awaitingDimensions,
       enquiries,
+      ...REFUND_ATTENTION_KEYS.map((key) => refunds[key]),
+      failedPages,
     ];
   } catch (err) {
     // Nothing was sent: give the day back so the next run tries again.
@@ -229,12 +245,43 @@ export async function sendDailyTeamSummary(
     "Failed shipments",
     "Orders waiting for parcel dimensions",
     "Open contact enquiries",
+    "Cancellations not finished",
+    "Cancelled orders with a courier booking still live",
+    "Refunds that did not go through",
+    "Refunds waiting too long",
+    "Refunds made outside the admin panel",
+    "Open payment disputes",
+    "Pages that failed in the last 24 hours",
   ];
   return sendToTeam(
     "summary",
     now,
     "Daily summary",
     labels.map((label, i): [string, string] => [label, String(figures[i])]),
+    "/admin/overview",
+    "Open the admin overview"
+  );
+}
+
+/**
+ * Caller: runpodBalance.service, once per India day and only when the balance is under the limit. Says only the
+ * balance (and what was spent since the last reading, if known): nothing about a customer.
+ */
+export async function notifyTeamLowRunpodBalance(
+  balanceUsd: number,
+  spentUsd: number | null,
+  now: Date = new Date()
+): Promise<number> {
+  if (recipients().length === 0) return 0;
+  const rows: [string, string][] = [["Balance", `$${balanceUsd.toFixed(2)}`]];
+  if (spentUsd !== null) {
+    rows.push(["Spent since yesterday", `$${spentUsd.toFixed(2)}`]);
+  }
+  return sendToTeam(
+    "summary",
+    now,
+    `The image generation balance is $${balanceUsd.toFixed(2)}. Please top up so previews and books keep working.`,
+    rows,
     "/admin/overview",
     "Open the admin overview"
   );

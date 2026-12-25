@@ -36,6 +36,8 @@ export const USAGE_LIMITS = {
   // The browser's reports about the website's content policy: a page that breaks the policy can send a handful at
   // once, and one visitor opens a few pages in an hour.
   cspReport: { max: 120, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+  // The deep health check: an uptime check calls it about once a minute from a few addresses.
+  healthDeep: { max: 120, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
 } as const;
 
 export type UsageLimitName = keyof typeof USAGE_LIMITS;
@@ -135,4 +137,13 @@ export function positiveIntegerOr(
 ): number {
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+// An optional setting that must be a number above zero (a fraction is allowed); anything else means the default.
+export function positiveNumberOr(
+  value: string | undefined,
+  fallback: number
+): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
