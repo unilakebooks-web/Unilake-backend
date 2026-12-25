@@ -115,7 +115,7 @@ const order = (changes: Record<string, unknown> = {}) => ({
   ...changes,
 });
 
-const capture = () =>
+const capture = (createdAt?: number) =>
   handleRazorpayWebhook(
     Buffer.from(
       JSON.stringify({
@@ -127,6 +127,7 @@ const capture = () =>
               order_id: "rzp_1",
               amount: 95000,
               currency: "INR",
+              ...(createdAt && { created_at: createdAt }),
             },
           },
         },
@@ -187,9 +188,20 @@ describe("payment.captured and the paid preview", () => {
   it("uses the credit with the payment and bills the order", async () => {
     mocks.useCredit.mockResolvedValue(true);
     await capture();
-    expect(mocks.useCredit).toHaveBeenCalledWith(tx, "pp1", "o1");
+    expect(mocks.useCredit).toHaveBeenCalledWith(tx, "pp1", "o1", undefined);
     expect(mocks.bill).toHaveBeenCalled();
     expect(mocks.cancel).not.toHaveBeenCalled();
+  });
+
+  it("hands the time of the payment to the credit, so a late message does not cost an early payer", async () => {
+    mocks.useCredit.mockResolvedValue(true);
+    await capture(1_800_000_000);
+    expect(mocks.useCredit).toHaveBeenCalledWith(
+      tx,
+      "pp1",
+      "o1",
+      new Date(1_800_000_000_000)
+    );
   });
 
   it("cancels and refunds when the credit had gone: no bill and no book", async () => {

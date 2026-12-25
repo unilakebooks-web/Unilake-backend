@@ -18,6 +18,10 @@ const razorpayMock = vi.hoisted(() => ({
 }));
 
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: prismaMock }));
+// The new billing is off in these tests: the credit lookups do not look at its switch.
+vi.mock("../../src/services/billing/billingFlag.js", () => ({
+  isGstBillingEnabled: async () => false,
+}));
 vi.mock("../../src/lib/logger.js", () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
