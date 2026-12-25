@@ -4,7 +4,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Prisma } from "../../src/generated/prisma/client.js";
 
 const db = vi.hoisted(() => ({
-  paidPreviewSetting: { findUnique: vi.fn() },
+  paidPreviewSetting: { findUnique: vi.fn(), upsert: vi.fn() },
   paidPreview: {
     findUnique: vi.fn(),
     findUniqueOrThrow: vi.fn(),
@@ -81,7 +81,9 @@ vi.mock("../../src/services/billing/previewDocuments.service.js", () => ({
 import {
   applyPreviewPayment,
   checkoutPaidPreview,
+  getAdminPaidPreviewSettings,
   getPublicPaidPreviewSettings,
+  updatePaidPreviewSettings,
 } from "../../src/services/paidPreview.service.js";
 import { ValidationError } from "../../src/utils/errors.js";
 
@@ -196,6 +198,38 @@ describe("the days of the offer", () => {
   it("start at 30 when there is no settings row", async () => {
     db.paidPreviewSetting.findUnique.mockResolvedValue(null);
     expect((await getPublicPaidPreviewSettings()).validDays).toBe(30);
+  });
+});
+
+describe("the billing switch shown to the screens", () => {
+  it("is in the public offer, so the state picker can be hidden while it is off", async () => {
+    db.paidPreviewSetting.findUnique.mockResolvedValue(settings);
+    mocks.flag.mockResolvedValue(true);
+    expect((await getPublicPaidPreviewSettings()).gstBillingEnabled).toBe(true);
+    mocks.flag.mockResolvedValue(false);
+    expect((await getPublicPaidPreviewSettings()).gstBillingEnabled).toBe(false);
+  });
+
+  it("is in the admin settings, both when they are read and when they are saved", async () => {
+    db.paidPreviewSetting.findUnique.mockResolvedValue(settings);
+    db.paidPreviewSetting.upsert.mockResolvedValue(settings);
+    mocks.flag.mockResolvedValue(true);
+    expect((await getAdminPaidPreviewSettings()).gstBillingEnabled).toBe(true);
+    expect(
+      (await updatePaidPreviewSettings({ validDays: 45 } as never))
+        .gstBillingEnabled
+    ).toBe(true);
+    mocks.flag.mockResolvedValue(false);
+    expect((await getAdminPaidPreviewSettings()).gstBillingEnabled).toBe(false);
+  });
+
+  it("starts the first save of the settings with the fixed invoice code", async () => {
+    mocks.flag.mockResolvedValue(false);
+    db.paidPreviewSetting.upsert.mockResolvedValue(settings);
+    await updatePaidPreviewSettings({ validDays: 45 } as never);
+    expect(db.paidPreviewSetting.upsert.mock.calls[0]![0].create.sacCode).toBe(
+      "998391"
+    );
   });
 });
 
