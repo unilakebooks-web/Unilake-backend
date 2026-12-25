@@ -966,6 +966,11 @@ export async function purgeOldEmailRows(now: Date): Promise<void> {
       },
     },
   });
+  // A review link that ran out long ago is of no use (an email that old is never answered); the review it
+  // led to, if any, stays.
+  await prisma.bookReviewLink.deleteMany({
+    where: { expiresAt: { lt: new Date(now.getTime() - DAY_MS * 30) } },
+  });
 }
 
 /**

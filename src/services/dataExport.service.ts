@@ -302,6 +302,20 @@ export async function buildDataExport(subject: DataSubject, now = new Date()) {
         createdAt: true,
       },
     }),
+    bookReviews: (
+      await prisma.bookReview.findMany({
+        where: { orderSessionId: { in: sessionIds } },
+        orderBy: { createdAt: "asc" },
+        select: {
+          rating: true,
+          text: true,
+          displayName: true,
+          status: true,
+          createdAt: true,
+          comic: { select: { title: true } },
+        },
+      })
+    ).map(({ comic, ...review }) => ({ book: comic.title, ...review })),
     // Said in the file itself, so a missing contact message is not read as "there is none".
     contactMessagesIncluded: subject.emailConfirmed,
     notCovered: subject.emailConfirmed ? [] : [...NOT_COVERED_UNVERIFIED],
