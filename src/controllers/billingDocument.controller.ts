@@ -7,6 +7,7 @@ import {
   adminBillingDocumentsQuerySchema,
   billingDocumentParamsSchema,
   orderBillingDocumentsParamsSchema,
+  type RefundDocumentBody,
 } from "../validators/billingDocument.schema.js";
 import {
   cancelBillingDocument,
@@ -17,8 +18,13 @@ import {
   listOrderBillingDocuments,
 } from "../services/billing/billingDocumentRead.service.js";
 import { loadBillingPdf } from "../services/billing/billingDocumentFile.service.js";
+import {
+  issueCreditNote,
+  issueRefundVoucher,
+} from "../services/billing/refundDocuments.service.js";
 
-// Billing documents: the customer's own list and download, and the admin's list, search, download and cancel.
+// Billing documents: the customer's own list and download, and the admin's list, search, download, cancel and the
+// Refund Voucher and Credit Note issued by hand.
 // The customer routes are under /api/user (requireLoggedIn). The admin routes are under /api/admin, which
 // requireStaff closes to a sub-admin unless a route is listed in config/subAdminRoutes.ts, and none of these
 // is: Master only.
@@ -113,6 +119,45 @@ export const cancelBillingDocumentHandler = asyncHandler(
       200,
       await cancelBillingDocument(idOf(req), req.body.reason, req.user!.id),
       "Document cancelled"
+    );
+  }
+);
+
+// POST /api/admin/billing-documents/:id/credit-note   body { amount?, reason, refundRef? }   (:id is a Bill of Supply)
+export const issueCreditNoteHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    // The body is checked by validateBody(refundDocumentSchema) on the route.
+    const { amount, reason, refundRef } = req.body as RefundDocumentBody;
+    sendSuccess(
+      res,
+      201,
+      await issueCreditNote({
+        originalId: idOf(req),
+        amount,
+        reason,
+        refundRef,
+        adminUserId: req.user!.id,
+      }),
+      "Credit Note issued"
+    );
+  }
+);
+
+// POST /api/admin/billing-documents/:id/refund-voucher   body { amount?, reason, refundRef? }   (:id is a Receipt Voucher)
+export const issueRefundVoucherHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const { amount, reason, refundRef } = req.body as RefundDocumentBody;
+    sendSuccess(
+      res,
+      201,
+      await issueRefundVoucher({
+        originalId: idOf(req),
+        amount,
+        reason,
+        refundRef,
+        adminUserId: req.user!.id,
+      }),
+      "Refund Voucher issued"
     );
   }
 );

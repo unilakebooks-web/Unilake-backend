@@ -48,6 +48,10 @@ vi.mock("../../src/services/billing/billingDocumentFile.service.js", () => ({
   loadBillingPdf: svc.loadBillingPdf,
   billingDownloadName: vi.fn(),
 }));
+vi.mock("../../src/services/billing/refundDocuments.service.js", () => ({
+  issueCreditNote: vi.fn(),
+  issueRefundVoucher: vi.fn(),
+}));
 vi.mock("../../src/services/billing/gstSummary.service.js", () => ({
   getGstSummary: svc.getGstSummary,
 }));

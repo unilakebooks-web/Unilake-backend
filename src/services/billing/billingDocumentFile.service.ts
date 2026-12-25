@@ -177,7 +177,11 @@ export async function buildPdfInputFromRow(
       return {
         ...base,
         description: context.childName,
-        amount: two(doc.grandTotal),
+        // A Credit Note prints the whole bill it refers to, and the refund below it (which may be less).
+        ...(doc.docType === "CN" && { rate: two(linked.grandTotal) }),
+        amount: two(
+          doc.docType === "CN" ? linked.grandTotal : doc.grandTotal
+        ),
         originalSerial: linked.serial,
         originalDate: linked.issueDate,
         refundAmount: two(doc.grandTotal),

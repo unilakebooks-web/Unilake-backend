@@ -17,6 +17,7 @@
 
 import { PDFDocument, rgb, type PDFPage } from "pdf-lib";
 import type { BillingDocType, BillingPdfInput } from "../billingTypes.js";
+import { moneyToPaise } from "../taxMath.js";
 import {
   BLACK,
   WHITE,
@@ -136,8 +137,11 @@ type Spec = {
   footer: Footer;
 };
 
+// A place with no GST code (a delivery state typed in words we do not know) is printed as written, without brackets.
 const place = (input: BillingPdfInput) =>
-  `${input.placeOfSupply.stateName} (${input.placeOfSupply.stateCode})`;
+  input.placeOfSupply.stateCode
+    ? `${input.placeOfSupply.stateName} (${input.placeOfSupply.stateCode})`
+    : input.placeOfSupply.stateName;
 
 function requireField<T>(
   value: T | undefined,
@@ -436,6 +440,10 @@ function buildSpec(input: BillingPdfInput): Spec {
 
     case "CN": {
       const refund = money(input.refundAmount ?? input.grandTotal);
+      // A refund of less than the bill says so on the item line; the approved wording is for a full refund.
+      const partial =
+        moneyToPaise(input.refundAmount ?? input.grandTotal) !==
+        moneyToPaise(input.amount);
       return {
         partyTitle: "Billed To",
         partyAddress: true,
@@ -465,7 +473,7 @@ function buildSpec(input: BillingPdfInput): Spec {
         cols: COLS_RATE,
         item: [
           "1",
-          CN_LINE(input.description),
+          CN_LINE(input.description, partial),
           input.hsnOrSac,
           rate,
           String(input.quantity),

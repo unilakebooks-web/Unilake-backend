@@ -6,6 +6,8 @@ import {
   CANCEL_REASON_MIN_LENGTH,
   GST_REPORT_FIRST_YEAR,
   GST_REPORT_LAST_YEAR,
+  REFUND_DOCUMENT_REASON_MAX_LENGTH,
+  REFUND_REF_MAX_LENGTH,
 } from "../config/billingReports.js";
 import { parseReportMonth } from "../services/billing/reportMonth.js";
 
@@ -87,6 +89,32 @@ export const cancelBillingDocumentSchema = z.object({
       `Keep the reason within ${CANCEL_REASON_MAX_LENGTH} characters`
     ),
 });
+
+// A Refund Voucher or Credit Note, issued by hand. The amount is text so nothing is rounded on the way; left out
+// it means the whole original. The reason and the reference are printed on the document, so they stay short.
+export const refundDocumentSchema = z.object({
+  amount: z
+    .string()
+    .regex(/^\d{1,8}(\.\d{1,2})?$/, "Enter an amount such as 499 or 499.50")
+    .optional(),
+  reason: z
+    .string()
+    .trim()
+    .min(CANCEL_REASON_MIN_LENGTH, "Say why the refund is made")
+    .max(
+      REFUND_DOCUMENT_REASON_MAX_LENGTH,
+      `Keep the reason within ${REFUND_DOCUMENT_REASON_MAX_LENGTH} characters`
+    ),
+  refundRef: z
+    .string()
+    .trim()
+    .min(1)
+    .max(REFUND_REF_MAX_LENGTH, `Keep the reference within ${REFUND_REF_MAX_LENGTH} characters`)
+    .regex(/^[A-Za-z0-9_./-]+$/, "Use only letters, numbers and _ . / -")
+    .optional(),
+});
+
+export type RefundDocumentBody = z.infer<typeof refundDocumentSchema>;
 
 export const gstMonthQuerySchema = z.object({
   month: z

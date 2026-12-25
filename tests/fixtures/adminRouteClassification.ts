@@ -40,6 +40,8 @@ export const MASTER_ROUTES: string[] = [
   "GET /billing-documents",
   "GET /billing-documents/:id/download",
   "POST /billing-documents/:id/cancel",
+  "POST /billing-documents/:id/credit-note",
+  "POST /billing-documents/:id/refund-voucher",
   "GET /orders/:orderId/billing-documents",
   "GET /paid-preview",
   "GET /paid-preview/tax-report",

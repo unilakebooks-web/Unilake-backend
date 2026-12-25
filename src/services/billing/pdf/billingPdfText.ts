@@ -63,8 +63,8 @@ export const RFV_LINE = (kidName: string) =>
   `Refund of Booking Advance - Personalized Book (${kidName})`;
 export const INV_LINE = (bookName: string) =>
   `Designer Charges (Forfeited Advance) - ${bookName}`;
-export const CN_LINE = (kidName: string) =>
-  `Full Refund / Return - ${BOOK_LINE(kidName)}`;
+export const CN_LINE = (kidName: string, partial = false) =>
+  `${partial ? "Partial" : "Full"} Refund / Return - ${BOOK_LINE(kidName)}`;
 
 export const BOS_DECLARATION =
   "Declaration: We declare that the goods sold are intended for end user consumption and not for resale.";

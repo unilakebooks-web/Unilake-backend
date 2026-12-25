@@ -416,6 +416,35 @@ describe.skipIf(!hasPdftotext)("billing PDFs (need pdftotext)", () => {
     }
   });
 
+  it("Credit Note for part of the bill says so and prints the whole bill above the refund", async () => {
+    const text = loose(
+      textOf(
+        await renderBillingPdf({
+          ...cn,
+          grandTotal: "300.50",
+          refundAmount: "300.50",
+        })
+      )
+    );
+    expect(text).toContain("Partial Refund / Return Kiansh_Personalized Book");
+    expect(text).not.toContain("Full Refund / Return");
+    expect(text).toContain("1,049.00");
+    expect(text).toContain("Total Credit / Refund 300.50");
+  });
+
+  it("a place of supply with no GST code is printed as written, without brackets", async () => {
+    const text = textOf(
+      await renderBillingPdf({
+        ...base,
+        placeOfSupply: { stateName: "Atlantis", stateCode: "" },
+      })
+    );
+    expect(text).toContain("Place of Supply:");
+    expect(text).toContain("Atlantis");
+    expect(text).not.toContain("Atlantis (");
+    expect(text).not.toContain("()");
+  });
+
   it("prints thousands separators on amounts of 1,000 rupees and more", async () => {
     const text = textOf(
       await renderBillingPdf({
