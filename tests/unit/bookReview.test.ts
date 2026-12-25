@@ -336,10 +336,11 @@ describe("what the website shows", () => {
     expect(query.take).toBe(BOOK_REVIEWS_PER_BOOK);
     expect(BOOK_REVIEWS_PER_BOOK).toBe(10);
     expect(query.orderBy).toEqual([{ publishedAt: "desc" }, { id: "desc" }]);
-    // the count and the average use the same filter, so a hidden or low review never lifts or lowers them
-    expect(prismaMock.bookReview.aggregate.mock.calls[0]![0].where).toEqual(
-      query.where
-    );
+    // the count and the average cover all approved reviews whatever their stars, never a hidden or waiting one
+    expect(prismaMock.bookReview.aggregate.mock.calls[0]![0].where).toEqual({
+      comicId: "comic-1",
+      status: "PUBLISHED",
+    });
     // nothing about the order, the child or the address is selected
     expect(Object.keys(query.select).sort()).toEqual([
       "displayName",
@@ -379,11 +380,21 @@ describe("the name shown with a review", () => {
     ).toBe("Priya");
   });
 
-  it("skips a title and a lone initial", () => {
+  it("skips a title", () => {
     expect(reviewerDisplayName({ shippingName: "Mrs. Meera Rao" })).toBe(
       "Meera"
     );
-    expect(reviewerDisplayName({ shippingName: "R Kumar" })).toBe("Kumar");
+  });
+
+  it("never takes a later word when the first one is an initial", () => {
+    for (const name of ["R Kumar", "A K Sharma", "A. K. Sharma", "Dr. S Rao"]) {
+      expect(reviewerDisplayName({ shippingName: name })).toBe(
+        BOOK_REVIEW_FALLBACK_NAME
+      );
+    }
+    expect(
+      reviewerDisplayName({ shippingName: "R Kumar", accountName: "Neha Gupta" })
+    ).toBe("Neha");
   });
 
   it("falls back to the account name, then to a plain label", () => {

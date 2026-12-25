@@ -55,14 +55,16 @@ export async function createReviewLink(
 function firstNameOf(raw: string | null | undefined): string {
   if (!raw) return "";
   const words = raw
+    .replace(/<[^>]*>/g, " ")
     .replace(/[^\p{L}\p{M}'’\- .]/gu, " ")
     .split(/[\s.]+/)
     .filter(Boolean);
-  // A lone initial is not a name worth showing.
   const first = words.find(
-    (w) => w.length >= 2 && /\p{L}/u.test(w) && !HONORIFICS.has(w.toLowerCase())
+    (w) => /\p{L}/u.test(w) && !HONORIFICS.has(w.toLowerCase())
   );
-  return (first ?? "").slice(0, BOOK_REVIEW_NAME_MAX);
+  // A lone initial is not a name worth showing, and a later word is a surname or a middle name, never the first name.
+  if (!first || first.length < 2) return "";
+  return first.slice(0, BOOK_REVIEW_NAME_MAX);
 }
 
 const HONORIFICS = new Set([
@@ -194,7 +196,7 @@ export async function submitBookReview(
 
 // -- Public read ------------------------------------------------
 
-/** What the website shows: approved, from the minimum stars up. The one place that rule is written. */
+/** The reviews the website lists: approved, from the minimum stars up. The one place that rule is written. */
 function shownWhere(comicId: string): Prisma.BookReviewWhereInput {
   return {
     comicId,
@@ -204,9 +206,9 @@ function shownWhere(comicId: string): Prisma.BookReviewWhereInput {
 }
 
 /**
- * The newest approved reviews of a book (at most BOOK_REVIEWS_PER_BOOK), with the count and the average of ALL its
- * approved reviews for a line of text such as "4.8 from 23 parents". The average is text only, never markup for
- * search engines. Backed by @@index([comicId, status, rating, publishedAt]).
+ * The newest approved reviews of a book from the minimum stars up (at most BOOK_REVIEWS_PER_BOOK), with the count and
+ * the average of ALL its approved reviews, whatever their stars, for a line of text such as "4.8 from 23 parents".
+ * The average is text only, never markup for search engines. Backed by @@index([comicId, status, rating, publishedAt]).
  */
 export async function getPublishedBookReviews(comicId: string) {
   const [rows, totals] = await Promise.all([
@@ -223,7 +225,7 @@ export async function getPublishedBookReviews(comicId: string) {
       },
     }),
     prisma.bookReview.aggregate({
-      where: shownWhere(comicId),
+      where: { comicId, status: "PUBLISHED" },
       _avg: { rating: true },
       _count: { _all: true },
     }),
