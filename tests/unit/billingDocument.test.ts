@@ -36,9 +36,13 @@ vi.mock("../../src/services/billing/pdf/renderBillingPdf.js", () => ({
 vi.mock("../../src/services/notification.service.js", () => ({
   notifyBillingDocument: mocks.notify,
 }));
+vi.mock("../../src/services/billing/razorpayFee.service.js", () => ({
+  recordRazorpayFee: vi.fn(async () => false),
+}));
 
 import type { BillingPdfInput } from "../../src/services/billing/billingTypes.js";
 import {
+  claimedAtOf,
   emailDocument,
   finishBillingDocument,
   issueDocumentInTx,
@@ -214,17 +218,18 @@ describe("renderAndStoreDocument", () => {
       "billing/26-27/RV/RV-26-27-00001.pdf",
     ]);
     const calls = db.billingDocument.updateMany.mock.calls.map((c) => c[0]);
+    // The claim carries the time it was made, and the finished row holds the plain key.
+    const claimed = calls[0]!.data.pdfKey as string;
+    expect(claimed).toMatch(
+      /^billing\/26-27\/RV\/RV-26-27-00001\.pdf#claimed:\d+$/
+    );
     expect(calls[0]).toEqual({
       where: { id: "d1", pdfKey: null, pdfSha256: null },
-      data: { pdfKey: "billing/26-27/RV/RV-26-27-00001.pdf" },
+      data: { pdfKey: claimed },
     });
     expect(calls[1]).toEqual({
-      where: {
-        id: "d1",
-        pdfKey: "billing/26-27/RV/RV-26-27-00001.pdf",
-        pdfSha256: null,
-      },
-      data: { pdfSha256: SHA },
+      where: { id: "d1", pdfKey: claimed, pdfSha256: null },
+      data: { pdfKey: "billing/26-27/RV/RV-26-27-00001.pdf", pdfSha256: SHA },
     });
   });
 
@@ -253,9 +258,11 @@ describe("renderAndStoreDocument", () => {
 
     expect(await renderAndStoreDocument("d1")).toBe("failed");
 
+    // Only its own claim is given back.
+    const claimed = db.billingDocument.updateMany.mock.calls[0]![0].data.pdfKey;
     const last = db.billingDocument.updateMany.mock.calls.at(-1)![0];
     expect(last).toEqual({
-      where: { id: "d1", pdfSha256: null },
+      where: { id: "d1", pdfKey: claimed, pdfSha256: null },
       data: { pdfKey: null },
     });
   });
@@ -311,10 +318,7 @@ describe("emailDocument", () => {
   it("gives the claim back when the mail is not sent", async () => {
     db.billingDocument.findUnique.mockResolvedValue(ready);
     mocks.download.mockResolvedValue(BYTES);
-    mocks.notify.mockResolvedValue({
-      sent: false,
-      reason: "no_recipient_email",
-    });
+    mocks.notify.mockResolvedValue({ sent: false, reason: "send_failed" });
 
     expect(await emailDocument("d1")).toBe(false);
 
@@ -322,6 +326,26 @@ describe("emailDocument", () => {
       where: { id: "d1" },
       data: { emailedAt: null },
     });
+  });
+
+  it("keeps the claim when there is nobody to send to, so it is not tried again every tick", async () => {
+    db.billingDocument.findUnique.mockResolvedValue(ready);
+    mocks.download.mockResolvedValue(BYTES);
+    mocks.notify.mockResolvedValue({
+      sent: false,
+      reason: "no_recipient_email",
+    });
+
+    expect(await emailDocument("d1")).toBe(false);
+
+    // Only the claim itself was written: nothing gave it back.
+    expect(db.billingDocument.updateMany).toHaveBeenCalledTimes(1);
+    expect(db.billingDocument.updateMany.mock.calls[0]![0].data).toHaveProperty(
+      "emailedAt"
+    );
+    expect(
+      db.billingDocument.updateMany.mock.calls[0]![0].data.emailedAt
+    ).toBeInstanceOf(Date);
   });
 
   it("never sends a file that does not match its checksum", async () => {
@@ -341,9 +365,11 @@ describe("finishBillingDocument", () => {
 
 describe("settleBillingDocuments", () => {
   const NOW = new Date("2026-12-30T10:00:00Z");
+  const minutesBefore = (m: number) => NOW.getTime() - m * 60_000;
 
   it("gives back stale claims, draws unstored documents and emails unsent ones", async () => {
     db.billingDocument.findMany
+      .mockResolvedValueOnce([]) // claims
       .mockResolvedValueOnce([{ id: "a" }])
       .mockResolvedValueOnce([{ id: "b" }]);
     db.billingDocument.findUnique
@@ -360,12 +386,58 @@ describe("settleBillingDocuments", () => {
 
     expect(await settleBillingDocuments(NOW)).toBe(2);
 
-    const stale = db.billingDocument.updateMany.mock.calls[0]![0];
-    expect(stale.data).toEqual({ pdfKey: null });
-    expect(stale.where.pdfSha256).toBeNull();
+    // Documents stored but never mailed are picked up by what they are, not by a claim or a grace time: a file
+    // is there, no mail time, still issued, and young enough to be worth mailing.
+    const unsent = db.billingDocument.findMany.mock.calls[2]![0].where;
+    expect(unsent).toMatchObject({
+      pdfSha256: { not: null },
+      emailedAt: null,
+      status: "ISSUED",
+    });
+    expect(unsent.createdAt.gt.getTime()).toBeLessThan(NOW.getTime());
+    expect(unsent).not.toHaveProperty("pdfKey");
     // A new document is left alone for a short while so the sweep does not race the draw right after the issue.
-    const grace = db.billingDocument.findMany.mock.calls[0]![0].where;
+    const grace = db.billingDocument.findMany.mock.calls[1]![0].where;
     expect(grace.pdfKey).toBeNull();
     expect(grace.createdAt.lt.getTime()).toBeLessThan(NOW.getTime());
+  });
+
+  it("measures a lost claim from when it was made, not from when the document was made", async () => {
+    const old = new Date(minutesBefore(60 * 24)); // the document is a day old
+    db.billingDocument.findMany
+      .mockResolvedValueOnce([
+        // claimed 2 minutes ago: a live draw, left alone although the document is a day old
+        { id: "live", pdfKey: `k#claimed:${minutesBefore(2)}`, createdAt: old },
+        // claimed 40 minutes ago: lost
+        { id: "lost", pdfKey: `k#claimed:${minutesBefore(40)}`, createdAt: old },
+      ])
+      .mockResolvedValue([]);
+
+    await settleBillingDocuments(NOW);
+
+    const resets = db.billingDocument.updateMany.mock.calls.map((c) => c[0]);
+    expect(resets).toEqual([
+      {
+        where: {
+          id: "lost",
+          pdfKey: `k#claimed:${minutesBefore(40)}`,
+          pdfSha256: null,
+        },
+        data: { pdfKey: null },
+      },
+    ]);
+  });
+});
+
+describe("claimedAtOf", () => {
+  const createdAt = new Date("2026-12-01T00:00:00Z");
+  it("reads the time inside the claim, and falls back to the document's age for a plain key", () => {
+    expect(
+      claimedAtOf({ pdfKey: "billing/x.pdf#claimed:1790000000000", createdAt })
+    ).toEqual(new Date(1790000000000));
+    expect(claimedAtOf({ pdfKey: "billing/x.pdf", createdAt })).toEqual(
+      createdAt
+    );
+    expect(claimedAtOf({ pdfKey: null, createdAt })).toEqual(createdAt);
   });
 });

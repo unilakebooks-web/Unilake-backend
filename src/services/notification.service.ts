@@ -1353,7 +1353,13 @@ export async function notifyBillingDocument(
           where: { id: doc.paidPreviewId },
           select: { notificationEmail: true, expiresAt: true, validDays: true },
         })
-      : null,
+      : doc.docType === "RV"
+        ? // The voucher of a fee bought again after a refund carries no purchase id: the purchase points at it.
+          prisma.paidPreview.findFirst({
+            where: { receiptDocumentId: documentId },
+            select: { notificationEmail: true, expiresAt: true, validDays: true },
+          })
+        : null,
     doc.orderId
       ? prisma.order.findUnique({
           where: { id: doc.orderId },

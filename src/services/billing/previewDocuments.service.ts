@@ -26,6 +26,12 @@ import { splitInclusiveTax, taxFieldsForPdf } from "./taxMath.js";
 /** A document the step made (created: true) or found made already (created: false). */
 export type MadeDocument = { id: string; created: boolean };
 
+/** The Tax Invoice step chose to make none: the advance was already refunded by a Refund Voucher. */
+export type SkippedInvoice = {
+  skipped: "refund_voucher";
+  refundSerial: string;
+};
+
 const childOf = (childName: string | null | undefined) =>
   childName?.trim() || "Your Child";
 
@@ -84,11 +90,21 @@ export async function issueReceiptVoucherInTx(
     "Customer";
   const fee = preview.fee.toFixed(2);
 
+  // One voucher for each payment. A fee that was refunded and bought again on the same purchase gets a second
+  // voucher for the second payment: the table allows one voucher for a purchase id, so the later one carries no
+  // purchase id and is found through receiptDocumentId and its own payment id.
+  const earlier = await tx.billingDocument.findFirst({
+    where: { docType: "RV", paidPreviewId: args.paidPreviewId },
+    select: { razorpayPaymentId: true },
+  });
+  const firstVoucher =
+    !earlier || earlier.razorpayPaymentId === args.razorpayPaymentId;
+
   const { document, created } = await issueDocumentInTx(tx, {
     docType: "RV",
     issueDate: args.paidAt,
     links: {
-      paidPreviewId: args.paidPreviewId,
+      ...(firstVoucher && { paidPreviewId: args.paidPreviewId }),
       orderSessionId: preview.orderSessionId,
       razorpayPaymentId: args.razorpayPaymentId,
     },
@@ -132,12 +148,13 @@ export async function issueReceiptVoucherInTx(
  * the place of supply saved on the Receipt Voucher: CGST and SGST in Uttar Pradesh, IGST anywhere else.
  *
  * A purchase without a Receipt Voucher (made before the new documents) returns null, and the caller falls back
- * to the old invoice for it.
+ * to the old invoice for it. A purchase whose Receipt Voucher the team already refunded with a Refund Voucher
+ * returns a skip: the fee was given back, so it is not invoiced, neither in the new numbering nor the old.
  */
 export async function issueTaxInvoiceInTx(
   tx: Prisma.TransactionClient,
   args: { paidPreviewId: string }
-): Promise<MadeDocument | null> {
+): Promise<MadeDocument | SkippedInvoice | null> {
   if (!(await isGstBillingEnabled(tx))) return null;
   const preview = await tx.paidPreview.findUniqueOrThrow({
     where: { id: args.paidPreviewId },
@@ -158,6 +175,13 @@ export async function issueTaxInvoiceInTx(
     where: { id: preview.receiptDocumentId },
   });
   if (!receipt) return null;
+  const refundVoucher = await tx.billingDocument.findFirst({
+    where: { docType: "RFV", linkedDocumentId: receipt.id, status: "ISSUED" },
+    select: { serial: true },
+  });
+  if (refundVoucher) {
+    return { skipped: "refund_voucher", refundSerial: refundVoucher.serial };
+  }
 
   const split = splitInclusiveTax(
     preview.fee.toFixed(2),

@@ -29,6 +29,7 @@ const db = vi.hoisted(() => ({
     aggregate: vi.fn(),
   },
   user: { findMany: vi.fn() },
+  billingDocument: { findMany: vi.fn() },
   $queryRaw: vi.fn(),
   paidPreviewRefund: { create: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
   previewInvoiceCounter: { upsert: vi.fn(), update: vi.fn() },
@@ -179,6 +180,8 @@ describe("buying the preview of a book again", () => {
       reminderDay: 0,
       disputeStatus: null,
       movedAt: null,
+      // The first payment's voucher is not this purchase's: the new payment gets its own.
+      receiptDocumentId: null,
     });
     // The old payment id stays until the new payment replaces it; no new row, no money moved.
     expect(write.data).not.toHaveProperty("razorpayPaymentId");
@@ -278,6 +281,7 @@ describe("the admin purchases list", () => {
     db.paidPreview.findMany.mockResolvedValue(rows);
     db.paidPreview.aggregate.mockResolvedValue({ _min: { expiresAt: null } });
     db.$queryRaw.mockResolvedValue([]);
+    db.billingDocument.findMany.mockResolvedValue([]);
     db.user.findMany.mockResolvedValue([{ id: "u1", name: "Asha", email: "asha@example.test" }]);
   }
   const listed = (over: Record<string, unknown>) => ({
@@ -337,6 +341,34 @@ describe("the admin purchases list", () => {
     ]);
     const { entries } = await listPaidPreviews({ page: 1, pageSize: 20 });
     expect(entries.map((e) => e.feeRefund)).toEqual(["DONE", "FAILED", "WAITING", "LOST_DISPUTE", null]);
+  });
+
+  it("shows a lapse in the new numbering with its Tax Invoice and its GST", async () => {
+    arrangeList([
+      listed({ id: "n", status: "LAPSED" }),
+      listed({ id: "o", status: "LAPSED", invoiceNumber: "PRV-26-00001" }),
+    ]);
+    db.billingDocument.findMany.mockResolvedValue([
+      {
+        paidPreviewId: "n",
+        serial: "INV-26-27-00001",
+        cgst: D(0),
+        sgst: D(0),
+        igst: new Prisma.Decimal("7.48"),
+      },
+    ]);
+    const { entries } = await listPaidPreviews({ page: 1, pageSize: 20 });
+    expect(entries[0]).toMatchObject({
+      invoiceNumber: "INV-26-27-00001",
+      invoiceGst: "7.48",
+    });
+    // An old style lapse keeps its own number.
+    expect(entries[1]).toMatchObject({ invoiceNumber: "PRV-26-00001" });
+    expect(db.billingDocument.findMany.mock.calls[0]![0].where).toMatchObject({
+      docType: "INV",
+      status: "ISSUED",
+      paidPreviewId: { in: ["n", "o"] },
+    });
   });
 
   it("is not told 'done' by an earlier refund or a refund of an extra payment", () => {

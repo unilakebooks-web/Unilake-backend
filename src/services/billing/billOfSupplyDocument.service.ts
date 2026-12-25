@@ -10,6 +10,10 @@
 // nothing edits it. A cancelled order with a refund keeps its Bill of Supply as issued; the books are put right
 // by a Credit Note that the team issues by hand (refundDocuments.service.ts). The order page shows when a
 // cancelled order still has a Bill of Supply without a Credit Note, so it is never left unmatched unseen.
+//
+// The same holds for a wrong place of supply: the state is read from the order's address when the bill is issued
+// and an address edit afterwards does not touch the bill. A bill issued with the wrong state is put right by a
+// Credit Note and a new bill, by hand.
 
 import type { Prisma } from "../../generated/prisma/client.js";
 import { logger } from "../../lib/logger.js";
@@ -123,9 +127,16 @@ export async function issueBillOfSupplyInTx(
 
   // The advance a paid preview already took, and the Receipt Voucher that recorded it.
   const withAdvance = !!order.paidPreviewId && order.previewAdvance.gt(0);
-  const receipt = withAdvance
+  // Found through the purchase's own voucher id: a fee bought again after a refund has a second voucher.
+  const purchase = withAdvance
+    ? await tx.paidPreview.findUnique({
+        where: { id: order.paidPreviewId! },
+        select: { receiptDocumentId: true },
+      })
+    : null;
+  const receipt = purchase?.receiptDocumentId
     ? await tx.billingDocument.findFirst({
-        where: { docType: "RV", paidPreviewId: order.paidPreviewId! },
+        where: { docType: "RV", id: purchase.receiptDocumentId },
       })
     : null;
   if (withAdvance && !receipt) {
@@ -276,4 +287,13 @@ export async function loadStoredBillOfSupply(
     include: { linkedDocument: true },
   });
   return doc ? loadBillingPdf(doc) : null;
+}
+
+/** Whether the order's bill is in the new numbering (it has a Bill of Supply document). */
+export async function orderHasBillingBill(orderId: string): Promise<boolean> {
+  const doc = await prisma.billingDocument.findFirst({
+    where: { docType: "BOS", orderId },
+    select: { id: true },
+  });
+  return !!doc;
 }

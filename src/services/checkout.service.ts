@@ -1,4 +1,5 @@
 import { prisma } from "../lib/prisma.js";
+import { stateForShiprocket } from "../config/gstStates.js";
 import { razorpay, toSmallestUnit } from "../lib/razorpay.js";
 import { logger } from "../lib/logger.js";
 import { config } from "../config/env.js";
@@ -409,7 +410,7 @@ export async function initiateCheckout(
           shippingLine1: session.shippingLine1,
           shippingLine2: session.shippingLine2,
           shippingCity: session.shippingCity,
-          shippingState: session.shippingState,
+          shippingState: stateForShiprocket(session.shippingState!),
           shippingZip: session.shippingZip,
           shippingCountry: session.shippingCountry,
           shippingPhone: session.shippingPhone,

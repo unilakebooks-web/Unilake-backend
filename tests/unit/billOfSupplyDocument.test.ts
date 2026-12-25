@@ -180,6 +180,11 @@ function fakeTx(order: Record<string, unknown>, receipt: unknown = null) {
       findFirst: vi.fn().mockResolvedValueOnce(receipt).mockResolvedValue(null),
     },
     user: { findUnique: vi.fn().mockResolvedValue({ name: "Account Name" }) },
+    paidPreview: {
+      findUnique: vi.fn().mockResolvedValue({
+        receiptDocumentId: receipt ? "rv-1" : null,
+      }),
+    },
   };
 }
 

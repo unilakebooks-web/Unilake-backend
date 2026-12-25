@@ -106,8 +106,8 @@ export async function readGstPackData(
       FROM billing_documents
       WHERE "issueDateIst" >= ${from}::date AND "issueDateIst" < ${to}::date
         AND status::text = 'ISSUED' AND "docType"::text IN ('BOS', 'INV', 'CN')
-      GROUP BY "stateCode", "docType"
-      ORDER BY "stateCode", "docType"
+      GROUP BY "stateCode", CASE WHEN "stateCode" = '' THEN "stateName" END, "docType"
+      ORDER BY "stateCode", MIN("stateName"), "docType"
     `),
     db.$queryRaw<HsnGroup[]>(Prisma.sql`
       SELECT "hsnSac", "docType"::text AS "docType", COUNT(*)::int AS n,
@@ -146,12 +146,15 @@ export type SheetPlan = {
   rows: Row[];
   /** Zero based indexes of rows to write in bold (totals, sub headings). */
   boldRows?: number[];
+  /** Zero based column to width, for a column that needs more than its heading gives it. */
+  columnWidths?: Record<number, number>;
 };
 
 /** Sheet 1: exempt book sales, net of credit notes. */
 export function planExemptSheet(data: GstPackData): SheetPlan {
   type Acc = {
     stateName: string;
+    code: string;
     bosCount: number;
     bos: Prisma.Decimal;
     cnCount: number;
@@ -160,8 +163,11 @@ export function planExemptSheet(data: GstPackData): SheetPlan {
   const byCode = new Map<string, Acc>();
   for (const g of data.byState) {
     if (g.docType !== "BOS" && g.docType !== "CN") continue;
-    const acc = byCode.get(g.stateCode) ?? {
+    // A state text that is not on the list has no code: each such text is its own line, not merged with another.
+    const key = g.stateCode || `?${g.stateName}`;
+    const acc = byCode.get(key) ?? {
       stateName: g.stateName,
+      code: g.stateCode,
       bosCount: 0,
       bos: ZERO(),
       cnCount: 0,
@@ -174,7 +180,7 @@ export function planExemptSheet(data: GstPackData): SheetPlan {
       acc.cnCount += g.n;
       acc.cn = acc.cn.plus(g.grandTotal ?? 0);
     }
-    byCode.set(g.stateCode, acc);
+    byCode.set(key, acc);
   }
 
   const summary = (label: string, accs: Acc[]): Row => {
@@ -222,7 +228,7 @@ export function planExemptSheet(data: GstPackData): SheetPlan {
     rows.push([
       code === SELLER_STATE_CODE ? "Intra-state" : "Inter-state",
       a.stateName,
-      code,
+      a.code,
       a.bosCount,
       num(a.bos),
       a.cnCount,
@@ -384,6 +390,7 @@ export function planHsnSheet(data: GstPackData): SheetPlan {
     ],
     moneyColumns: [4, 5, 6, 7, 8],
     rows,
+    columnWidths: { 1: 40 },
   };
 }
 
@@ -508,7 +515,7 @@ export function ledgerRow(doc: LedgerDoc, cancelReason: string | null): Row {
     num(doc.razorpayFeeGst),
     cancelReason ?? "",
     doc.pdfFilename ?? "",
-    doc.pdfKey ? { text: "Download", hyperlink: ledgerPdfLink(doc.id) } : "",
+    doc.pdfSha256 ? { text: "Download", hyperlink: ledgerPdfLink(doc.id) } : "",
   ];
 }
 
@@ -524,7 +531,8 @@ function writePlan(
   sheet.columns = plan.header.map((header, i) => ({
     header,
     key: `c${i}`,
-    width: Math.max(14, Math.min(40, header.length + 4)),
+    width:
+      plan.columnWidths?.[i] ?? Math.max(14, Math.min(40, header.length + 4)),
   }));
   sheet.getRow(1).font = { bold: true };
   sheet.getRow(1).commit();

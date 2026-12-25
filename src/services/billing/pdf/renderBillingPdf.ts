@@ -256,7 +256,7 @@ function buildSpec(input: BillingPdfInput): Spec {
           { text: "Description", bold: true },
           { text: "HSN", bold: true },
           { text: "GST Rate", bold: true },
-          { text: "Amount", bold: false },
+          { text: "Amount", bold: true },
         ],
         cols: COLS_VOUCHER,
         item: [
@@ -400,7 +400,7 @@ function buildSpec(input: BillingPdfInput): Spec {
           { text: "Description", bold: true },
           { text: "HSN", bold: true },
           { text: "GST Rate", bold: true },
-          { text: "Amount", bold: false },
+          { text: "Amount", bold: true },
         ],
         cols: COLS_VOUCHER,
         item: [

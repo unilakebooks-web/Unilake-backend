@@ -732,7 +732,11 @@ async function adminPaidPreview(order: {
   };
 }
 
-export async function getAdminOrderDetail(orderId: string) {
+export async function getAdminOrderDetail(
+  orderId: string,
+  /** A sub-admin sees nothing of the new billing documents: a bill in the new numbering is left out. */
+  forSubAdmin = false
+) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
     include: {
@@ -862,7 +866,7 @@ export async function getAdminOrderDetail(orderId: string) {
     // same name the download streams under (the browser would otherwise use the
     // bill number alone, as Content-Disposition is not readable cross-origin);
     // the title is the one printed on the bill, as in billOfSupply.service.ts.
-    bill: order.billNumber
+    bill: order.billNumber && !(forSubAdmin && billingBill)
       ? {
           billNumber: order.billNumber,
           billIssuedAt: order.billIssuedAt,

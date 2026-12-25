@@ -1,9 +1,11 @@
 // The PDF of a stored billing document, for the customer and admin downloads.
 //
-// A PDF is drawn once and frozen in the private bucket (pdfKey), so a download only reads it back. Only when a
-// document has no stored file yet (its first drawing failed and the next sweep has not retried it) is the PDF
-// drawn here from the row, for this download only: nothing is stored and the row is not touched, so the retry
-// that stores the real file is not disturbed. That on-demand copy is logged each time it is used.
+// A PDF is drawn once and frozen in the private bucket (pdfKey), so a download only reads it back. A file counts as
+// stored only when its checksum is on the row: the key is written first, as a claim, while the file is still
+// being drawn. Only when a document has no stored file yet (it is being drawn, or its drawing failed and the next
+// sweep has not retried it) is the PDF drawn here, from the content frozen on the row when it was issued and never
+// from the live order, for this download only: nothing is stored and the row is not touched, so the draw that
+// stores the real file is not disturbed. That on-demand copy is logged each time it is used.
 
 import { Prisma } from "../../generated/prisma/client.js";
 import { prisma } from "../../lib/prisma.js";
@@ -11,6 +13,7 @@ import { logger } from "../../lib/logger.js";
 import { downloadFileToBuffer } from "../../lib/r2.js";
 import { ConflictError } from "../../utils/errors.js";
 import { SELLER_STATE_CODE } from "../../config/billing.js";
+import { thawInput } from "./billingDocument.service.js";
 import { renderBillingPdf } from "./pdf/renderBillingPdf.js";
 import type { BillingPdfInput } from "./billingTypes.js";
 
@@ -197,7 +200,7 @@ export async function loadBillingPdf(
   db: Db = prisma
 ): Promise<BillingPdfFile> {
   const fileName = billingDownloadName(doc);
-  if (doc.pdfKey) {
+  if (doc.pdfKey && doc.pdfSha256) {
     let bytes: Buffer;
     try {
       bytes = await downloadFileToBuffer("private", doc.pdfKey);
@@ -227,6 +230,9 @@ export async function loadBillingPdf(
     },
     "Billing document has no stored PDF yet; drew it for this download only"
   );
-  const bytes = await renderBillingPdf(await buildPdfInputFromRow(doc, db));
+  const input = doc.pdfInput
+    ? thawInput(doc.pdfInput)
+    : await buildPdfInputFromRow(doc, db);
+  const bytes = await renderBillingPdf(input);
   return { bytes, fileName, source: "rendered" };
 }

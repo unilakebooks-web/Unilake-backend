@@ -147,6 +147,7 @@ export async function rerunPaidStepsForOrder(
     );
   }
 
+  // The order is already PAID, so nothing is flipped, credited or numbered again and no payment time is needed.
   await applyCapturedPayment(
     found,
     found.razorpayOrderId,

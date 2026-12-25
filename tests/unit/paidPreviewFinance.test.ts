@@ -17,6 +17,7 @@ const prismaMock = vi.hoisted(() => ({
   orderRefund: { groupBy: vi.fn() },
   feedback: { count: vi.fn() },
   contactEnquiry: { count: vi.fn() },
+  billingDocument: { findMany: vi.fn() },
   $queryRaw: vi.fn(),
 }));
 
@@ -71,9 +72,20 @@ beforeEach(() => {
   prismaMock.paidPreview.aggregate.mockResolvedValue({ _min: { expiresAt: null } });
   prismaMock.paidPreview.groupBy.mockResolvedValue([]);
   prismaMock.$queryRaw.mockResolvedValue([]);
+  prismaMock.billingDocument.findMany.mockResolvedValue([]);
 });
 
 describe("the buckets", () => {
+  it("takes the tax of a lapsed fee from its Tax Invoice when it has one", async () => {
+    prismaMock.$queryRaw.mockResolvedValue([
+      group("taxable", 2, 1, { invTaxable: D("41.53"), invGst: D("7.48") }),
+    ]);
+    const { range, lifetime } = await getPaidPreviewMoney(null);
+    expect(lifetime.taxable.taxableValue.toFixed(2)).toBe("83.06");
+    expect(lifetime.taxable.gst.toFixed(2)).toBe("14.96");
+    expect(range.taxable.taxableValue.toFixed(2)).toBe("41.53");
+  });
+
   it("counts the range and all time apart and returns the next hold to end", async () => {
     prismaMock.$queryRaw.mockResolvedValue([
       group("held", 2, 1),
@@ -369,6 +381,30 @@ describe("the tax report", () => {
   it("quotes a buyer state that could be read as a formula", async () => {
     const lines = await read([invoice({ buyerState: "=cmd" })]);
     expect(lines[1]).toContain(",'=cmd,");
+  });
+
+  it("adds the Tax Invoices of the new numbering from the billing documents, in the totals too", async () => {
+    prismaMock.billingDocument.findMany.mockResolvedValue([
+      {
+        serial: "INV-26-27-00001",
+        issueDateIst: at("2027-01-24T00:00:00Z"),
+        stateName: "Karnataka",
+        taxableValue: D("41.53"),
+        cgst: D("0.00"),
+        sgst: D("0.00"),
+        igst: D("7.48"),
+        grandTotal: D("49.00"),
+      },
+    ]);
+    const lines = await read([invoice({})]);
+    expect(lines[2]).toBe(
+      "INV-26-27-00001,Tax invoice,2027-01-24,Karnataka,,41.53,0.00,0.00,7.48,49.00"
+    );
+    expect(lines[3]).toBe("Total,2 documents,,,,83.06,0.00,0.00,14.95,98.00");
+    const call = prismaMock.billingDocument.findMany.mock.calls[0]![0];
+    expect(call.where).toMatchObject({ docType: "INV", status: "ISSUED" });
+    expect(call.where.issueDateIst.gte).toEqual(at("2027-01-01T00:00:00Z"));
+    expect(call.where.issueDateIst.lte).toEqual(at("2027-01-31T00:00:00Z"));
   });
 });
 

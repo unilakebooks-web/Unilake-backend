@@ -46,3 +46,5 @@ export const BILLING_RENDER_GRACE_MS = 2 * 60 * 1000;
 export const BILLING_STALE_CLAIM_MS = 15 * 60 * 1000;
 /** A document that could not be emailed is retried for this many days. */
 export const BILLING_EMAIL_RETRY_DAYS = 7;
+/** The sweep asks Razorpay for the fee of any document this young that has none saved yet. */
+export const BILLING_FEE_BACKFILL_DAYS = 30;

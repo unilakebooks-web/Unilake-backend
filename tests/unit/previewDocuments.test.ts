@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
 const tx = vi.hoisted(() => ({
   paidPreview: { findUniqueOrThrow: vi.fn(), update: vi.fn() },
   user: { findUnique: vi.fn() },
-  billingDocument: { findUnique: vi.fn() },
+  billingDocument: { findUnique: vi.fn(), findFirst: vi.fn() },
 }));
 
 vi.mock("../../src/lib/logger.js", () => ({
@@ -57,6 +57,7 @@ const receiptArgs = {
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.flag.mockResolvedValue(true);
+  tx.billingDocument.findFirst.mockResolvedValue(null);
   mocks.issue.mockImplementation(async (_tx, p) => ({
     document: { id: "doc1", serial: "X", ...p },
     created: true,
@@ -131,6 +132,31 @@ describe("issueReceiptVoucherInTx", () => {
       name: "Account Holder",
       contact: "",
     });
+  });
+
+  it("gives the second payment of a purchase bought again its own voucher, with no purchase id", async () => {
+    tx.paidPreview.findUniqueOrThrow.mockResolvedValue(previewRow());
+    // The first purchase's voucher (another payment) already holds the purchase id.
+    tx.billingDocument.findFirst.mockResolvedValue({
+      razorpayPaymentId: "pay_first",
+    });
+    await issueReceiptVoucherInTx(tx as never, receiptArgs);
+    const p = mocks.issue.mock.calls[0]![1];
+    expect(p.links.paidPreviewId).toBeUndefined();
+    expect(p.links.razorpayPaymentId).toBe("pay_1");
+    expect(tx.paidPreview.update).toHaveBeenCalledWith({
+      where: { id: "pp1" },
+      data: { receiptDocumentId: "doc1" },
+    });
+  });
+
+  it("keeps the purchase id when the voucher found is for this very payment", async () => {
+    tx.paidPreview.findUniqueOrThrow.mockResolvedValue(previewRow());
+    tx.billingDocument.findFirst.mockResolvedValue({
+      razorpayPaymentId: "pay_1",
+    });
+    await issueReceiptVoucherInTx(tx as never, receiptArgs);
+    expect(mocks.issue.mock.calls[0]![1].links.paidPreviewId).toBe("pp1");
   });
 
   it("reports a voucher that was there already as not created, so it is not sent twice", async () => {
@@ -251,6 +277,22 @@ describe("issueTaxInvoiceInTx", () => {
       advanceRefSerial: "RV-26-27-00001",
       advanceDate: PAID_AT,
       grandTotal: "49.00",
+    });
+  });
+
+  it("makes no invoice for a fee the team already refunded with a Refund Voucher", async () => {
+    tx.paidPreview.findUniqueOrThrow.mockResolvedValue(invoiceRow());
+    tx.billingDocument.findUnique.mockResolvedValue(receipt("29", "Karnataka"));
+    tx.billingDocument.findFirst.mockResolvedValue({
+      serial: "RFV-26-27-00001",
+    });
+    expect(
+      await issueTaxInvoiceInTx(tx as never, { paidPreviewId: "pp1" })
+    ).toEqual({ skipped: "refund_voucher", refundSerial: "RFV-26-27-00001" });
+    expect(mocks.issue).not.toHaveBeenCalled();
+    expect(tx.billingDocument.findFirst).toHaveBeenCalledWith({
+      where: { docType: "RFV", linkedDocumentId: "rv1", status: "ISSUED" },
+      select: { serial: true },
     });
   });
 

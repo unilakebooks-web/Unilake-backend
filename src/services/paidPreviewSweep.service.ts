@@ -36,12 +36,12 @@ import {
 } from "./paidPreviewCredit.service.js";
 import { OPEN_DISPUTE_STATUSES } from "../config/refunds.js";
 import { refundPreviewFee } from "./paidPreviewRefund.service.js";
-import { isGstBillingEnabled } from "./billing/billingFlag.js";
 import { issueTaxInvoiceInTx } from "./billing/previewDocuments.service.js";
 import {
   finishBillingDocument,
   settleBillingDocuments,
 } from "./billing/billingDocument.service.js";
+import { backfillRazorpayFees } from "./billing/razorpayFee.service.js";
 
 const recipient = (...emails: (string | null | undefined)[]): string | null => {
   const email = emails.map((e) => e?.trim().toLowerCase()).find(Boolean);
@@ -113,14 +113,16 @@ export async function sweepPaidPreviews(now = new Date()): Promise<number> {
       );
     }
   }
-  // The new billing documents: draws, stores and emails any a failure left behind.
+  // The new billing documents: draws, stores and emails any a failure left behind. It runs whatever the switch
+  // says, because a document that exists must always be finished. Once the new billing is switched on it is not
+  // switched off again: vouchers already issued would never be settled by the old numbering.
   try {
-    if (await isGstBillingEnabled()) {
-      handled += await settleBillingDocuments(now);
-    }
+    handled += await settleBillingDocuments(now);
   } catch (err) {
     logger.error({ err }, "Sweep could not finish the billing documents");
   }
+  // Razorpay's fee on the payments of the last 30 days that have none saved yet (never throws).
+  handled += await backfillRazorpayFees(now);
   return handled + (await emailInvoices(now)) + (await sendReminders(now));
 }
 
@@ -154,6 +156,13 @@ async function lapse(
     // The new Tax Invoice, dated on the day the offer ended. A purchase made before the new documents has no
     // Receipt Voucher: it keeps the old numbering and the old invoice below.
     const invoice = await issueTaxInvoiceInTx(tx, { paidPreviewId: id });
+    if (invoice && "skipped" in invoice) {
+      logger.warn(
+        { paidPreviewId: id, refundSerial: invoice.refundSerial },
+        "Paid preview lapsed after its Refund Voucher, no invoice is made for the refunded fee"
+      );
+      return true;
+    }
     if (invoice) {
       invoiceId = invoice.created ? invoice.id : null;
       return true;

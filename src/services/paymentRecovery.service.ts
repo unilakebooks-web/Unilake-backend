@@ -216,6 +216,7 @@ async function rerunPaidNotStarted(now: Date, deadline: number, counts: Counts) 
       if (!(await claim("rerun", order.id, REPAIR_RECHECK_MS))) continue;
       claimed = true;
       worked += 1;
+      // Already PAID: nothing is flipped, credited or numbered again, so no payment time is needed.
       await applyCapturedPayment(
         order,
         order.razorpayOrderId!,

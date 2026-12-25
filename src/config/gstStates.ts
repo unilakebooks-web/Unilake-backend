@@ -172,7 +172,9 @@ const SHORT_SPELLING_OF_26 = "Dadra and Nagar Haveli";
  * long and is refused by the caller).
  */
 export function stateForShiprocket(state: string): string {
-  return state.length > SHIPROCKET_STATE_MAX_LENGTH &&
+  // `state` can be missing on an order that is not complete yet: that is left for the caller's own check.
+  return state != null &&
+    state.length > SHIPROCKET_STATE_MAX_LENGTH &&
     gstStateCodeFromName(state) === "26"
     ? SHORT_SPELLING_OF_26
     : state;

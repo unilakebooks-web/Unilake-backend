@@ -58,6 +58,9 @@ vi.mock("../../src/services/refund.service.js", () => ({
   sendRefund: mocks.send,
   emailCancellationOnce: mocks.announce,
 }));
+vi.mock("../../src/services/billing/billingFlag.js", () => ({
+  isGstBillingEnabled: vi.fn(async () => false),
+}));
 vi.mock("../../src/services/billing/billOfSupplyDocument.service.js", () => ({
   issueBillOfSupplyInTx: vi.fn(async () => null),
 }));

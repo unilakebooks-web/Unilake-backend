@@ -14,6 +14,8 @@ import {
   gstPackFileName,
   ledgerPdfLink,
   LEDGER_HEADER,
+  planExemptSheet,
+  planHsnSheet,
   writeGstPack,
 } from "../../src/services/billing/gstPack.service.js";
 import { parseReportMonth } from "../../src/services/billing/reportMonth.js";
@@ -248,6 +250,7 @@ describe("the GST pack workbook", () => {
       razorpayFee: null,
       razorpayFeeGst: null,
       pdfKey: null,
+      pdfSha256: null,
       pdfFilename: null,
       linkedDocument: { serial: "BOS-26-27-00001" },
     }),
@@ -498,5 +501,55 @@ describe("pack helpers", () => {
     expect(ledgerPdfLink("abc")).toBe(
       "https://api.example.test/api/admin/billing-documents/abc/download"
     );
+  });
+});
+
+describe("a state text that is not on the list", () => {
+  const unknown = (stateName: string, n: number, total: string) => ({
+    stateCode: "",
+    stateName,
+    docType: "BOS",
+    n,
+    grandTotal: D(total),
+    taxableValue: D(0),
+    cgst: D(0),
+    sgst: D(0),
+    igst: D(0),
+    roundOff: D(0),
+  });
+
+  it("is reported under its own text, not merged, and still counts as inter-state", () => {
+    const plan = planExemptSheet({
+      month,
+      byState: [
+        unknown("Atlantis", 2, "1000.00"),
+        unknown("Narnia", 1, "300.00"),
+        { ...byState[0]! },
+      ],
+      byHsn: [],
+      register: [],
+    } as never);
+    const lines = plan.rows.filter((row) => row[0] === "Inter-state");
+    expect(lines).toEqual([
+      ["Inter-state", "Atlantis", "", 2, 1000, 0, 0, 1000],
+      ["Inter-state", "Narnia", "", 1, 300, 0, 0, 300],
+    ]);
+    // The inter-state total takes both.
+    const inter = plan.rows.find((row) => String(row[0]).startsWith("Inter-state ("));
+    expect(inter?.[3]).toBe(3);
+    expect(inter?.[4]).toBe(1300);
+  });
+});
+
+describe("the HSN sheet", () => {
+  it("gives the description column room for its text", () => {
+    const plan = planHsnSheet({
+      month,
+      byState: [],
+      byHsn: [],
+      register: [],
+    } as never);
+    expect(plan.header[1]).toBe("Description");
+    expect(plan.columnWidths?.[1]).toBeGreaterThanOrEqual(36);
   });
 });

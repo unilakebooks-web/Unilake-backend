@@ -566,6 +566,7 @@ describe("the PDF of a document", () => {
       where: { id: ids["bos-direct1"]! },
       data: {
         pdfKey: "billing/97-00/BOS/x.pdf",
+        pdfSha256: "a".repeat(64),
         pdfFilename: "BOS-97-00-70001_Child_Hardcover_Book_S1.pdf",
       },
       include: { linkedDocument: true },

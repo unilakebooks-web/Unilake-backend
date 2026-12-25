@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import { asyncHandler } from "../utils/asyncHandler.js";
-import { ValidationError } from "../utils/errors.js";
+import { ForbiddenError, ValidationError } from "../utils/errors.js";
 import { sendSuccess } from "../utils/response.js";
 import {
   listUserOrders,
@@ -23,7 +23,10 @@ import { closeFailedRefund, recordManualRefund, refundOrder } from "../services/
 import { listRefundAttention } from "../services/refundAttention.service.js";
 import { listPaidPreviewAttention } from "../services/paidPreview.service.js";
 import { buildBillOfSupplyPdf } from "../services/billOfSupply.service.js";
-import { loadStoredBillOfSupply } from "../services/billing/billOfSupplyDocument.service.js";
+import {
+  loadStoredBillOfSupply,
+  orderHasBillingBill,
+} from "../services/billing/billOfSupplyDocument.service.js";
 import { buildAttachmentContentDisposition } from "../utils/pdfFilename.js";
 import { z } from "zod";
 import { maskEmail } from "../middlewares/staffActivityLog.js";
@@ -130,7 +133,10 @@ export const getAdminOrderDetailHandler = asyncHandler(
       );
     }
 
-    const detail = await getAdminOrderDetail(parseResult.data.orderId);
+    const detail = await getAdminOrderDetail(
+      parseResult.data.orderId,
+      (req.user as { role?: string } | undefined)?.role === "SUB_ADMIN"
+    );
 
     sendSuccess(res, 200, detail);
   }
@@ -374,7 +380,7 @@ export const getOrderLabelHandler = asyncHandler(
 );
 
 // GET /api/admin/orders/:orderId/bill-of-supply
-// Auth: requireStaff (router mount in app.ts; sub-admin ok)
+// Auth: requireStaff (router mount in app.ts; sub-admin ok, but 403 for a bill in the new numbering)
 //
 // Streams the order's Bill of Supply PDF as a download. A bill in the new
 // numbering is the frozen file stored when it was issued; an older bill is
@@ -389,6 +395,14 @@ export const getBillOfSupplyHandler = asyncHandler(
       throw new ValidationError(
         parseResult.error.issues[0]?.message ?? "Invalid order ID"
       );
+    }
+
+    // Billing documents are for the Master admin only: a sub-admin keeps the old bills and gets nothing of the new.
+    if (
+      (req.user as { role?: string } | undefined)?.role === "SUB_ADMIN" &&
+      (await orderHasBillingBill(parseResult.data.orderId))
+    ) {
+      throw new ForbiddenError("Forbidden: Admin privileges required.");
     }
 
     const { bytes, fileName } =

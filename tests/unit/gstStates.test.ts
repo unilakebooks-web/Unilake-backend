@@ -140,6 +140,11 @@ describe("stateForShiprocket", () => {
     }
   });
 
+  it("passes a missing state through, for an order that is not complete yet", () => {
+    expect(stateForShiprocket(undefined as unknown as string)).toBeUndefined();
+    expect(stateForShiprocket(null as unknown as string)).toBeNull();
+  });
+
   it("every state the picker can write fits Shiprocket once shortened", () => {
     for (const state of GST_STATES) {
       expect(

@@ -17,6 +17,7 @@ const prismaMock = vi.hoisted(() => ({
   feedback: { count: vi.fn() },
   contactEnquiry: { count: vi.fn() },
   user: { findMany: vi.fn() },
+  billingDocument: { findMany: vi.fn() },
   $queryRaw: vi.fn(),
 }));
 
@@ -72,6 +73,7 @@ beforeEach(() => {
     _min: { expiresAt: null },
   });
   prismaMock.paidPreview.findMany.mockResolvedValue([]);
+  prismaMock.billingDocument.findMany.mockResolvedValue([]);
   prismaMock.paidPreview.groupBy.mockResolvedValue([]);
   prismaMock.paidPreviewRefund.findMany.mockResolvedValue([]);
   prismaMock.order.findMany.mockResolvedValue([]);

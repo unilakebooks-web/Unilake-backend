@@ -218,6 +218,7 @@ export async function confirmPaymentWithRazorpay(
         );
         return { status: session.status, confirmed: true };
       }
+      // Already PAID: nothing is flipped, credited or numbered again, so no payment time is needed.
       await applyCapturedPayment(
         { ...order, orderSession },
         order.razorpayOrderId,

@@ -16,6 +16,7 @@ import {
 import { DAY_MS } from "../config/reminders.js";
 import { OPEN_DISPUTE_STATUSES } from "../config/refunds.js";
 import { isGstBillingEnabled } from "./billing/billingFlag.js";
+import { endOfIstDay } from "./billing/fyLabel.js";
 
 type Owner = { id: string; userId: string | null; comicId: string };
 
@@ -315,9 +316,11 @@ export async function returnUsedCreditInTx(
     where: { heldOrderId: orderId, status: "APPLIED" },
     select: { validDays: true },
   });
-  const until = new Date(
+  const days = new Date(
     Date.now() + (held?.validDays ?? PAID_PREVIEW_VALID_DAYS) * DAY_MS
   );
+  // With the new billing on a valid till time is the end of an India day, as for a new purchase.
+  const until = (await isGstBillingEnabled(tx)) ? endOfIstDay(days) : days;
   await tx.paidPreview.updateMany({
     where: {
       heldOrderId: orderId,

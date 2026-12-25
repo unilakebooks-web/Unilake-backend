@@ -17,6 +17,7 @@ const db = vi.hoisted(() => ({
   siteSetting: { findUnique: vi.fn() },
   pageVersion: { findMany: vi.fn() },
   $transaction: vi.fn(),
+  $executeRaw: vi.fn(),
 }));
 const mocks = vi.hoisted(() => ({
   flag: vi.fn(),
@@ -322,6 +323,56 @@ describe("a captured fee", () => {
     });
     expect(mocks.finish).toHaveBeenCalledWith("rv1");
     expect(order).toEqual(["voucher", "commit", "finish"]);
+  });
+
+  it("with it on gives the transaction the longer limits, and with it off the usual ones", async () => {
+    arrange();
+    await applyPreviewPayment("pp1", "rzp_1", "pay_1", payment);
+    expect(db.$transaction.mock.calls[0]![1]).toEqual({
+      maxWait: 15000,
+      timeout: 30000,
+    });
+    db.$transaction.mockClear();
+    mocks.flag.mockResolvedValue(false);
+    arrange();
+    await applyPreviewPayment("pp1", "rzp_1", "pay_1", payment);
+    expect(db.$transaction.mock.calls[0]![1]).toBeUndefined();
+  });
+
+  it("makes the voucher in a savepoint and keeps the payment when the voucher fails", async () => {
+    arrange();
+    const statements: string[] = [];
+    db.$executeRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+      statements.push(strings.join("").trim());
+      return 0;
+    });
+    mocks.issueReceipt.mockRejectedValue(new Error("boom"));
+
+    await expect(
+      applyPreviewPayment("pp1", "rzp_1", "pay_1", payment)
+    ).resolves.toBeUndefined();
+
+    // The flip to PAID was written, the failed step was undone alone, and no voucher is finished or promised.
+    expect(db.paidPreview.updateMany.mock.calls[0]![0].data.status).toBe("PAID");
+    expect(statements).toEqual([
+      "SAVEPOINT billing_document",
+      "ROLLBACK TO SAVEPOINT billing_document",
+    ]);
+    expect(mocks.finish).not.toHaveBeenCalled();
+  });
+
+  it("releases the savepoint when the voucher is made", async () => {
+    arrange();
+    const statements: string[] = [];
+    db.$executeRaw.mockImplementation(async (strings: TemplateStringsArray) => {
+      statements.push(strings.join("").trim());
+      return 0;
+    });
+    await applyPreviewPayment("pp1", "rzp_1", "pay_1", payment);
+    expect(statements).toEqual([
+      "SAVEPOINT billing_document",
+      "RELEASE SAVEPOINT billing_document",
+    ]);
   });
 
   it("makes no voucher when the guarded flip finds the purchase already changed", async () => {

@@ -25,6 +25,7 @@ import { gstStateByCode } from "../config/gstStates.js";
 import { isGstBillingEnabled } from "./billing/billingFlag.js";
 import { issueReceiptVoucherInTx } from "./billing/previewDocuments.service.js";
 import { finishBillingDocument } from "./billing/billingDocument.service.js";
+import { runBillingStepInTx } from "./billing/billingSavepoint.js";
 import { endOfIstDay } from "./billing/fyLabel.js";
 import {
   DEFAULT_PAID_PREVIEW_SETTINGS,
@@ -51,7 +52,10 @@ import { OPEN_DISPUTE_STATUSES } from "../config/refunds.js";
 import { acquireSlot } from "../utils/keyedQueue.js";
 import { claimShared } from "../utils/sharedThrottle.js";
 import { reservationCutoff } from "../utils/couponPricing.js";
-import { RESERVATION_WINDOW_MINUTES } from "../config/coupon.js";
+import {
+  COUPON_TRANSACTION_OPTIONS,
+  RESERVATION_WINDOW_MINUTES,
+} from "../config/coupon.js";
 import {
   assertFilesNotDeleted,
   assertNotExpired,
@@ -158,6 +162,10 @@ const adminView = (s: Settings, gstBillingEnabled: boolean) => ({
   sacCode: s.sacCode,
   gstRatePercent: s.gstRatePercent?.toString() ?? null,
   gstBillingEnabled,
+  // With the new billing on, the Tax Invoice always uses the fixed SAC code (998391) and 18% GST, and the
+  // seller details are fixed too: the SAC code, GST rate and GSTIN above are then not read, so the form shows
+  // them locked. They only apply to the old invoice, which is used while the switch is off.
+  taxFixedByBilling: gstBillingEnabled,
 });
 
 export async function getAdminPaidPreviewSettings() {
@@ -378,6 +386,8 @@ async function startCheckout(
           staffAlertedAt: null,
           movedFromSessionId: null,
           movedAt: null,
+          // The first payment's voucher is not this purchase's: the new payment gets its own.
+          receiptDocumentId: null,
         },
       });
       if (count !== 1) return false;
@@ -750,17 +760,24 @@ export async function applyPreviewPayment(
       data: { status: "PREVIEW_READY" },
     });
     // The Receipt Voucher is made here, so it exists exactly when the payment is recorded and never twice.
+    // In a savepoint: a failure of the voucher never stops the fee being recorded. The purchase is then recorded
+    // as an old style one (no voucher, so none is promised in the email and the lapse takes the old invoice).
     if (gstBilling) {
-      const receipt = await issueReceiptVoucherInTx(tx, {
-        paidPreviewId,
-        razorpayPaymentId,
-        paidAt,
-        expiresAt,
-      });
+      const receipt = await runBillingStepInTx(
+        tx,
+        { paidPreviewId, razorpayPaymentId },
+        () =>
+          issueReceiptVoucherInTx(tx, {
+            paidPreviewId,
+            razorpayPaymentId,
+            paidAt,
+            expiresAt,
+          })
+      );
       receiptId = receipt?.created ? receipt.id : null;
     }
     return true;
-  });
+  }, gstBilling ? COUPON_TRANSACTION_OPTIONS : undefined);
   // Another call changed the purchase meanwhile: look at it again as it is now.
   if (!applied) {
     return applyPreviewPayment(
@@ -952,6 +969,16 @@ export async function listPaidPreviews({
     select: { id: true, name: true, email: true },
   });
   const userById = new Map(users.map((u) => [u.id, u]));
+  // A fee that lapsed under the new numbering has its Tax Invoice among the billing documents, not an old invoice number.
+  const invoices = await prisma.billingDocument.findMany({
+    where: {
+      docType: "INV",
+      status: "ISSUED",
+      paidPreviewId: { in: rows.map((r) => r.id) },
+    },
+    select: { paidPreviewId: true, serial: true, cgst: true, sgst: true, igst: true },
+  });
+  const invoiceOf = new Map(invoices.map((i) => [i.paidPreviewId, i]));
   const heldAfter = reservationCutoff(new Date());
   const money = await getPaidPreviewMoney(null);
   return {
@@ -991,10 +1018,17 @@ export async function listPaidPreviews({
               return own ? refundStartedAt(own) : row.refundedAt;
             })()
           : null,
-      invoiceNumber: row.invoiceNumber,
+      invoiceNumber: invoiceOf.get(row.id)?.serial ?? row.invoiceNumber,
       // The tax inside a lapsed fee, as on its invoice.
       invoiceGst:
-        row.status === "LAPSED" ? taxOfLapsedFee(row).gst.toFixed(2) : null,
+        row.status !== "LAPSED"
+          ? null
+          : invoiceOf.has(row.id)
+            ? (() => {
+                const inv = invoiceOf.get(row.id)!;
+                return inv.cgst.plus(inv.sgst).plus(inv.igst).toFixed(2);
+              })()
+            : taxOfLapsedFee(row).gst.toFixed(2),
       // The order that used the credit, otherwise the book's own order if it has one.
       orderId:
         (row.status === "APPLIED" ? row.heldOrderId : null) ??

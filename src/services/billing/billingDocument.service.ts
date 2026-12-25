@@ -29,6 +29,7 @@ import { buildBillingFilename, type BillingCoverType } from "./filenames.js";
 import { fyLabel } from "./fyLabel.js";
 import { issueSerial } from "./issueSerial.js";
 import { renderBillingPdf } from "./pdf/renderBillingPdf.js";
+import { recordRazorpayFee } from "./razorpayFee.service.js";
 
 /** What the caller gives for a new document. The serial, the issue date and the type are added here. */
 export type IssueDocumentParams = {
@@ -193,6 +194,20 @@ export async function issueDocumentInTx(
 
 export type StoreResult = "stored" | "already_stored" | "busy" | "failed";
 
+// The table has no column for the time a draw was claimed and its guard locks any new one, so the claim carries
+// its own time: while a document is being drawn its pdfKey reads "<key>#claimed:<epoch ms>", and the finished
+// row holds the plain key. The stale test below measures from that time, not from when the row was made.
+const CLAIM_MARK = "#claimed:";
+
+const claimValue = (key: string, now: Date) =>
+  `${key}${CLAIM_MARK}${now.getTime()}`;
+
+/** When the draw of a claimed row began: the time in the claim, or for an older plain claim the row's age. */
+export function claimedAtOf(doc: Pick<BillingDocument, "pdfKey" | "createdAt">) {
+  const at = Number(doc.pdfKey?.split(CLAIM_MARK)[1]);
+  return Number.isFinite(at) && at > 0 ? new Date(at) : doc.createdAt;
+}
+
 /**
  * Draws the document from its frozen row and uploads it once. The first caller claims the row by writing the
  * key; a second caller finds it claimed and leaves. The checksum is written last, and a row with a checksum is
@@ -214,9 +229,10 @@ export async function renderAndStoreDocument(
     return "failed";
   }
   const key = pdfKeyOf(doc);
+  const claimed = claimValue(key, new Date());
   const claim = await prisma.billingDocument.updateMany({
     where: { id: documentId, pdfKey: null, pdfSha256: null },
-    data: { pdfKey: key },
+    data: { pdfKey: claimed },
   });
   if (claim.count !== 1) return "busy";
 
@@ -225,8 +241,8 @@ export async function renderAndStoreDocument(
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     await uploadFile("private", key, bytes, "application/pdf");
     const done = await prisma.billingDocument.updateMany({
-      where: { id: documentId, pdfKey: key, pdfSha256: null },
-      data: { pdfSha256: sha256 },
+      where: { id: documentId, pdfKey: claimed, pdfSha256: null },
+      data: { pdfKey: key, pdfSha256: sha256 },
     });
     if (done.count !== 1) {
       logger.error(
@@ -241,9 +257,10 @@ export async function renderAndStoreDocument(
       { err, documentId, serial: doc.serial },
       "Could not draw or store a billing document, the sweep will try again"
     );
+    // Only this call's own claim is given back: a claim another sweep took after this one went stale stays.
     await prisma.billingDocument
       .updateMany({
-        where: { id: documentId, pdfSha256: null },
+        where: { id: documentId, pdfKey: claimed, pdfSha256: null },
         data: { pdfKey: null },
       })
       .catch(() => undefined);
@@ -278,6 +295,14 @@ export async function emailDocument(documentId: string): Promise<boolean> {
       throw new Error("Stored file does not match its checksum");
     }
     const result = await notifyBillingDocument(documentId, bytes);
+    if (!result.sent && result.reason === "no_recipient_email") {
+      // Nobody to send to: the claim stays, so this is said once and not tried again every tick for a week.
+      logger.warn(
+        { event: "billing_email_skipped_no_recipient", documentId, serial: doc.serial },
+        "Billing document has no email address, it is not emailed"
+      );
+      return false;
+    }
     if (!result.sent) throw new Error(result.reason ?? "not sent");
     return true;
   } catch (err) {
@@ -299,6 +324,8 @@ export async function finishBillingDocument(documentId: string): Promise<void> {
     if (stored === "stored" || stored === "already_stored") {
       await emailDocument(documentId);
     }
+    // Razorpay's fee on the payment, for the month's report. Last, so it can never hold up the file or the mail.
+    await recordRazorpayFee(documentId);
   } catch (err) {
     logger.error({ err, documentId }, "Finishing a billing document failed");
   }
@@ -311,14 +338,21 @@ export async function finishBillingDocument(documentId: string): Promise<void> {
 export async function settleBillingDocuments(
   now = new Date()
 ): Promise<number> {
-  await prisma.billingDocument.updateMany({
-    where: {
-      pdfSha256: null,
-      pdfKey: { not: null },
-      createdAt: { lt: new Date(now.getTime() - BILLING_STALE_CLAIM_MS) },
-    },
-    data: { pdfKey: null },
+  // A claim older than the limit, counted from when it was made, is taken as lost. Each is given back only while
+  // it still reads as it was seen, so a draw that finished or was claimed again meanwhile is not disturbed.
+  const claims = await prisma.billingDocument.findMany({
+    where: { pdfSha256: null, pdfKey: { not: null } },
+    select: { id: true, pdfKey: true, createdAt: true },
+    take: BILLING_SWEEP_BATCH,
   });
+  for (const claim of claims) {
+    if (now.getTime() - claimedAtOf(claim).getTime() > BILLING_STALE_CLAIM_MS) {
+      await prisma.billingDocument.updateMany({
+        where: { id: claim.id, pdfKey: claim.pdfKey, pdfSha256: null },
+        data: { pdfKey: null },
+      });
+    }
+  }
   let finished = 0;
 
   const unstored = await prisma.billingDocument.findMany({
