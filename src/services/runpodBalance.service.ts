@@ -61,6 +61,11 @@ async function claimDay(key: string, today: string): Promise<boolean> {
   return created.count === 1;
 }
 
+/** Gives today back, so the next scheduled run reads the balance again (nothing was sent, or the read failed). */
+async function giveBackDay(key: string, today: string): Promise<void> {
+  await prisma.systemConfig.deleteMany({ where: { key, value: today } });
+}
+
 /** What was spent since the reading of yesterday, or null when there is none or the balance went up (a top up). */
 function spentSince(
   last: string | undefined,
@@ -76,7 +81,8 @@ function spentSince(
 
 /**
  * The scheduled sweep. Reads the balance once per India day, from 10 am (after the quiet hours), and mails the team
- * once when it is low. A failed read is logged as one warning a day and is not tried again that day.
+ * once when it is low. The day counts as done only once the balance was read as healthy or the mail went out: a failed
+ * read (logged as one error a day, which an alert on errors catches) or a mail that found no room is tried again by the next run.
  * Returns how many mails went out.
  */
 export async function checkRunpodBalance(
@@ -94,35 +100,50 @@ export async function checkRunpodBalance(
     const today = indiaDate(dayStart);
     if (!(await claimDay(CHECKED_KEY, today))) return 0;
 
-    let balance: RunpodBalance;
+    let done = false;
     try {
-      balance = await readRunpodBalance();
-    } catch (err) {
-      if (await claimDay(WARNED_KEY, today)) {
-        logger.warn({ err }, "[Runpod balance] could not read the balance");
+      let balance: RunpodBalance;
+      try {
+        balance = await readRunpodBalance();
+      } catch (err) {
+        if (await claimDay(WARNED_KEY, today)) {
+          logger.error({ err }, "[Runpod balance] could not read the balance");
+        }
+        return 0;
       }
-      return 0;
+
+      const last = await prisma.systemConfig.findUnique({
+        where: { key: LAST_KEY },
+        select: { value: true },
+      });
+      const keepReading = () =>
+        prisma.systemConfig.upsert({
+          where: { key: LAST_KEY },
+          create: { key: LAST_KEY, value: `${today}:${balance.amountUsd}` },
+          update: { value: `${today}:${balance.amountUsd}` },
+        });
+      // An invoiced account has no balance to run out of.
+      if (!balance.prepaid || balance.amountUsd >= config.runpod.lowBalanceUsd) {
+        done = true;
+        await keepReading();
+        return 0;
+      }
+
+      const yesterday = indiaDate(new Date(dayStart.getTime() - DAY_MS));
+      const sent = await notifyTeamLowRunpodBalance(
+        balance.amountUsd,
+        spentSince(last?.value, yesterday, balance.amountUsd),
+        now
+      );
+      // The reading is kept only with the mail, so a later run still knows what was spent since yesterday.
+      if (sent > 0) {
+        done = true;
+        await keepReading();
+      }
+      return sent;
+    } finally {
+      if (!done) await giveBackDay(CHECKED_KEY, today);
     }
-
-    const last = await prisma.systemConfig.findUnique({
-      where: { key: LAST_KEY },
-      select: { value: true },
-    });
-    await prisma.systemConfig.upsert({
-      where: { key: LAST_KEY },
-      create: { key: LAST_KEY, value: `${today}:${balance.amountUsd}` },
-      update: { value: `${today}:${balance.amountUsd}` },
-    });
-    // An invoiced account has no balance to run out of.
-    if (!balance.prepaid || balance.amountUsd >= config.runpod.lowBalanceUsd)
-      return 0;
-
-    const yesterday = indiaDate(new Date(dayStart.getTime() - DAY_MS));
-    return await notifyTeamLowRunpodBalance(
-      balance.amountUsd,
-      spentSince(last?.value, yesterday, balance.amountUsd),
-      now
-    );
   } catch (err) {
     logger.warn({ err }, "[Runpod balance] the check failed");
     return 0;

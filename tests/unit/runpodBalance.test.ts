@@ -8,6 +8,7 @@ const db = vi.hoisted(() => ({
     updateMany: vi.fn(),
     createMany: vi.fn(),
     upsert: vi.fn(),
+    deleteMany: vi.fn(),
   },
 }));
 const settings = vi.hoisted(() => ({
@@ -16,10 +17,11 @@ const settings = vi.hoisted(() => ({
 }));
 const notify = vi.hoisted(() => vi.fn());
 const warn = vi.hoisted(() => vi.fn());
+const logError = vi.hoisted(() => vi.fn());
 
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: db }));
 vi.mock("../../src/lib/logger.js", () => ({
-  logger: { info: vi.fn(), warn, error: vi.fn(), debug: vi.fn() },
+  logger: { info: vi.fn(), warn, error: logError, debug: vi.fn() },
 }));
 vi.mock("../../src/config/env.js", () => ({ config: settings }));
 vi.mock("../../src/services/teamMail.service.js", () => ({
@@ -52,6 +54,7 @@ beforeEach(() => {
   db.systemConfig.createMany.mockResolvedValue({ count: 0 });
   db.systemConfig.findUnique.mockResolvedValue(null);
   db.systemConfig.upsert.mockResolvedValue({});
+  db.systemConfig.deleteMany.mockResolvedValue({ count: 1 });
   notify.mockResolvedValue(1);
   fetchMock.mockImplementation(() =>
     answer({ balanceAmount: 4.2, billingMode: "PREPAID" })
@@ -144,17 +147,57 @@ describe("the daily check", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("a failed read does not throw and logs one warning a day", async () => {
+  it("keeps the day once the mail went out, and does not give it back", async () => {
+    expect(await checkRunpodBalance(ELEVEN)).toBe(1);
+    expect(db.systemConfig.deleteMany).not.toHaveBeenCalled();
+    // The day is taken now, so the next run reads and sends nothing.
+    db.systemConfig.updateMany.mockResolvedValue({ count: 0 });
+    expect(await checkRunpodBalance(ELEVEN)).toBe(0);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives the day back when the mail found no room, so the next run tries again", async () => {
+    notify.mockResolvedValueOnce(0);
+    expect(await checkRunpodBalance(ELEVEN)).toBe(0);
+    expect(db.systemConfig.deleteMany).toHaveBeenCalledWith({
+      where: { key: "runpod_balance_checked_on", value: "2026-12-20" },
+    });
+    // The reading is not kept, so the spend since yesterday is still known on the retry.
+    expect(db.systemConfig.upsert).not.toHaveBeenCalled();
+    expect(await checkRunpodBalance(ELEVEN)).toBe(1);
+    expect(notify).toHaveBeenCalledTimes(2);
+    expect(db.systemConfig.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it("gives the day back when the mail throws", async () => {
+    notify.mockRejectedValueOnce(new Error("mail"));
+    expect(await checkRunpodBalance(ELEVEN)).toBe(0);
+    expect(db.systemConfig.deleteMany).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the day when the balance is healthy", async () => {
+    fetchMock.mockImplementation(() =>
+      answer({ balanceAmount: 50, billingMode: "PREPAID" })
+    );
+    expect(await checkRunpodBalance(ELEVEN)).toBe(0);
+    expect(db.systemConfig.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it("a failed read does not throw and logs one error a day, and is read again by the next run", async () => {
     fetchMock.mockImplementation(() => answer({ title: "Forbidden" }, 403));
     await expect(checkRunpodBalance(ELEVEN)).resolves.toBe(0);
-    expect(warn).toHaveBeenCalledTimes(1);
+    // An error, not a warning, so an alert rule on errors sees a key without the right to read the balance.
+    expect(logError).toHaveBeenCalledTimes(1);
+    expect(warn).not.toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
+    expect(db.systemConfig.deleteMany).toHaveBeenCalledTimes(1);
     // The warning of the day is already taken.
     db.systemConfig.updateMany
       .mockResolvedValueOnce({ count: 1 })
       .mockResolvedValueOnce({ count: 0 });
     await checkRunpodBalance(ELEVEN);
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(logError).toHaveBeenCalledTimes(1);
   });
 
   it("a network failure or a failing database does not throw either", async () => {

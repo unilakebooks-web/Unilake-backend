@@ -4,6 +4,7 @@ import type { Prisma } from "../generated/prisma/client.js";
 import {
   TEAM_ENQUIRY_MAIL_DAILY_CAP,
   TEAM_MAIL_DAILY_CAP,
+  TEAM_MAIL_URGENT_EXTRA_SENDS,
 } from "../config/teamMail.js";
 
 export const TEAM_MAIL_KEY_PREFIX = "team_mail_count:";
@@ -44,12 +45,16 @@ async function addWithin(
   return changed === 1;
 }
 
-/** Books the mails before they are sent; false means today's limit is reached and nothing may be sent. */
+/**
+ * Books the mails before they are sent; false means today's limit is reached and nothing may be sent. An urgent
+ * send may go over the daily cap by a few sends (TEAM_MAIL_URGENT_EXTRA_SENDS), never over it by more.
+ */
 export async function reserveTeamMail(
   db: Prisma.TransactionClient,
   mails: number,
   dayStart: Date,
-  kind: "order" | "enquiry" | "summary"
+  kind: "order" | "enquiry" | "summary",
+  urgent = false
 ): Promise<boolean> {
   const date = indiaDate(dayStart);
   if (
@@ -67,6 +72,6 @@ export async function reserveTeamMail(
     db,
     `${TEAM_MAIL_KEY_PREFIX}${date}`,
     mails,
-    TEAM_MAIL_DAILY_CAP
+    TEAM_MAIL_DAILY_CAP + (urgent ? mails * TEAM_MAIL_URGENT_EXTRA_SENDS : 0)
   );
 }

@@ -7,6 +7,7 @@ import { config } from "../config/env.js";
 import {
   TEAM_MAIL_COUNT_RETENTION_DAYS,
   TEAM_MAIL_SEND_TIMEOUT_MS,
+  TEAM_MAIL_URGENT_EXTRA_SENDS,
   TEAM_SUMMARY_HOUR,
 } from "../config/teamMail.js";
 import { istDayStart, istHour } from "../utils/reminderTime.js";
@@ -37,11 +38,13 @@ const recipients = (): string[] => config.teamAlertEmails ?? [];
 /**
  * Books the mails only if they fit in what the day's email budget has left after the reminder reserve, and
  * within the team's own caps. Under the lock the reminder and broadcast claims use, so the total is never passed.
+ * An urgent mail may also use a few sends above both (TEAM_MAIL_URGENT_EXTRA_SENDS).
  */
 async function reserveFromSpareBudget(
   mails: number,
   dayStart: Date,
-  kind: "order" | "enquiry" | "summary"
+  kind: "order" | "enquiry" | "summary",
+  urgent = false
 ): Promise<boolean> {
   const settings = await getReminderSettings();
   return prisma.$transaction(async (tx) => {
@@ -52,7 +55,8 @@ async function reserveFromSpareBudget(
       Math.max(settings.reminderReserve, used.reminders) -
       used.broadcast -
       used.team;
-    return mails <= spare && reserveTeamMail(tx, mails, dayStart, kind);
+    const room = urgent ? spare + mails * TEAM_MAIL_URGENT_EXTRA_SENDS : spare;
+    return mails <= room && reserveTeamMail(tx, mails, dayStart, kind, urgent);
   }, CLAIM_TRANSACTION_OPTIONS);
 }
 
@@ -77,10 +81,13 @@ async function sendToTeam(
   subject: string,
   rows: [string, string][],
   path: string,
-  linkLabel: string
+  linkLabel: string,
+  urgent = false
 ): Promise<number> {
   const to = recipients();
-  if (!(await reserveFromSpareBudget(to.length, istDayStart(now), kind))) {
+  if (
+    !(await reserveFromSpareBudget(to.length, istDayStart(now), kind, urgent))
+  ) {
     logger.warn(
       { kind, mails: to.length },
       "[Team mail] skipped, no room in today's limits"
@@ -198,6 +205,7 @@ export async function sendDailyTeamSummary(
       enquiries,
       refunds,
       failedPages,
+      reviewsWaiting,
     ] = await Promise.all([
       prisma.order.count({
         where: {
@@ -222,6 +230,8 @@ export async function sendDailyTeamSummary(
           updatedAt: { gte: new Date(now.getTime() - DAY_MS) },
         },
       }),
+      // Book reviews wait for an admin's approval and are shown nowhere until then.
+      prisma.bookReview.count({ where: { status: "PENDING" } }),
     ]);
     figures = [
       paidYesterday,
@@ -231,6 +241,7 @@ export async function sendDailyTeamSummary(
       enquiries,
       ...REFUND_ATTENTION_KEYS.map((key) => refunds[key]),
       failedPages,
+      reviewsWaiting,
     ];
   } catch (err) {
     // Nothing was sent: give the day back so the next run tries again.
@@ -252,6 +263,7 @@ export async function sendDailyTeamSummary(
     "Refunds made outside the admin panel",
     "Open payment disputes",
     "Pages that failed in the last 24 hours",
+    "Book reviews waiting for approval",
   ];
   return sendToTeam(
     "summary",
@@ -283,6 +295,7 @@ export async function notifyTeamLowRunpodBalance(
     `The image generation balance is $${balanceUsd.toFixed(2)}. Please top up so previews and books keep working.`,
     rows,
     "/admin/overview",
-    "Open the admin overview"
+    "Open the admin overview",
+    true
   );
 }
