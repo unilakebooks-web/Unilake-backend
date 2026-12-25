@@ -7,6 +7,7 @@ const db = vi.hoisted(() => ({
   $transaction: vi.fn(),
   order: { findUnique: vi.fn(), count: vi.fn() },
   pageVersion: { count: vi.fn() },
+  bookReview: { count: vi.fn() },
   contactEnquiry: { count: vi.fn() },
   systemConfig: {
     findUnique: vi.fn(),
@@ -113,6 +114,7 @@ beforeEach(() => {
     disputeOpen: 0,
   });
   db.pageVersion.count.mockResolvedValue(0);
+  db.bookReview.count.mockResolvedValue(0);
 });
 
 describe("without team addresses", () => {
@@ -257,6 +259,17 @@ describe("daily summary", () => {
     expect(await sendDailyTeamSummary(MORNING)).toBe(2);
   });
 
+  it("reports the book reviews waiting for approval, and a day with only those is still reported", async () => {
+    db.bookReview.count.mockResolvedValue(5);
+    expect(await sendDailyTeamSummary(MORNING)).toBe(2);
+    expect(firstMail().html).toContain(
+      "Book reviews waiting for approval: <strong>5</strong>"
+    );
+    expect(db.bookReview.count).toHaveBeenCalledWith({
+      where: { status: "PENDING" },
+    });
+  });
+
   it("the first ever day is claimed by creating the row", async () => {
     db.systemConfig.updateMany.mockResolvedValue({ count: 0 });
     db.systemConfig.createMany.mockResolvedValue({ count: 1 });
@@ -300,6 +313,26 @@ describe("low image generation balance", () => {
     settings.teamAlertEmails = [];
     expect(await notifyTeamLowRunpodBalance(4.2, null, MORNING)).toBe(0);
     expect(sendEmail).not.toHaveBeenCalled();
+  });
+});
+
+describe("urgent low balance mail", () => {
+  const lastArg = (call: unknown[] | undefined) => call?.[call.length - 1];
+
+  it("may go over the daily cap by two sends, an order mail may not", async () => {
+    await notifyTeamNewOrder(order.id, MORNING);
+    expect(lastArg(db.$executeRaw.mock.calls[0])).toBe(10);
+    db.$executeRaw.mockClear();
+    await notifyTeamLowRunpodBalance(4.2, null, MORNING);
+    // Two addresses, so two sends above the cap are four mails.
+    expect(lastArg(db.$executeRaw.mock.calls[0])).toBe(14);
+  });
+
+  it("may use what is left above an email budget that is used up, an order mail may not", async () => {
+    // 30 a day, 10 kept for reminders, 20 used by the team: nothing is spare.
+    used.mockResolvedValue({ reminders: 0, broadcast: 0, team: 20 });
+    expect(await notifyTeamNewOrder(order.id, MORNING)).toBe(0);
+    expect(await notifyTeamLowRunpodBalance(4.2, null, MORNING)).toBe(2);
   });
 });
 
