@@ -12,7 +12,13 @@ import { fileURLToPath } from "node:url";
 // without this global install.
 import "regenerator-runtime/runtime.js";
 import fontkit from "@pdf-lib/fontkit";
-import { PDFDocument, rgb, type PDFFont, type PDFPage } from "pdf-lib";
+import {
+  PDFDocument,
+  StandardFonts,
+  rgb,
+  type PDFFont,
+  type PDFPage,
+} from "pdf-lib";
 import { CURRENCY_PREFIX } from "./billingPdfText.js";
 
 const ASSETS_DIR = path.resolve(
@@ -26,14 +32,21 @@ export const WHITE = rgb(1, 1, 1);
 
 // -- Fonts -------------------------------------------------------------------
 //
-// Noto Sans for Latin text and the rupee sign, Noto Sans Devanagari for Hindi. A string is split
-// into runs and each run drawn in whichever font has its glyphs, so a Hindi name prints instead of
-// crashing the PDF (the built-in PDF fonts cannot encode anything outside Latin-1). Characters
-// neither font has are printed as "?".
+// A document whose every character the built-in Helvetica can encode (WinAnsi) uses Helvetica and
+// Helvetica Bold, which are not embedded, so the file stays small and looks like the approved layouts.
+// Any other document uses Noto Sans for Latin text and the rupee sign and Noto Sans Devanagari for
+// Hindi. A string is split into runs and each run drawn in whichever font has its glyphs, so a Hindi
+// name prints instead of crashing the PDF. Characters no font has are printed as "?".
 
 export type FontPair = { font: PDFFont; chars: Set<number> };
-/** `deva` is null on documents with no Hindi text. */
-export type Fonts = { latin: FontPair; deva: FontPair | null };
+/**
+ * `deva` is null on documents with no Hindi text. `scale` multiplies every font size: the layout
+ * is tuned for Noto Sans, and Helvetica runs narrower, so it is set a little larger.
+ */
+export type Fonts = { latin: FontPair; deva: FontPair | null; scale: number };
+
+/** Noto Sans is about 4 to 5 percent wider than Helvetica; this keeps the line widths of the approved layouts. */
+const HELVETICA_SCALE = 1.02;
 
 const DEVANAGARI = /[ऀ-ॿ꣠-ꣿ]/;
 export const hasDevanagari = (text: string): boolean => DEVANAGARI.test(text);
@@ -41,13 +54,42 @@ export const hasDevanagari = (text: string): boolean => DEVANAGARI.test(text);
 /** Zero-width joiner / non-joiner, which steer how Devanagari letters combine. */
 const JOINERS = /[‌‍]/;
 
+/** True when Helvetica can print every character of the text (they are all in WinAnsi). */
+export async function isStandardFontText(text: string): Promise<boolean> {
+  const doc = await PDFDocument.create();
+  const chars = new Set(
+    (await doc.embedFont(StandardFonts.Helvetica)).getCharacterSet()
+  );
+  for (const ch of text) {
+    if (!chars.has(ch.codePointAt(0)!)) return false;
+  }
+  return true;
+}
+
 /**
- * Fonts are embedded WHOLE (`subset: false`): pdf-lib's subsetting drops glyphs from the Noto fonts
- * (letters go missing from the page and from text extraction). Whole fonts make the file larger, so
- * the Devanagari pair is embedded only when the document actually contains Hindi text.
+ * `text` is everything the document prints that could fall outside WinAnsi. When it all fits,
+ * Helvetica is used and nothing is embedded. Otherwise the Noto fonts are embedded WHOLE
+ * (`subset: false`): pdf-lib's subsetting drops glyphs from them (letters go missing from the page
+ * and from text extraction). The Devanagari pair is embedded only when the text contains Hindi.
  */
-export async function embedFonts(pdf: PDFDocument, needsDevanagari: boolean) {
+export async function embedFonts(pdf: PDFDocument, text: string) {
+  if (await isStandardFontText(text)) {
+    const standard = async (name: StandardFonts): Promise<Fonts> => {
+      const font = await pdf.embedFont(name);
+      return {
+        latin: { font, chars: new Set(font.getCharacterSet()) },
+        deva: null,
+        scale: HELVETICA_SCALE,
+      };
+    };
+    return {
+      regular: await standard(StandardFonts.Helvetica),
+      bold: await standard(StandardFonts.HelveticaBold),
+    };
+  }
+
   pdf.registerFontkit(fontkit);
+  const needsDevanagari = hasDevanagari(text);
   const embed = async (file: string): Promise<FontPair> => {
     const bytes = await readFile(path.join(ASSETS_DIR, "fonts", file));
     const font = await pdf.embedFont(bytes, { subset: false });
@@ -62,8 +104,8 @@ export async function embedFonts(pdf: PDFDocument, needsDevanagari: boolean) {
   ]);
 
   return {
-    regular: { latin: regular, deva: devaRegular } as Fonts,
-    bold: { latin: bold, deva: devaBold } as Fonts,
+    regular: { latin: regular, deva: devaRegular, scale: 1 } as Fonts,
+    bold: { latin: bold, deva: devaBold, scale: 1 } as Fonts,
   };
 }
 
@@ -118,7 +160,7 @@ function toRuns(text: string, fonts: Fonts): Run[] {
 const DEVANAGARI_WIDTH_FACTOR = 1.25;
 
 function runWidth(run: Run, size: number, fonts: Fonts): number {
-  const width = run.font.widthOfTextAtSize(run.text, size);
+  const width = run.font.widthOfTextAtSize(run.text, size * fonts.scale);
   return run.font === fonts.deva?.font
     ? width * DEVANAGARI_WIDTH_FACTOR
     : width;
@@ -147,7 +189,7 @@ export function drawText(
     page.drawText(run.text, {
       x,
       y: opts.y,
-      size: opts.size,
+      size: opts.size * opts.fonts.scale,
       font: run.font,
       color: opts.color ?? BLACK,
     });

@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { PDFDocument } from "pdf-lib";
+import { PDFDict, PDFDocument, PDFName } from "pdf-lib";
 import type { BillingPdfInput } from "../../src/services/billing/billingTypes.js";
 import { renderBillingPdf } from "../../src/services/billing/pdf/renderBillingPdf.js";
 import {
@@ -42,6 +42,21 @@ function textOf(pdf: Uint8Array): string {
 /** pdftotext drops a dash that ends a wrapped line (it reads it as a hyphenation), so compare without " -". */
 const loose = (text: string) =>
   text.replace(/ - /g, " ").replace(/ -(?= )/g, "");
+
+/** The BaseFont names of the fonts a one page PDF uses. */
+async function fontNames(bytes: Uint8Array): Promise<string[]> {
+  const doc = await PDFDocument.load(bytes);
+  const fonts = doc
+    .getPage(0)
+    .node.Resources()!
+    .lookup(PDFName.of("Font"), PDFDict);
+  const names = fonts
+    .keys()
+    .map((key) =>
+      fonts.lookup(key, PDFDict).get(PDFName.of("BaseFont"))!.toString()
+    );
+  return [...new Set(names)];
+}
 
 const ISSUE = new Date("2026-12-29T10:00:00Z"); // 29/12/2026 in India time
 const customer = {
@@ -510,6 +525,35 @@ describe("billing PDFs", () => {
     expect(a.getCreationDate()?.toISOString()).toBe(ISSUE.toISOString());
   });
 
+  it.each(all)(
+    "%s is under 100 KB when every character is Latin",
+    async (_name, input) => {
+      const bytes = await renderBillingPdf(input);
+      expect(bytes.length).toBeLessThan(100 * 1024);
+    }
+  );
+
+  it("uses the built-in Helvetica for a Latin document and embeds nothing", async () => {
+    const bytes = await renderBillingPdf({
+      ...base,
+      customer: { ...customer, name: "José Müller" },
+    });
+    expect((await fontNames(bytes)).sort()).toEqual([
+      "/Helvetica",
+      "/Helvetica-Bold",
+    ]);
+  });
+
+  it("embeds the Noto fonts when a character is outside WinAnsi", async () => {
+    const bytes = await renderBillingPdf({
+      ...base,
+      customer: { ...customer, name: "அருண் Kumar" },
+    });
+    const names = await fontNames(bytes);
+    expect(names.length).toBeGreaterThan(0);
+    for (const name of names) expect(name).toContain("NotoSans");
+  });
+
   it("renders a Hindi name without failing", async () => {
     const bytes = await renderBillingPdf({
       ...base,
@@ -518,6 +562,29 @@ describe("billing PDFs", () => {
     });
     expect((await PDFDocument.load(bytes)).getPageCount()).toBe(1);
   });
+
+  it.skipIf(!hasPdftotext)(
+    "a Hindi document still prints its Latin labels and its Hindi text",
+    async () => {
+      const text = textOf(
+        await renderBillingPdf({
+          ...base,
+          customer: { ...customer, name: "आरव शर्मा" },
+          description: "आरव",
+        })
+      );
+      for (const line of [
+        "Bill of Supply",
+        "Unilake Creations",
+        "Grand Total",
+        "1,100.00",
+      ]) {
+        expect(text).toContain(line);
+      }
+      expect(text).toMatch(/[\u0900-\u097F]/);
+      expect(text).not.toContain("?");
+    }
+  );
 
   it("prints characters no font has as a question mark instead of failing", async () => {
     const bytes = await renderBillingPdf({
