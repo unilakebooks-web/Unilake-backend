@@ -44,6 +44,10 @@ import {
   getPaidPreviewInvoiceHandler,
   listUserPaidPreviewsHandler,
 } from "../controllers/paidPreview.controller.js";
+import {
+  downloadMyBillingDocumentHandler,
+  listMyBillingDocumentsHandler,
+} from "../controllers/billingDocument.controller.js";
 
 const router = Router();
 
@@ -71,6 +75,10 @@ router.get("/orders/:orderId/tracking", getUserOrderTrackingHandler);
 router.get("/paid-previews", listUserPaidPreviewsHandler);
 // The invoice of a preview fee whose book was not bought (owner or admin).
 router.get("/paid-previews/:paidPreviewId/invoice", getPaidPreviewInvoiceHandler);
+
+// The customer's tax documents (Receipt Voucher, Bill of Supply, Tax Invoice, and Refund Voucher or Credit Note once issued).
+router.get("/billing-documents", listMyBillingDocumentsHandler);
+router.get("/billing-documents/:id/download", downloadMyBillingDocumentHandler);
 
 // Send-to-print - customer commits variant selections, session locks,
 // PDF compilation kicks off. Idempotent: safe to re-hit.

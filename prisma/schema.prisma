@@ -2188,3 +2188,15 @@ model BillingDocument {
   @@index([docType, status, issueDateIst])
   @@map("billing_documents")
 }
+
+// Why and by whom a billing document was cancelled. One row per cancelled document, written in the same
+// transaction that flips the document's status. No foreign key on purpose (like the other links of a tax
+// record), so the row stays as long as the document does.
+model BillingDocumentCancellation {
+  documentId    String   @id
+  reason        String
+  cancelledById String? // admin user id
+  cancelledAt   DateTime @default(now())
+
+  @@map("billing_document_cancellations")
+}

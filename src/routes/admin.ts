@@ -319,6 +319,17 @@ import { getFunnelPagesHandler } from "../controllers/funnelPages.controller.js"
 import { getReaderStopsHandler } from "../controllers/readerStats.controller.js";
 import { listRevenueRecordsHandler } from "../controllers/revenueRecords.controller.js";
 import {
+  cancelBillingDocumentHandler,
+  downloadAdminBillingDocumentHandler,
+  listAdminBillingDocumentsHandler,
+  listOrderBillingDocumentsHandler,
+} from "../controllers/billingDocument.controller.js";
+import {
+  downloadGstPackHandler,
+  getGstSummaryHandler,
+} from "../controllers/gstReports.controller.js";
+import { cancelBillingDocumentSchema } from "../validators/billingDocument.schema.js";
+import {
   listAdminUsersHandler,
   updateUserRoleHandler,
 } from "../controllers/user.controller.js";
@@ -966,5 +977,13 @@ router.get("/data-requests/:id/preview", previewDataRequestHandler);
 router.get("/data-requests/:id/export", exportDataRequestHandler);
 router.post("/data-requests/:id/run", validateBody(runErasureSchema), runDataRequestHandler);
 router.post("/data-requests/:id/refuse", validateBody(refuseDataRequestSchema), refuseDataRequestHandler);
+
+// GST billing documents and the monthly GST figures: Master only (not in the sub-admin list).
+router.get("/billing-documents", listAdminBillingDocumentsHandler); // list and search
+router.get("/billing-documents/:id/download", downloadAdminBillingDocumentHandler); // the stored PDF
+router.post("/billing-documents/:id/cancel", validateBody(cancelBillingDocumentSchema), cancelBillingDocumentHandler); // never deletes; keeps the serial
+router.get("/orders/:orderId/billing-documents", listOrderBillingDocumentsHandler); // the documents of one order and of its paid preview
+router.get("/stats/gst-summary", getGstSummaryHandler); // the four cards and the self check for one month
+router.get("/gst-pack", downloadGstPackHandler); // the monthly .xlsx for the accountant
 
 export default router;
