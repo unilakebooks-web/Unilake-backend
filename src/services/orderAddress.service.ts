@@ -18,6 +18,7 @@ import {
   ADDRESS_READBACK_ATTEMPTS,
   ADDRESS_READBACK_DELAY_MS,
 } from "../config/orderAddress.js";
+import { stateForShiprocket } from "../config/gstStates.js";
 import type {
   AddressSyncStatus,
   OrderStatus,
@@ -346,7 +347,7 @@ export async function editOrderAddress(
         norm(before.line1) === norm(after.line1) &&
         norm(before.line2) === norm(after.line2) &&
         norm(before.city) === norm(after.city) &&
-        norm(before.state) === norm(after.state) &&
+        norm(stateForShiprocket(before.state ?? "")) === norm(after.state) &&
         norm(before.zip) === norm(after.zip) &&
         norm(before.phone) === norm(after.phone);
       if (unchanged) {
