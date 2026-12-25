@@ -13,6 +13,7 @@ import {
   vi,
 } from "vitest";
 import { randomUUID } from "node:crypto";
+import { Writable } from "node:stream";
 import sharp from "sharp";
 import { PDFDocument } from "pdf-lib";
 
@@ -38,10 +39,10 @@ import {
   uploadFile,
 } from "../../src/lib/r2.js";
 import {
-  buildSamplePdf,
   createSample,
   discardSample,
   listSamples,
+  streamSamplePdf,
 } from "../../src/services/sampleBook.service.js";
 import {
   attachUserToSession,
@@ -96,6 +97,22 @@ const input = (pageIds: string[], extra: object = {}) => ({
   pageIds,
   ...extra,
 });
+
+// The PDF is written to a stream, so the tests collect it here.
+async function buildSamplePdf(
+  sessionId: string,
+  selections: Parameters<typeof streamSamplePdf>[1]
+): Promise<Buffer> {
+  const parts: Buffer[] = [];
+  const out = new Writable({
+    write(chunk, _enc, cb) {
+      parts.push(Buffer.from(chunk));
+      cb();
+    },
+  });
+  await streamSamplePdf(sessionId, selections, out, () => {});
+  return Buffer.concat(parts);
+}
 
 async function pngBytes(width = 40): Promise<Buffer> {
   return sharp({
@@ -806,7 +823,7 @@ describe("sample PDF in other states", () => {
     ).rejects.toThrow(/has ended/);
   });
 
-  it("a build that fails halfway does not block the next one", async () => {
+  it("a build with a missing image is refused before any byte and does not block the next one", async () => {
     const s = await createSample(
       input([draftPageIds[0]!, draftPageIds[1]!]),
       admin
@@ -828,7 +845,7 @@ describe("sample PDF in other states", () => {
           { pageId: draftPageIds[1]!, pageVersionId: missing.id },
         ],
       })
-    ).rejects.toThrow();
+    ).rejects.toThrow(/page 2 could not be found/);
     const bytes = await buildSamplePdf(s.id, {
       selections: [{ pageId: draftPageIds[0]!, pageVersionId: good.id }],
     });

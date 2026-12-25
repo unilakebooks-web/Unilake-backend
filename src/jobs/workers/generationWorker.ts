@@ -686,6 +686,7 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
         {
           resumeJobId,
           onSubmitted: (jobId) => recordSubmittedJob(pageVersionId, jobId),
+          check: { pageVersionId, artwork: stampedJpegBuffer, mask: maskJpegBuffer },
         }
       );
 

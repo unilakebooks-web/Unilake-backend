@@ -1,8 +1,14 @@
-import { PDFDocument } from "pdf-lib";
+import { Readable, type Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import sharp from "sharp";
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
-import { downloadFileToBuffer, getKeyFromPublicUrl } from "../lib/r2.js";
+import {
+  downloadFileToBuffer,
+  getKeyFromPublicUrl,
+  getObjectInfo,
+} from "../lib/r2.js";
+import { imagePdfChunks, type PdfImagePage } from "../utils/imagePdf.js";
 import {
   ConflictError,
   NotFoundError,
@@ -13,7 +19,8 @@ import {
   MAX_LIVE_SAMPLES_PER_ADMIN,
   MAX_SAMPLE_PAGES,
   MAX_SAMPLE_PAGES_IN_FLIGHT,
-  MAX_SAMPLE_PDF_BYTES,
+  SAMPLE_CHECK_BATCH,
+  SAMPLE_PDF_MAX_HOLD_MS,
   SAMPLE_TRANSACTION_OPTIONS,
   SAMPLE_TTL_MS,
 } from "../config/sample.js";
@@ -205,16 +212,23 @@ export async function discardSample(sessionId: string): Promise<void> {
 let pdfBuildRunning = false;
 
 /**
- * Builds the sample PDF from the chosen versions and returns the bytes. Stores nothing and writes
- * nothing to the database.
+ * Sends the sample PDF of the chosen versions to `out`, one page at a time, so a book of any size
+ * is never held in memory: only the page being added is. Stores nothing and writes nothing to the
+ * database.
+ *
+ * Everything that can be refused is checked first, including the first page image, which is read and
+ * decoded before `onReady` is called (the caller sets the headers there). After that a failure ends the
+ * connection early, which the browser shows as a failed download.
  *
  * ⚠️ The page steps (flatten on white, JPEG quality 85, page size = image size) copy
  * compilePdfForSession in session.service.ts. Change both together.
  */
-export async function buildSamplePdf(
+export async function streamSamplePdf(
   sessionId: string,
-  input: SampleSelectionsInput
-): Promise<Buffer> {
+  input: SampleSelectionsInput,
+  out: Writable,
+  onReady: () => void
+): Promise<void> {
   const session = await prisma.orderSession.findFirst({
     where: { id: sessionId, isSample: true },
     select: { id: true, expiresAt: true, comic: { select: { title: true } } },
@@ -264,24 +278,49 @@ export async function buildSamplePdf(
   });
   chosen.sort((a, b) => a.page.pageNumber - b.page.pageNumber);
 
+  // Once the first byte is out a missing file can no longer be answered with a message, so look first.
+  for (let at = 0; at < chosen.length; at += SAMPLE_CHECK_BATCH) {
+    const batch = chosen.slice(at, at + SAMPLE_CHECK_BATCH);
+    const found = await Promise.all(
+      batch.map((v) =>
+        getObjectInfo("public", getKeyFromPublicUrl(v.finalImageUrl))
+      )
+    );
+    const gone = batch.find((_, i) => !found[i]);
+    if (gone) {
+      throw new ConflictError(
+        `The image of page ${gone.page.pageNumber} could not be found`
+      );
+    }
+  }
+
   if (pdfBuildRunning) {
     throw new ConflictError(
       "Another sample PDF is being built. Try again in a moment."
     );
   }
   pdfBuildRunning = true;
+  // The slot is given back when the download ends, when the client goes away, or after a longest hold, whichever
+  // comes first. Only once, so a later build's slot is never given back by an earlier one.
+  let slotHeld = true;
+  const releaseSlot = () => {
+    if (!slotHeld) return;
+    slotHeld = false;
+    clearTimeout(holdTimer);
+    pdfBuildRunning = false;
+  };
+  const holdTimer = setTimeout(() => {
+    logger.warn({ sessionId }, "Sample PDF held the build slot too long");
+    releaseSlot();
+    out.destroy();
+  }, SAMPLE_PDF_MAX_HOLD_MS);
+  out.once("close", releaseSlot);
 
   try {
-    const tooLarge = () =>
-      new ValidationError(
-        `The PDF would be larger than ${MAX_SAMPLE_PDF_BYTES / 1024 / 1024} MB. Choose fewer pages.`
-      );
-    let jpegBytes = 0;
-    const pdfDoc = await PDFDocument.create();
-    pdfDoc.setTitle(`${session.comic.title} (sample)`);
-
     // One page at a time: only one image is in memory at once.
-    for (const version of chosen) {
+    const loadPage = async (
+      version: (typeof chosen)[number]
+    ): Promise<PdfImagePage> => {
       const png = await downloadFileToBuffer(
         "public",
         getKeyFromPublicUrl(version.finalImageUrl)
@@ -290,32 +329,56 @@ export async function buildSamplePdf(
         .flatten({ background: { r: 255, g: 255, b: 255 } })
         .jpeg({ quality: 85 })
         .toBuffer();
-      // Stop early instead of holding more and more pages in memory for a PDF that will be refused.
-      jpegBytes += jpeg.length;
-      if (jpegBytes > MAX_SAMPLE_PDF_BYTES) throw tooLarge();
-      const { width, height } = await sharp(jpeg).metadata();
-      if (!width || !height) {
+      const { width, height, channels } = await sharp(jpeg).metadata();
+      if (!width || !height || !channels) {
         throw new ConflictError(
           `Could not read the size of page ${version.page.pageNumber}`
         );
       }
-      const image = await pdfDoc.embedJpg(jpeg);
-      pdfDoc.addPage([width, height]).drawImage(image, {
-        x: 0,
-        y: 0,
-        width,
-        height,
-      });
+      return { jpeg, width, height, channels };
+    };
+    // The first page is read before the headers go out, so a failure on it is still answered with a message.
+    let firstPage: PdfImagePage | undefined = await loadPage(chosen[0]!);
+    async function* pages(): AsyncGenerator<PdfImagePage> {
+      if (firstPage) {
+        const page = firstPage;
+        firstPage = undefined;
+        yield page;
+      }
+      for (const version of chosen.slice(1)) {
+        yield await loadPage(version);
+      }
     }
 
-    const bytes = Buffer.from(await pdfDoc.save());
-    if (bytes.length > MAX_SAMPLE_PDF_BYTES) throw tooLarge();
+    onReady();
+    let byteSize = 0;
+    const counted = async function* () {
+      for await (const chunk of imagePdfChunks(
+        `${session.comic.title} (sample)`,
+        pages()
+      )) {
+        byteSize += chunk.length;
+        yield chunk;
+      }
+    };
+    try {
+      await pipeline(Readable.from(counted(), { objectMode: false }), out);
+    } catch (error) {
+      // The client closed the tab; there is nobody left to answer.
+      if (
+        (error as NodeJS.ErrnoException).code === "ERR_STREAM_PREMATURE_CLOSE"
+      ) {
+        return;
+      }
+      // The reply is already under way, so it cannot carry a message: the connection is closed.
+      logger.error({ err: error, sessionId }, "Sample PDF stopped part way");
+      return;
+    }
     logger.info(
-      { sessionId, pageCount: chosen.length, byteSize: bytes.length },
-      "Sample PDF built"
+      { sessionId, pageCount: chosen.length, byteSize },
+      "Sample PDF sent"
     );
-    return bytes;
   } finally {
-    pdfBuildRunning = false;
+    releaseSlot();
   }
 }

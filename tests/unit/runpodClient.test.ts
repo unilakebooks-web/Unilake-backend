@@ -9,6 +9,7 @@ vi.mock("../../src/config/env.js", () => ({
   },
 }));
 
+import sharp from "sharp";
 import { AppError } from "../../src/utils/errors.js";
 import {
   failedJobId,
@@ -217,11 +218,60 @@ describe("resumableJobId", () => {
   });
 });
 
+// A result that is not a usable page (black, or the wrong size) is a dead job: the old job is replaced, a
+// new one is retried by the worker, and the image is never returned.
+describe("submitAndAwaitResult with a result check", () => {
+  const png = (size: number, grey: number) =>
+    sharp({ create: { width: size, height: size, channels: 3, background: { r: grey, g: grey, b: grey } } })
+      .png()
+      .toBuffer();
+  const done = async (id: string, size: number, grey: number) => ({
+    id,
+    status: "COMPLETED",
+    output: { images: [{ data: (await png(size, grey)).toString("base64") }] },
+  });
+
+  it("throws RUNPOD_BAD_OUTPUT for a black result and tags the job so its id is forgotten", async () => {
+    stubRunpod([await done("job-1", 512, 0)]);
+    const check = { pageVersionId: "pv", artwork: await png(1024, 120), mask: await png(1024, 0) };
+    const err = await submitAndAwaitResult(PARAMS, { check }).catch((e) => e);
+    expect(err).toMatchObject({ code: "RUNPOD_BAD_OUTPUT", statusCode: 502 });
+    expect(isUnusableJobError(err)).toBe(true);
+    expect(failedJobId(err)).toBe("job-1");
+  });
+
+  it("returns a usable result", async () => {
+    stubRunpod([await done("job-1", 1024, 120)]);
+    const check = { pageVersionId: "pv", artwork: await png(1024, 120), mask: await png(1024, 0) };
+    const result = await submitAndAwaitResult(PARAMS, { check });
+    expect(result.jobId).toBe("job-1");
+  });
+
+  it("replaces a resumed job whose result is black with a new one", async () => {
+    const good = await done("job-new", 1024, 120);
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        calls.push(url);
+        if (url.endsWith("/run")) return json({ id: "job-new", status: "IN_QUEUE" });
+        if (url.endsWith("/status/job-old")) return json(await done("job-old", 512, 0));
+        return json(good);
+      })
+    );
+    const check = { pageVersionId: "pv", artwork: await png(1024, 120), mask: await png(1024, 0) };
+    const result = await submitAndAwaitResult(PARAMS, { resumeJobId: "job-old", check });
+    expect(result.jobId).toBe("job-new");
+    expect(calls.filter((url) => url.endsWith("/run"))).toHaveLength(1);
+  });
+});
+
 describe("isUnusableJobError", () => {
   const err = (code: string, message = "x") => new AppError(message, 502, code);
   it("forgets a job that failed, gave no image or is unknown to RunPod", () => {
     expect(isUnusableJobError(err("RUNPOD_JOB_FAILED"))).toBe(true);
     expect(isUnusableJobError(err("RUNPOD_MALFORMED_OUTPUT"))).toBe(true);
+    expect(isUnusableJobError(err("RUNPOD_BAD_OUTPUT"))).toBe(true);
     expect(isUnusableJobError(err("RUNPOD_STATUS_FAILED", "RunPod status check failed with HTTP 404"))).toBe(true);
   });
   it("keeps a job that hit the polling limit: it may still be queued or running, and billed", () => {

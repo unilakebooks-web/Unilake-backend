@@ -2,12 +2,11 @@ import type { Request, Response } from "express";
 import { asyncHandler } from "../utils/asyncHandler.js";
 import { ValidationError } from "../utils/errors.js";
 import { sendSuccess } from "../utils/response.js";
-import { streamBytes } from "../utils/streamBytes.js";
 import {
-  buildSamplePdf,
   createSample,
   discardSample,
   listSamples,
+  streamSamplePdf,
 } from "../services/sampleBook.service.js";
 import { sampleSessionParamsSchema } from "../validators/sample.schema.js";
 
@@ -51,11 +50,11 @@ export const discardSampleHandler = asyncHandler(
 // POST /api/admin/samples/:sessionId/pdf - sends the PDF of the chosen versions; stores nothing.
 export const downloadSamplePdfHandler = asyncHandler(
   async (req: Request, res: Response) => {
-    const bytes = await buildSamplePdf(parseSessionId(req.params), req.body);
-    res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", 'attachment; filename="sample.pdf"');
-    res.setHeader("Cache-Control", "no-store");
-    res.status(200);
-    await streamBytes(res, bytes);
+    await streamSamplePdf(parseSessionId(req.params), req.body, res, () => {
+      res.setHeader("Content-Type", "application/pdf");
+      res.setHeader("Content-Disposition", 'attachment; filename="sample.pdf"');
+      res.setHeader("Cache-Control", "no-store");
+      res.status(200);
+    });
   }
 );

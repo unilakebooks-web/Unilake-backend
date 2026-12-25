@@ -18,7 +18,7 @@ export const SAMPLE_CLEANUP_MARGIN_MS = 10 * 60 * 1000;
 /**
  * Most pages in one sample. A safety ceiling, not a product limit: the admin may choose the whole
  * book. Each face page costs a RunPod run (the frontend's COST_PER_FACE_PAGE_USD in sampleConfig.ts
- * has the figure). The other limits below (live samples, pages in flight, PDF size) still apply.
+ * has the figure). The other limits below (live samples, pages in flight) still apply.
  */
 export const MAX_SAMPLE_PAGES = 100;
 
@@ -27,13 +27,17 @@ export const MAX_LIVE_SAMPLES_PER_ADMIN = 3;
 export const MAX_LIVE_SAMPLES_OVERALL = 5;
 
 /**
- * Largest sample PDF the server will build. This is a memory guard: the PDF is built whole in
- * memory on a small instance, and it is sent as a streamed reply, so Cloud Run's 32 MiB limit on a
- * plain reply does not apply. Measured 2026-12: 100 print-size pages (2480x3508) came to 8 to 28 MB
- * for illustration-like pages and 148 MB for heavy photographic noise (peak process memory
- * 390 to 700 MB). 64 MiB covers a full 100-page book up to about 0.64 MB a page.
+ * There is no limit on the size of a sample PDF. It is written one page at a time straight to the
+ * reply (utils/imagePdf.ts), so the memory used is one page, not the book. Before the first byte the
+ * server checks that every chosen image exists, this many at a time.
  */
-export const MAX_SAMPLE_PDF_BYTES = 64 * 1024 * 1024;
+export const SAMPLE_CHECK_BATCH = 10;
+
+/**
+ * The most one sample PDF download may hold the one build slot of a process. A download that stalls (a client that
+ * stays connected and reads nothing) is cut after this, so it cannot block every other admin.
+ */
+export const SAMPLE_PDF_MAX_HOLD_MS = 15 * 60 * 1000;
 
 /** No new sample while this many sample pages are still queued or generating. */
 export const MAX_SAMPLE_PAGES_IN_FLIGHT = 24;

@@ -68,12 +68,19 @@ import { readerPageViewSchema } from "../validators/readerStats.schema.js";
 import { readerStatsDailyCap, readerStatsSwitch } from "../middlewares/guardReaderStats.js";
 import { receiveCspReportHandler } from "../controllers/cspReport.controller.js";
 import { TooManyRequestsError } from "../utils/errors.js";
+import {
+  getComicBookReviewsHandler,
+  getReviewLinkHandler,
+  submitBookReviewHandler,
+} from "../controllers/bookReview.controller.js";
+import { submitBookReviewSchema } from "../validators/bookReview.schema.js";
 const router = Router();
 
 // This will give the public comic
 router.get("/comics", getPublicComicsHandler);
 router.get("/comics/:comicId", getPublicComicDetailsHandler);// this will give details of a single comic
 router.get("/comics/:comicId/google-reviews", getComicGoogleReviewsHandler); // the reviews the admin picked for this book
+router.get("/comics/:comicId/book-reviews", getComicBookReviewsHandler); // approved buyer reviews of this book, from the minimum stars up
 
 
 router.post( "/sessions", limitUsage("createSession"), validateBody(createSessionSchema), createSessionHandler);// this will initiate the session with just comic ID
@@ -176,6 +183,11 @@ router.post(
   guardForm("contactForm"),
   createContactEnquiryHandler
 );
+
+// review link - the link in the review request email: the token is the only credential. GET only describes (the
+// website's own server may read it, so no address limit); POST saves the review and uses the link up.
+router.get("/review-link/:token", getReviewLinkHandler);
+router.post("/review-link/:token", limitUsage("reviewLink"), validateBody(submitBookReviewSchema), submitBookReviewHandler);
 
 // email unsubscribe - the link in a bulk email. GET only describes (so a mail scanner cannot unsubscribe
 // anyone); POST does it, and is also the one-click POST named in the List-Unsubscribe header.

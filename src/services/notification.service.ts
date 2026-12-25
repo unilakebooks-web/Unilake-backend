@@ -558,8 +558,10 @@ export type ReminderEmailArgs = {
   bookTitle: string;
   /** Public cover image of the book, used by A only. */
   coverUrl: string | null;
-  /** Where the button goes: the preview page (A, B) or the Google review link (C). */
+  /** Where the button goes: the preview page (A, B) or the customer's review page (C). */
   link: string;
+  /** C only: the Google review link, offered beside the button as a second way to review. */
+  googleUrl?: string | null;
   /** A, last send only: the day the preview is deleted, already formatted. */
   deletionDate: string | null;
   /** A, last send only: an active public coupon code. */
@@ -747,6 +749,9 @@ export function renderReminderEmail(args: ReminderEmailArgs): {
       "<p>Hi,</p>",
       intro,
       renderButton(args.link, "Leave a Review"),
+      args.googleUrl
+        ? `<p>Prefer Google? <a href="${escapeHtml(args.googleUrl)}">Review us on Google</a></p>`
+        : "",
       first ? "<p>Thank you for choosing Unilake.</p>" : "",
       renderSignOff(first ? "Happy reading," : "Thank you,"),
       renderReminderFooterLine(

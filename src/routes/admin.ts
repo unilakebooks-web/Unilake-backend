@@ -153,6 +153,12 @@ import {
 } from "../controllers/feedback.controller.js";
 import { updateFeedbackStatusSchema } from "../validators/feedback.schema.js";
 import {
+  deleteBookReviewHandler,
+  listBookReviewsHandler,
+  setBookReviewStatusHandler,
+} from "../controllers/bookReview.controller.js";
+import { updateBookReviewStatusSchema } from "../validators/bookReview.schema.js";
+import {
   deleteContactEnquiryHandler,
   getAllContactEnquiriesHandler,
   updateContactEnquiryStatusHandler,
@@ -989,5 +995,10 @@ router.post("/billing-documents/:id/refund-voucher", validateBody(refundDocument
 router.get("/orders/:orderId/billing-documents", listOrderBillingDocumentsHandler); // the documents of one order and of its paid preview
 router.get("/stats/gst-summary", getGstSummaryHandler); // the four cards and the self check for one month
 router.get("/gst-pack", downloadGstPackHandler); // the monthly .xlsx for the accountant
+
+// book reviews by buyers: Master only (not in the sub-admin list).
+router.get("/book-reviews", listBookReviewsHandler);
+router.patch("/book-reviews/:id/status", validateBody(updateBookReviewStatusSchema), setBookReviewStatusHandler);
+router.delete("/book-reviews/:id", deleteBookReviewHandler);
 
 export default router;

@@ -7,9 +7,17 @@
 export const TEAM_MAIL_DAILY_CAP = 10;
 /** Of those, the most for contact enquiries: the form is public, and a flood must not use up the order alerts. */
 export const TEAM_ENQUIRY_MAIL_DAILY_CAP = 3;
+/**
+ * How many urgent sends (the low image generation balance) may go out above the daily cap and above what the
+ * email budget has left, so that order alerts using up the day cannot hide a balance about to run out.
+ */
+export const TEAM_MAIL_URGENT_EXTRA_SENDS = 2;
 /** A send still unanswered after this long is given up on, so it cannot stall the scheduled sweeps. */
 export const TEAM_MAIL_SEND_TIMEOUT_MS = 8_000;
-/** The daily summary goes out on the first scheduled run at or after this hour in India. */
-export const TEAM_SUMMARY_HOUR = 9;
+/**
+ * The daily summary and the low balance mail go out on the first scheduled run at or after this hour in India.
+ * It is the end of the quiet hours (2 am to 10 am), when no mail that can wait is sent.
+ */
+export const TEAM_SUMMARY_HOUR = 10;
 /** How long the day counters are kept. */
 export const TEAM_MAIL_COUNT_RETENTION_DAYS = 7;

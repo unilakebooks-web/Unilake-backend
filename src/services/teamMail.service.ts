@@ -7,11 +7,16 @@ import { config } from "../config/env.js";
 import {
   TEAM_MAIL_COUNT_RETENTION_DAYS,
   TEAM_MAIL_SEND_TIMEOUT_MS,
+  TEAM_MAIL_URGENT_EXTRA_SENDS,
   TEAM_SUMMARY_HOUR,
 } from "../config/teamMail.js";
 import { istDayStart, istHour } from "../utils/reminderTime.js";
 import { sendTeamEmail } from "./notification.service.js";
 import { countOrdersNeedingAttention } from "./orderAttention.service.js";
+import {
+  countRefundAttention,
+  REFUND_ATTENTION_KEYS,
+} from "./refundAttention.service.js";
 import { countBudgetUsed } from "./reminder.service.js";
 import { getReminderSettings } from "./reminderSettings.service.js";
 import {
@@ -33,11 +38,13 @@ const recipients = (): string[] => config.teamAlertEmails ?? [];
 /**
  * Books the mails only if they fit in what the day's email budget has left after the reminder reserve, and
  * within the team's own caps. Under the lock the reminder and broadcast claims use, so the total is never passed.
+ * An urgent mail may also use a few sends above both (TEAM_MAIL_URGENT_EXTRA_SENDS).
  */
 async function reserveFromSpareBudget(
   mails: number,
   dayStart: Date,
-  kind: "order" | "enquiry" | "summary"
+  kind: "order" | "enquiry" | "summary",
+  urgent = false
 ): Promise<boolean> {
   const settings = await getReminderSettings();
   return prisma.$transaction(async (tx) => {
@@ -48,7 +55,8 @@ async function reserveFromSpareBudget(
       Math.max(settings.reminderReserve, used.reminders) -
       used.broadcast -
       used.team;
-    return mails <= spare && reserveTeamMail(tx, mails, dayStart, kind);
+    const room = urgent ? spare + mails * TEAM_MAIL_URGENT_EXTRA_SENDS : spare;
+    return mails <= room && reserveTeamMail(tx, mails, dayStart, kind, urgent);
   }, CLAIM_TRANSACTION_OPTIONS);
 }
 
@@ -73,10 +81,13 @@ async function sendToTeam(
   subject: string,
   rows: [string, string][],
   path: string,
-  linkLabel: string
+  linkLabel: string,
+  urgent = false
 ): Promise<number> {
   const to = recipients();
-  if (!(await reserveFromSpareBudget(to.length, istDayStart(now), kind))) {
+  if (
+    !(await reserveFromSpareBudget(to.length, istDayStart(now), kind, urgent))
+  ) {
     logger.warn(
       { kind, mails: to.length },
       "[Team mail] skipped, no room in today's limits"
@@ -163,7 +174,7 @@ async function claimSummary(today: string): Promise<boolean> {
 }
 
 /**
- * The scheduled sweep: once per India day, from 9 am. Nothing is sent on a day with nothing to report.
+ * The scheduled sweep: once per India day, from 10 am (after the quiet hours). Nothing is sent on a day with nothing to report.
  * Returns how many mails went out.
  */
 export async function sendDailyTeamSummary(
@@ -192,6 +203,9 @@ export async function sendDailyTeamSummary(
       shipmentFailed,
       awaitingDimensions,
       enquiries,
+      refunds,
+      failedPages,
+      reviewsWaiting,
     ] = await Promise.all([
       prisma.order.count({
         where: {
@@ -208,6 +222,16 @@ export async function sendDailyTeamSummary(
         where: { status: "READY_TO_SHIP", awbNumber: null },
       }),
       prisma.contactEnquiry.count({ where: { status: "OPEN" } }),
+      countRefundAttention(now),
+      // Pages that gave up in the last day: the customer's book or preview is waiting on them.
+      prisma.pageVersion.count({
+        where: {
+          status: "FAILED",
+          updatedAt: { gte: new Date(now.getTime() - DAY_MS) },
+        },
+      }),
+      // Book reviews wait for an admin's approval and are shown nowhere until then.
+      prisma.bookReview.count({ where: { status: "PENDING" } }),
     ]);
     figures = [
       paidYesterday,
@@ -215,6 +239,9 @@ export async function sendDailyTeamSummary(
       shipmentFailed,
       awaitingDimensions,
       enquiries,
+      ...REFUND_ATTENTION_KEYS.map((key) => refunds[key]),
+      failedPages,
+      reviewsWaiting,
     ];
   } catch (err) {
     // Nothing was sent: give the day back so the next run tries again.
@@ -229,6 +256,14 @@ export async function sendDailyTeamSummary(
     "Failed shipments",
     "Orders waiting for parcel dimensions",
     "Open contact enquiries",
+    "Cancellations not finished",
+    "Cancelled orders with a courier booking still live",
+    "Refunds that did not go through",
+    "Refunds waiting too long",
+    "Refunds made outside the admin panel",
+    "Open payment disputes",
+    "Pages that failed in the last 24 hours",
+    "Book reviews waiting for approval",
   ];
   return sendToTeam(
     "summary",
@@ -237,5 +272,30 @@ export async function sendDailyTeamSummary(
     labels.map((label, i): [string, string] => [label, String(figures[i])]),
     "/admin/overview",
     "Open the admin overview"
+  );
+}
+
+/**
+ * Caller: runpodBalance.service, once per India day and only when the balance is under the limit. Says only the
+ * balance (and what was spent since the last reading, if known): nothing about a customer.
+ */
+export async function notifyTeamLowRunpodBalance(
+  balanceUsd: number,
+  spentUsd: number | null,
+  now: Date = new Date()
+): Promise<number> {
+  if (recipients().length === 0) return 0;
+  const rows: [string, string][] = [["Balance", `$${balanceUsd.toFixed(2)}`]];
+  if (spentUsd !== null) {
+    rows.push(["Spent since yesterday", `$${spentUsd.toFixed(2)}`]);
+  }
+  return sendToTeam(
+    "summary",
+    now,
+    `The image generation balance is $${balanceUsd.toFixed(2)}. Please top up so previews and books keep working.`,
+    rows,
+    "/admin/overview",
+    "Open the admin overview",
+    true
   );
 }

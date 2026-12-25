@@ -412,6 +412,9 @@ export async function previewErasure(
         where: { orderSessionId: { in: sessionIds } },
       }),
       contactMessages: (await findContactEnquiryIds(subject)).length,
+      bookReviews: await prisma.bookReview.count({
+        where: { orderSessionId: { in: sessionIds } },
+      }),
       emailRecords:
         (await prisma.reminderSend.count({
           where: {
@@ -767,6 +770,16 @@ async function eraseRecords(
         ],
       },
     });
+    // A review is the customer's own words under their first name, like a contact message: it is deleted, not
+    // kept without the name. Its link goes too, so an old email cannot write a new one.
+    const bookReviews = (
+      await tx.bookReview.deleteMany({
+        where: { orderSessionId: { in: sessionIds } },
+      })
+    ).count;
+    await tx.bookReviewLink.deleteMany({
+      where: { orderSessionId: { in: sessionIds } },
+    });
     for (const where of [
       ...(userId ? [{ userId }] : []),
       ...addresses.map((email) => ({ email })),
@@ -831,6 +844,7 @@ async function eraseRecords(
           files: filesDeleted,
           savedAddresses,
           contactMessages,
+          bookReviews,
           paymentMessages: messages,
           // Kept until the folders are emptied once more, for an upload that arrived afterwards.
           recheck: true,

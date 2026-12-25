@@ -145,6 +145,7 @@ model Comic {
   facts         ComicFact[]
   couponComics  CouponComic[]
   readerPageViews ReaderPageView[]
+  bookReviews     BookReview[]
 
   metaTitle       String?
   metaDescription String?
@@ -419,6 +420,8 @@ model OrderSession {
   order        Order?
   share        SessionShare?
   paidPreview  PaidPreview?
+  bookReview   BookReview?
+  reviewLinks  BookReviewLink[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -2206,4 +2209,50 @@ model BillingDocumentCancellation {
   cancelledAt   DateTime @default(now())
 
   @@map("billing_document_cancellations")
+}
+
+enum BookReviewStatus {
+  PENDING // just sent in by the customer, not on the website
+  PUBLISHED // an admin approved it; the website still shows it only from the minimum stars (config/reviews.ts)
+  HIDDEN // an admin took it off
+}
+
+// A review of one book by the customer who bought it (a verified buyer: it can only be written through the link in
+// the review request email). One per order. Every rating is kept as it was given; the website's minimum stars is
+// applied when the reviews are read, never to what is stored. displayName is the parent's first name only.
+model BookReview {
+  id             String           @id @default(uuid())
+  orderSessionId String           @unique
+  orderSession   OrderSession     @relation(fields: [orderSessionId], references: [id], onDelete: Cascade)
+  comicId        String
+  comic          Comic            @relation(fields: [comicId], references: [id], onDelete: Cascade)
+
+  rating      Int // 1 to 5
+  text        String           @db.Text // at most 1200 characters, tags removed
+  displayName String // at most 60 characters
+  status      BookReviewStatus @default(PENDING)
+
+  createdAt   DateTime  @default(now())
+  publishedAt DateTime? // when an admin last published it
+
+  @@index([comicId, status, rating, publishedAt])
+  @@index([status, createdAt])
+  @@map("book_reviews")
+}
+
+// The link in a review request email: only the hash of the random token is stored, so a database copy cannot be
+// used to write a review. Valid for REVIEW_LINK_DAYS (config/reviews.ts) and for one review (usedAt).
+model BookReviewLink {
+  id             String       @id @default(uuid())
+  orderSessionId String
+  orderSession   OrderSession @relation(fields: [orderSessionId], references: [id], onDelete: Cascade)
+
+  tokenHash String    @unique // sha256 of 24 random bytes in base64url
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([orderSessionId])
+  @@index([expiresAt])
+  @@map("book_review_links")
 }
