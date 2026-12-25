@@ -1,7 +1,7 @@
 import dotenv from "dotenv";
 import { normalizeSweepSecret } from "../utils/sweepAuth.js";
 import { MIN_SECRET_LENGTH, shortSecrets } from "./secretStrength.js";
-import { DEFAULT_DAILY_PREVIEW_JOB_CAP, positiveIntegerOr } from "./usageLimits.js";
+import { DEFAULT_DAILY_PREVIEW_JOB_CAP, positiveIntegerOr, positiveNumberOr } from "./usageLimits.js";
 import { DEFAULT_PAYMENT_MESSAGE_RETENTION_DAYS } from "./paymentMessages.js";
 
 dotenv.config();
@@ -88,6 +88,9 @@ export const config = {
         Math.max(positiveIntegerOr(process.env.RUNPOD_EXECUTION_TIMEOUT_SECONDS, 300), 5),
         604800
       ) * 1000,
+    // Optional. The prepaid balance in US dollars below which the team is told, once a day, to top up (services/runpodBalance.service.ts).
+    // A missing, zero or invalid value means 10.
+    lowBalanceUsd: positiveNumberOr(process.env.RUNPOD_LOW_BALANCE_USD, 10),
   },
   razorpay: {
     razorpayKeyId: process.env.RAZORPAY_KEY_ID!,

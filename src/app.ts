@@ -20,6 +20,8 @@ import { isAllowedOrigin, isCrossSiteRequest, isForeignWrite } from "./utils/cor
 import { config } from "./config/env.js";
 import { TRUSTED_PROXY_HOPS } from "./utils/clientAddress.js";
 import { authClientAddress } from "./middlewares/authClientAddress.js";
+import { limitUsage } from "./middlewares/limitUsage.js";
+import { deepHealthHandler } from "./controllers/health.controller.js";
 
 (BigInt.prototype as any).toJSON = function () {
   return this.toString();
@@ -85,6 +87,8 @@ app.use(express.json());
 app.get("/health", (req, res) => {
   res.send("Server is wroking perfectly fine!");
 });
+// Checks the database and Redis too. /health stays as it is: the start-up probes use it and must not depend on them.
+app.get("/health/deep", limitUsage("healthDeep"), deepHealthHandler);
 app.use("/api/admin", requireStaff, staffActivityLog, clearPublicCacheAfterWrite, adminRoutes);
 app.use("/api/user", requireLoggedIn, userRouter);
 app.use("/api/public", publicRouter);
