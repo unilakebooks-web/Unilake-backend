@@ -70,6 +70,12 @@ vi.mock("../../src/services/shiprocket.service.js", () => ({}));
 vi.mock("../../src/services/teamMail.service.js", () => ({
   notifyTeamNewOrder: vi.fn(async () => 0),
 }));
+vi.mock("../../src/services/billing/billOfSupplyDocument.service.js", () => ({
+  issueBillOfSupplyInTx: vi.fn(async () => null),
+}));
+vi.mock("../../src/services/billing/billingDocument.service.js", () => ({
+  finishBillingDocument: vi.fn(),
+}));
 vi.mock("../../src/services/billOfSupply.service.js", () => ({
   assignBillNumber: vi.fn(),
 }));

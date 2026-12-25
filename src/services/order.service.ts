@@ -801,6 +801,22 @@ export async function getAdminOrderDetail(orderId: string) {
       })
     : [];
 
+  // An order billed in the new numbering: its file name is the stored one. It is also said when the order was
+  // cancelled but its Bill of Supply has no Credit Note yet, so the books are not left unmatched unseen.
+  const billingBill = order.billNumber
+    ? await prisma.billingDocument.findFirst({
+        where: { docType: "BOS", orderId: order.id },
+        select: {
+          pdfFilename: true,
+          status: true,
+          linkedFrom: {
+            where: { docType: "CN", status: "ISSUED" },
+            select: { id: true },
+          },
+        },
+      })
+    : null;
+
   return {
     id: order.id,
     createdAt: order.createdAt,
@@ -850,12 +866,21 @@ export async function getAdminOrderDetail(orderId: string) {
       ? {
           billNumber: order.billNumber,
           billIssuedAt: order.billIssuedAt,
-          fileName: buildBillOfSupplyDownloadFilename({
-            billNumber: order.billNumber,
-            childName: order.orderSession.childName,
-            coverType: order.coverType,
-            comicTitle: (order.billBookTitle ?? order.orderSession.comic.title).trim(),
-            orderId: order.id,
+          fileName:
+            billingBill?.pdfFilename ??
+            buildBillOfSupplyDownloadFilename({
+              billNumber: order.billNumber,
+              childName: order.orderSession.childName,
+              coverType: order.coverType,
+              comicTitle: (order.billBookTitle ?? order.orderSession.comic.title).trim(),
+              orderId: order.id,
+            }),
+          // Only on a bill in the new numbering: a cancelled order whose bill still needs its Credit Note.
+          ...(billingBill && {
+            creditNoteDue:
+              order.status === "CANCELLED" &&
+              billingBill.status === "ISSUED" &&
+              billingBill.linkedFrom.length === 0,
           }),
         }
       : null,

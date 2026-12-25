@@ -58,6 +58,12 @@ vi.mock("../../src/services/refund.service.js", () => ({
   sendRefund: mocks.send,
   emailCancellationOnce: mocks.announce,
 }));
+vi.mock("../../src/services/billing/billOfSupplyDocument.service.js", () => ({
+  issueBillOfSupplyInTx: vi.fn(async () => null),
+}));
+vi.mock("../../src/services/billing/billingDocument.service.js", () => ({
+  finishBillingDocument: vi.fn(),
+}));
 vi.mock("../../src/services/billOfSupply.service.js", () => ({
   assignBillNumber: mocks.bill,
 }));

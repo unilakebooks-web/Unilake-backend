@@ -19,6 +19,8 @@ import {
 } from "./notification.service.js";
 import { notifyTeamNewOrder } from "./teamMail.service.js";
 import { assignBillNumber } from "./billOfSupply.service.js";
+import { issueBillOfSupplyInTx } from "./billing/billOfSupplyDocument.service.js";
+import { finishBillingDocument } from "./billing/billingDocument.service.js";
 import { switchOffUsedUpCouponOfOrder } from "./coupon.service.js";
 import {
   findOrderBySupersededRazorpayOrderId,
@@ -379,6 +381,8 @@ export async function applyCapturedPayment(
   let couponRefundId: string | undefined;
   // Another caller cancelled the order since it was looked up.
   let cancelledMeanwhile = false;
+  // The Bill of Supply made in the transaction when the new billing is on, drawn and sent after the commit.
+  let billDocumentId: string | undefined;
   await prisma.$transaction(async (tx) => {
     const { count: orderFlipped } = await tx.order.updateMany({
       where: { id: order.id, status: "CREATED", razorpayOrderId },
@@ -436,8 +440,11 @@ export async function applyCapturedPayment(
     // actually flipped the order, so a redelivered webhook never takes a
     // second number. In this transaction so a rollback takes none. A refused
     // payment is no sale and gets none.
+    // With the new billing switched on the bill is a numbered document of its own, and the old number is not taken.
     if (orderFlipped === 1 && order.currency === "INR" && !refused) {
-      await assignBillNumber(tx, order.id, new Date());
+      const billDocument = await issueBillOfSupplyInTx(tx, order.id, paidAt ?? new Date());
+      if (billDocument) billDocumentId = billDocument.id;
+      else await assignBillNumber(tx, order.id, new Date());
     }
 
     await tx.orderSession.updateMany({
@@ -473,6 +480,10 @@ export async function applyCapturedPayment(
       });
     throw error;
   });
+
+  // The payment is safe from here: draw, store and email the new Bill of Supply. Never throws, and the sweep
+  // finishes it if this is lost.
+  if (billDocumentId) void finishBillingDocument(billDocumentId);
 
   if (repricedMeanwhile) {
     logger.warn(

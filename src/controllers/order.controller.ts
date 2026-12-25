@@ -23,6 +23,7 @@ import { closeFailedRefund, recordManualRefund, refundOrder } from "../services/
 import { listRefundAttention } from "../services/refundAttention.service.js";
 import { listPaidPreviewAttention } from "../services/paidPreview.service.js";
 import { buildBillOfSupplyPdf } from "../services/billOfSupply.service.js";
+import { loadStoredBillOfSupply } from "../services/billing/billOfSupplyDocument.service.js";
 import { buildAttachmentContentDisposition } from "../utils/pdfFilename.js";
 import { z } from "zod";
 import { maskEmail } from "../middlewares/staffActivityLog.js";
@@ -375,8 +376,9 @@ export const getOrderLabelHandler = asyncHandler(
 // GET /api/admin/orders/:orderId/bill-of-supply
 // Auth: requireStaff (router mount in app.ts; sub-admin ok)
 //
-// Streams the order's Bill of Supply PDF as a download. Built in memory on
-// every call and never stored - not in the DB, not in R2.
+// Streams the order's Bill of Supply PDF as a download. A bill in the new
+// numbering is the frozen file stored when it was issued; an older bill is
+// built in memory on every call and never stored - not in the DB, not in R2.
 //
 // 409 when the order has no bill number (non-INR, or paid before billing).
 
@@ -389,7 +391,9 @@ export const getBillOfSupplyHandler = asyncHandler(
       );
     }
 
-    const { bytes, fileName } = await buildBillOfSupplyPdf(parseResult.data.orderId);
+    const { bytes, fileName } =
+      (await loadStoredBillOfSupply(parseResult.data.orderId)) ??
+      (await buildBillOfSupplyPdf(parseResult.data.orderId));
 
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", buildAttachmentContentDisposition(fileName));

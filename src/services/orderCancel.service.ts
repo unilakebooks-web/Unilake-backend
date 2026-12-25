@@ -325,6 +325,23 @@ export async function cancelPaidOrder(
     "[Cancel] Order cancelled"
   );
 
+  // The Bill of Supply of a cancelled order is never deleted or changed: it stays as issued. The books are put
+  // right by a Credit Note that the team issues by hand, so this says so loudly, and the order page shows it too.
+  try {
+    const bill = await prisma.billingDocument.findFirst({
+      where: { docType: "BOS", orderId, status: "ISSUED" },
+      select: { serial: true },
+    });
+    if (bill) {
+      logger.warn(
+        { event: "billing_cancelled_order_needs_credit_note", orderId, serial: bill.serial },
+        "[Cancel] This order has a Bill of Supply. Issue a Credit Note against it"
+      );
+    }
+  } catch (err) {
+    logger.error({ err, orderId }, "[Cancel] Could not check the order for a Bill of Supply");
+  }
+
   // From here on the order is cancelled whatever happens: each step only logs.
   await removeQueuedJobs(order.orderSessionId).catch((err) => {
     logger.error({ err, orderId }, "[Cancel] Could not remove the queued jobs");

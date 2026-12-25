@@ -87,6 +87,12 @@ vi.mock("../../src/services/session.service.js", () => sessionMock);
 vi.mock("../../src/websocket/event.js", () => socketMock);
 vi.mock("../../src/services/notification.service.js", () => notifyMock);
 vi.mock("../../src/services/shiprocket.service.js", () => shiprocketMock);
+vi.mock("../../src/services/billing/billOfSupplyDocument.service.js", () => ({
+  issueBillOfSupplyInTx: vi.fn(async () => null),
+}));
+vi.mock("../../src/services/billing/billingDocument.service.js", () => ({
+  finishBillingDocument: vi.fn(),
+}));
 vi.mock("../../src/services/billOfSupply.service.js", () => ({
   assignBillNumber: vi.fn(),
 }));
