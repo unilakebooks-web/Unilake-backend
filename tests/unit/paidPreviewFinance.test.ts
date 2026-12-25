@@ -17,6 +17,7 @@ const prismaMock = vi.hoisted(() => ({
   orderRefund: { groupBy: vi.fn() },
   feedback: { count: vi.fn() },
   contactEnquiry: { count: vi.fn() },
+  billingDocument: { findMany: vi.fn() },
   $queryRaw: vi.fn(),
 }));
 
@@ -71,9 +72,20 @@ beforeEach(() => {
   prismaMock.paidPreview.aggregate.mockResolvedValue({ _min: { expiresAt: null } });
   prismaMock.paidPreview.groupBy.mockResolvedValue([]);
   prismaMock.$queryRaw.mockResolvedValue([]);
+  prismaMock.billingDocument.findMany.mockResolvedValue([]);
 });
 
 describe("the buckets", () => {
+  it("takes the tax of a lapsed fee from its Tax Invoice when it has one", async () => {
+    prismaMock.$queryRaw.mockResolvedValue([
+      group("taxable", 2, 1, { invTaxable: D("41.53"), invGst: D("7.48") }),
+    ]);
+    const { range, lifetime } = await getPaidPreviewMoney(null);
+    expect(lifetime.taxable.taxableValue.toFixed(2)).toBe("83.06");
+    expect(lifetime.taxable.gst.toFixed(2)).toBe("14.96");
+    expect(range.taxable.taxableValue.toFixed(2)).toBe("41.53");
+  });
+
   it("counts the range and all time apart and returns the next hold to end", async () => {
     prismaMock.$queryRaw.mockResolvedValue([
       group("held", 2, 1),
@@ -342,16 +354,16 @@ describe("the tax report", () => {
       invoice({ invoiceNumber: "PRV-26-00003", invoiceGstin: null, invoiceGstRate: null, buyerState: null }),
     ]);
     expect(lines[0]).toBe(
-      "Invoice number,Type,Issue date,Buyer state,Place of supply note,Taxable value,CGST,SGST,IGST,Total"
+      "Invoice number,Type,Issue date,Buyer state,Place of supply note,Taxable value,CGST,SGST,IGST,Round off,Total"
     );
-    expect(lines[1]).toBe("PRV-26-00001,Tax invoice,2027-01-02,Kerala,,41.53,0.00,0.00,7.47,49.00");
-    expect(lines[2]).toBe("PRV-26-00002,Tax invoice,2027-01-03,Uttar Pradesh,,41.52,3.74,3.74,0.00,49.00");
+    expect(lines[1]).toBe("PRV-26-00001,Tax invoice,2027-01-02,Kerala,,41.53,0.00,0.00,7.47,0.00,49.00");
+    expect(lines[2]).toBe("PRV-26-00002,Tax invoice,2027-01-03,Uttar Pradesh,,41.52,3.74,3.74,0.00,0.00,49.00");
     // A receipt has no tax and says why its place of supply is blank.
     expect(lines[3]).toBe(
-      'PRV-26-00003,Receipt,2027-01-02,,"State not given, treated as Uttar Pradesh",49.00,0.00,0.00,0.00,49.00'
+      'PRV-26-00003,Receipt,2027-01-02,,"State not given, treated as Uttar Pradesh",49.00,0.00,0.00,0.00,0.00,49.00'
     );
     // Taxable value, taxes and total add up over the documents.
-    expect(lines[4]).toBe("Total,3 documents,,,,132.05,3.74,3.74,7.47,147.00");
+    expect(lines[4]).toBe("Total,3 documents,,,,132.05,3.74,3.74,7.47,0.00,147.00");
     const call = prismaMock.paidPreview.findMany.mock.calls[0]![0];
     expect(call.orderBy).toEqual({ invoiceNumber: "asc" });
     expect(call.where.status).toBe("LAPSED");
@@ -363,12 +375,43 @@ describe("the tax report", () => {
 
   it("has only a totals row when nothing was issued", async () => {
     const lines = await read([]);
-    expect(lines[1]).toBe("Total,0 documents,,,,0.00,0.00,0.00,0.00,0.00");
+    expect(lines[1]).toBe("Total,0 documents,,,,0.00,0.00,0.00,0.00,0.00,0.00");
   });
 
   it("quotes a buyer state that could be read as a formula", async () => {
     const lines = await read([invoice({ buyerState: "=cmd" })]);
     expect(lines[1]).toContain(",'=cmd,");
+  });
+
+  it("adds the Tax Invoices of the new numbering from the billing documents, in the totals too", async () => {
+    prismaMock.billingDocument.findMany.mockResolvedValue([
+      {
+        serial: "INV-26-27-00001",
+        issueDateIst: at("2027-01-24T00:00:00Z"),
+        stateName: "Karnataka",
+        taxableValue: D("41.53"),
+        cgst: D("0.00"),
+        sgst: D("0.00"),
+        igst: D("7.48"),
+        roundOff: D("-0.01"),
+        grandTotal: D("49.00"),
+      },
+    ]);
+    const lines = await read([invoice({})]);
+    expect(lines[2]).toBe(
+      "INV-26-27-00001,Tax invoice,2027-01-24,Karnataka,,41.53,0.00,0.00,7.48,-0.01,49.00"
+    );
+    expect(lines[3]).toBe("Total,2 documents,,,,83.06,0.00,0.00,14.95,-0.01,98.00");
+    // Every row adds up: taxable value, the taxes and the round off give the total.
+    for (const line of lines.slice(1)) {
+      const cells = line.split(",");
+      const [taxable, cgst, sgst, igst, roundOff, total] = cells.slice(-6).map(Number);
+      expect(taxable! + cgst! + sgst! + igst! + roundOff!).toBeCloseTo(total!, 2);
+    }
+    const call = prismaMock.billingDocument.findMany.mock.calls[0]![0];
+    expect(call.where).toMatchObject({ docType: "INV", status: "ISSUED" });
+    expect(call.where.issueDateIst.gte).toEqual(at("2027-01-01T00:00:00Z"));
+    expect(call.where.issueDateIst.lte).toEqual(at("2027-01-31T00:00:00Z"));
   });
 });
 

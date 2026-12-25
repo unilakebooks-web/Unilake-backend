@@ -17,6 +17,7 @@ const prismaMock = vi.hoisted(() => ({
   feedback: { count: vi.fn() },
   contactEnquiry: { count: vi.fn() },
   user: { findMany: vi.fn() },
+  billingDocument: { findMany: vi.fn() },
   $queryRaw: vi.fn(),
 }));
 
@@ -72,6 +73,7 @@ beforeEach(() => {
     _min: { expiresAt: null },
   });
   prismaMock.paidPreview.findMany.mockResolvedValue([]);
+  prismaMock.billingDocument.findMany.mockResolvedValue([]);
   prismaMock.paidPreview.groupBy.mockResolvedValue([]);
   prismaMock.paidPreviewRefund.findMany.mockResolvedValue([]);
   prismaMock.order.findMany.mockResolvedValue([]);
@@ -333,7 +335,7 @@ describe("paid preview lists", () => {
     // The same rules, written in both queries: if one changes, this fails until the other follows.
     const shared = [
       `WHEN 'PAID' THEN 'held' WHEN 'APPLIED' THEN CASE WHEN o.id IS NOT NULL AND o.status::text IN (`,
-      `AND o."refundedAmount" < o.amount THEN 'used' ELSE 'held' END WHEN 'LAPSED' THEN 'taxable' ELSE CASE WHEN p."disputeStatus" = 'lost' THEN 'lostDispute' ELSE 'refundPending' END END AS bucket`,
+      `AND o."refundedAmount" < o.amount THEN 'used' ELSE 'held' END WHEN 'LAPSED' THEN -- A fee given back by a Refund Voucher before the lapse is not a kept, taxable fee. -- Two separate lookups, compared as the enum type, so each can use its unique index. CASE WHEN EXISTS ( SELECT 1 FROM billing_documents rfv WHERE rfv."docType" = 'RFV'::"BillingDocType" AND rfv.status = 'ISSUED'::"BillingDocStatus" AND rfv."paidPreviewId" = p.id ) OR EXISTS ( SELECT 1 FROM billing_documents rfv WHERE rfv."docType" = 'RFV'::"BillingDocType" AND rfv.status = 'ISSUED'::"BillingDocStatus" AND rfv."linkedDocumentId" = p."receiptDocumentId" ) THEN 'refundPending' ELSE 'taxable' END ELSE CASE WHEN p."disputeStatus" = 'lost' THEN 'lostDispute' ELSE 'refundPending' END END AS bucket`,
       `CASE p.status::text WHEN 'LAPSED' THEN p."lapsedAt" WHEN 'REFUNDED' THEN p."refundedAt" ELSE p."paidAt" END AS d`,
       `LEFT JOIN orders o ON o.id = p."heldOrderId" AND p.status::text = 'APPLIED'`,
       `WHERE p.status::text IN ('PAID', 'APPLIED', 'LAPSED', 'REFUNDED') AND NOT ( p.status::text = 'REFUNDED' AND EXISTS ( SELECT 1 FROM paid_preview_refunds r WHERE r."paidPreviewId" = p.id AND r."razorpayPaymentId" = p."razorpayPaymentId" ) )`,

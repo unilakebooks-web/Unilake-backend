@@ -79,6 +79,9 @@ type MoneyRawRow = {
   state: string | null;
   allCount: number;
   rangeCount: number;
+  /** The Tax Invoice of the new numbering, when the lapsed fee has one: its own figures are used. */
+  invTaxable?: Prisma.Decimal | string | null;
+  invGst?: Prisma.Decimal | string | null;
 };
 
 const emptyBuckets = (): PreviewMoneyBuckets => ({
@@ -104,7 +107,7 @@ export async function getPaidPreviewMoney(since: Date | null, until: Date | null
     : Prisma.sql`TRUE`;
   const [rows, held] = await Promise.all([
     prisma.$queryRaw<MoneyRawRow[]>(Prisma.sql`
-      SELECT bucket, fee, "hasGstin", rate, state,
+      SELECT bucket, fee, "hasGstin", rate, state, "invTaxable", "invGst",
         COUNT(*)::int AS "allCount",
         (COUNT(*) FILTER (WHERE ${inRange}))::int AS "rangeCount"
       FROM (
@@ -113,6 +116,8 @@ export async function getPaidPreviewMoney(since: Date | null, until: Date | null
           (p."invoiceGstin" IS NOT NULL AND p.status::text = 'LAPSED') AS "hasGstin",
           CASE WHEN p.status::text = 'LAPSED' THEN p."invoiceGstRate" END AS rate,
           CASE WHEN p.status::text = 'LAPSED' THEN p."buyerState" END AS state,
+          CASE WHEN p.status::text = 'LAPSED' THEN inv."taxableValue" END AS "invTaxable",
+          CASE WHEN p.status::text = 'LAPSED' THEN inv."cgst" + inv."sgst" + inv."igst" END AS "invGst",
           CASE p.status::text
             WHEN 'PAID' THEN 'held'
             WHEN 'APPLIED' THEN
@@ -120,7 +125,18 @@ export async function getPaidPreviewMoney(since: Date | null, until: Date | null
                 AND o.status::text IN (${Prisma.join(REVENUE_STATUSES)})
                 AND o."refundedAmount" < o.amount
               THEN 'used' ELSE 'held' END
-            WHEN 'LAPSED' THEN 'taxable'
+            WHEN 'LAPSED' THEN
+            -- A fee given back by a Refund Voucher before the lapse is not a kept, taxable fee.
+            -- Two separate lookups, compared as the enum type, so each can use its unique index.
+            CASE WHEN EXISTS (
+              SELECT 1 FROM billing_documents rfv
+              WHERE rfv."docType" = 'RFV'::"BillingDocType" AND rfv.status = 'ISSUED'::"BillingDocStatus"
+                AND rfv."paidPreviewId" = p.id
+            ) OR EXISTS (
+              SELECT 1 FROM billing_documents rfv
+              WHERE rfv."docType" = 'RFV'::"BillingDocType" AND rfv.status = 'ISSUED'::"BillingDocStatus"
+                AND rfv."linkedDocumentId" = p."receiptDocumentId"
+            ) THEN 'refundPending' ELSE 'taxable' END
             ELSE CASE WHEN p."disputeStatus" = 'lost' THEN 'lostDispute' ELSE 'refundPending' END
           END AS bucket,
           CASE p.status::text
@@ -130,6 +146,8 @@ export async function getPaidPreviewMoney(since: Date | null, until: Date | null
           END AS d
         FROM paid_previews p
         LEFT JOIN orders o ON o.id = p."heldOrderId" AND p.status::text = 'APPLIED'
+        LEFT JOIN billing_documents inv ON inv."docType"::text = 'INV'
+          AND inv."paidPreviewId" = p.id AND inv.status::text = 'ISSUED'
         WHERE p.status::text IN ('PAID', 'APPLIED', 'LAPSED', 'REFUNDED')
           AND NOT (
             p.status::text = 'REFUNDED'
@@ -147,6 +165,8 @@ export async function getPaidPreviewMoney(since: Date | null, until: Date | null
           FALSE AS "hasGstin",
           NULL::numeric AS rate,
           NULL::text AS state,
+          NULL::numeric AS "invTaxable",
+          NULL::numeric AS "invGst",
           CASE WHEN r.status::text IN ('PENDING', 'PROCESSED') THEN 'refunded' ELSE 'refundPending' END AS bucket,
           r."createdAt" AS d
         FROM paid_preview_refunds r
@@ -155,7 +175,7 @@ export async function getPaidPreviewMoney(since: Date | null, until: Date | null
           OR ('pay:' || r."razorpayPaymentId") = ANY(p."supersededRazorpayOrderIds")
       ) x
       WHERE d IS NOT NULL
-      GROUP BY bucket, fee, "hasGstin", rate, state
+      GROUP BY bucket, fee, "hasGstin", rate, state, "invTaxable", "invGst"
     `),
     prisma.paidPreview.aggregate({
       where: { status: "PAID", expiresAt: { not: null } },
@@ -168,7 +188,9 @@ export async function getPaidPreviewMoney(since: Date | null, until: Date | null
   for (const row of rows) {
     const fee = new Prisma.Decimal(row.fee);
     const tax =
-      row.bucket === "taxable"
+      row.bucket === "taxable" && row.invTaxable != null
+        ? { taxable: new Prisma.Decimal(row.invTaxable), gst: new Prisma.Decimal(row.invGst ?? 0) }
+        : row.bucket === "taxable"
         ? taxOfLapsedFee({
             fee,
             invoiceGstin: row.hasGstin ? "x" : null,
@@ -236,6 +258,7 @@ const REPORT_HEADERS = [
   "CGST",
   "SGST",
   "IGST",
+  "Round off",
   "Total",
 ];
 
@@ -243,6 +266,8 @@ const toIstDate = (date: Date) =>
   date.toLocaleDateString("en-CA", { timeZone: "Asia/Kolkata" });
 
 function csvCell(value: string): string {
+  // A plain number (the round off can be negative) is a number, not a formula to defuse.
+  if (/^-?\d+(\.\d+)?$/.test(value)) return value;
   let text = value;
   if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
   return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
@@ -250,7 +275,7 @@ function csvCell(value: string): string {
 
 /**
  * The invoices and receipts of fees that lapsed, issued from `from` to `to` (inclusive India days),
- * in invoice number order, as CSV text with a totals row. A receipt (no GSTIN) is a row of its own
+ * in invoice number order, then the Tax Invoices of the new numbering, as CSV text with a totals row. A receipt (no GSTIN) is a row of its own
  * with no tax, so the numbers do not jump when the GSTIN setting changes.
  */
 export async function exportPreviewTaxReportCsv(
@@ -276,13 +301,60 @@ export async function exportPreviewTaxReportCsv(
       buyerState: true,
     },
   });
+  // The Tax Invoices of the new numbering, from the billing documents: their own serial, date and figures.
+  const documents = await prisma.billingDocument.findMany({
+    where: {
+      docType: "INV",
+      status: "ISSUED",
+      issueDateIst: {
+        gte: new Date(`${from}T00:00:00Z`),
+        lte: new Date(`${to}T00:00:00Z`),
+      },
+    },
+    orderBy: { serial: "asc" },
+    select: {
+      serial: true,
+      issueDateIst: true,
+      stateName: true,
+      taxableValue: true,
+      cgst: true,
+      sgst: true,
+      igst: true,
+      roundOff: true,
+      grandTotal: true,
+    },
+  });
   const total = {
     taxable: ZERO(),
     cgst: ZERO(),
     sgst: ZERO(),
     igst: ZERO(),
+    roundOff: ZERO(),
     fee: ZERO(),
   };
+  const documentLines = documents.map((doc) => {
+    total.taxable = total.taxable.plus(doc.taxableValue);
+    total.cgst = total.cgst.plus(doc.cgst);
+    total.sgst = total.sgst.plus(doc.sgst);
+    total.igst = total.igst.plus(doc.igst);
+    total.roundOff = total.roundOff.plus(doc.roundOff);
+    total.fee = total.fee.plus(doc.grandTotal);
+    return [
+      doc.serial,
+      "Tax invoice",
+      doc.issueDateIst.toISOString().slice(0, 10),
+      doc.stateName,
+      "",
+      doc.taxableValue.toFixed(2),
+      doc.cgst.toFixed(2),
+      doc.sgst.toFixed(2),
+      doc.igst.toFixed(2),
+      doc.roundOff.toFixed(2),
+      doc.grandTotal.toFixed(2),
+    ]
+      .map(csvCell)
+      .join(",");
+  });
   const lines = rows.map((row) => {
     const tax = taxOfLapsedFee(row);
     total.taxable = total.taxable.plus(tax.taxable);
@@ -300,6 +372,7 @@ export async function exportPreviewTaxReportCsv(
       tax.cgst.toFixed(2),
       tax.sgst.toFixed(2),
       tax.igst.toFixed(2),
+      "0.00",
       row.fee.toFixed(2),
     ]
       .map(csvCell)
@@ -307,7 +380,7 @@ export async function exportPreviewTaxReportCsv(
   });
   const totals = [
     "Total",
-    `${rows.length} documents`,
+    `${rows.length + documents.length} documents`,
     "",
     "",
     "",
@@ -315,9 +388,10 @@ export async function exportPreviewTaxReportCsv(
     total.cgst.toFixed(2),
     total.sgst.toFixed(2),
     total.igst.toFixed(2),
+    total.roundOff.toFixed(2),
     total.fee.toFixed(2),
   ]
     .map(csvCell)
     .join(",");
-  return "\uFEFF" + [REPORT_HEADERS.join(","), ...lines, totals].join("\r\n") + "\r\n";
+  return "\uFEFF" + [REPORT_HEADERS.join(","), ...lines, ...documentLines, totals].join("\r\n") + "\r\n";
 }

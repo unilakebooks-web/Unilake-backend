@@ -1,4 +1,5 @@
 import { isCancelLocked, cancellationRefund } from "../utils/refundState.js";
+import { stateForShiprocket } from "../config/gstStates.js";
 import { prisma } from "../lib/prisma.js";
 import {
   ConflictError,
@@ -578,7 +579,7 @@ export async function updateOrderSession(
     data.shippingLine2 = input.shippingLine2;
   if (input.shippingCity !== undefined) data.shippingCity = input.shippingCity;
   if (input.shippingState !== undefined)
-    data.shippingState = input.shippingState;
+    data.shippingState = stateForShiprocket(input.shippingState);
   if (input.shippingZip !== undefined) data.shippingZip = input.shippingZip;
   if (input.shippingCountry !== undefined)
     data.shippingCountry = input.shippingCountry;

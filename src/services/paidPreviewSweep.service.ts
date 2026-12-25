@@ -9,7 +9,9 @@ import { isInsideSendWindow } from "../utils/reminderTime.js";
 import { isPlaceholderAddress } from "../utils/emailAddress.js";
 import { DAY_MS } from "../config/reminders.js";
 import {
-  PAID_PREVIEW_REMINDER_DAYS,
+  MAX_PAID_PREVIEW_VALID_DAYS,
+  PAID_PREVIEW_VALID_DAYS,
+  previewReminderDays,
   PREVIEW_INVOICE_EMAIL_RETRY_DAYS,
   PREVIEW_SWEEP_BATCH,
 } from "../config/paidPreview.js";
@@ -34,6 +36,12 @@ import {
 } from "./paidPreviewCredit.service.js";
 import { OPEN_DISPUTE_STATUSES } from "../config/refunds.js";
 import { refundPreviewFee } from "./paidPreviewRefund.service.js";
+import { issueTaxInvoiceInTx } from "./billing/previewDocuments.service.js";
+import {
+  finishBillingDocument,
+  settleBillingDocuments,
+} from "./billing/billingDocument.service.js";
+import { backfillRazorpayFees } from "./billing/razorpayFee.service.js";
 
 const recipient = (...emails: (string | null | undefined)[]): string | null => {
   const email = emails.map((e) => e?.trim().toLowerCase()).find(Boolean);
@@ -44,10 +52,17 @@ const recipient = (...emails: (string | null | undefined)[]): string | null => {
  * Unused credits: finishes pages that were never queued, sends back the fee of a book that was
  * paid without it, and lapses those whose days are over.
  */
-export async function sweepPaidPreviews(now = new Date()): Promise<number> {
+export async function sweepPaidPreviews(
+  now = new Date(),
+  /** Only for tests that run with a made up clock: the books to look at, every other purchase is left alone. */
+  onlyOrderSessionIds?: string[]
+): Promise<number> {
   let handled = 0;
   const open = await prisma.paidPreview.findMany({
-    where: { status: "PAID" },
+    where: {
+      status: "PAID",
+      ...(onlyOrderSessionIds && { orderSessionId: { in: onlyOrderSessionIds } }),
+    },
     include: { orderSession: { include: { order: true } } },
     orderBy: { expiresAt: "asc" },
   });
@@ -105,7 +120,27 @@ export async function sweepPaidPreviews(now = new Date()): Promise<number> {
       );
     }
   }
-  return handled + (await emailInvoices(now)) + (await sendReminders(now));
+  // The new billing documents: draws, stores and emails any a failure left behind. It runs whatever the switch
+  // says, because a document that exists must always be finished. A purchase that has a voucher keeps the new
+  // documents (its invoice, its book bill) even when the switch is turned off later.
+  try {
+    handled += await settleBillingDocuments(
+      now,
+      onlyOrderSessionIds &&
+        (
+          await prisma.billingDocument.findMany({
+            where: { orderSessionId: { in: onlyOrderSessionIds } },
+            select: { id: true },
+          })
+        ).map((doc) => doc.id)
+    );
+  } catch (err) {
+    logger.error({ err }, "Sweep could not finish the billing documents");
+  }
+  handled += (await emailInvoices(now)) + (await sendReminders(now));
+  // Razorpay's fee on the payments of the last 30 days that have none saved yet. Last, with its own time limit
+  // (never throws), so it can never delay an invoice, a mail or a reminder.
+  return handled + (await backfillRazorpayFees(now));
 }
 
 async function lapse(
@@ -115,7 +150,8 @@ async function lapse(
   now: Date
 ): Promise<boolean> {
   const settings = await getPaidPreviewSettings();
-  return prisma.$transaction(async (tx) => {
+  let invoiceId = null as string | null;
+  const done = await prisma.$transaction(async (tx) => {
     const { count } = await tx.paidPreview.updateMany({
       // The hold as it was read: a checkout resumed since then keeps the credit.
       where: {
@@ -134,6 +170,20 @@ async function lapse(
       },
     });
     if (count !== 1) return false;
+    // The new Tax Invoice, dated on the day the offer ended. A purchase made before the new documents has no
+    // Receipt Voucher: it keeps the old numbering and the old invoice below.
+    const invoice = await issueTaxInvoiceInTx(tx, { paidPreviewId: id });
+    if (invoice && "skipped" in invoice) {
+      logger.warn(
+        { paidPreviewId: id, refundSerial: invoice.refundSerial },
+        "Paid preview lapsed after its Refund Voucher, no invoice is made for the refunded fee"
+      );
+      return true;
+    }
+    if (invoice) {
+      invoiceId = invoice.created ? invoice.id : null;
+      return true;
+    }
     const { orderSession } = await tx.paidPreview.findUniqueOrThrow({
       where: { id },
       select: {
@@ -157,6 +207,9 @@ async function lapse(
     });
     return true;
   });
+  // Draws, stores and emails the invoice; never throws, and the next sweep finishes it if this is cut short.
+  if (invoiceId) await finishBillingDocument(invoiceId);
+  return done;
 }
 
 async function emailInvoices(now: Date): Promise<number> {
@@ -193,6 +246,7 @@ async function emailInvoices(now: Date): Promise<number> {
         invoiceNumber: row.invoiceNumber!,
         fee: row.fee,
         taxed: !!row.invoiceGstin,
+        validDays: row.validDays ?? PAID_PREVIEW_VALID_DAYS,
       });
       await sendEmail({
         to,
@@ -229,9 +283,10 @@ async function sendReminders(now: Date): Promise<number> {
       AND: [notDisputed],
       expiresAt: { gt: now },
       paidAt: {
-        lte: new Date(now.getTime() - PAID_PREVIEW_REMINDER_DAYS[0]! * DAY_MS),
+        lte: new Date(now.getTime() - DAY_MS),
       },
-      reminderDay: { lt: Math.max(...PAID_PREVIEW_REMINDER_DAYS) },
+      // The last reminder day depends on the purchase's own days, worked out for each row below.
+      reminderDay: { lt: MAX_PAID_PREVIEW_VALID_DAYS },
     },
     include: {
       orderSession: {
@@ -254,9 +309,10 @@ async function sendReminders(now: Date): Promise<number> {
     if (session.filesDeletedAt || session.photoDeletedAt) continue;
     if (session.order && session.order.status !== "CREATED") continue;
     const age = (now.getTime() - row.paidAt!.getTime()) / DAY_MS;
+    const validDays = row.validDays ?? PAID_PREVIEW_VALID_DAYS;
     const due = Math.max(
       0,
-      ...PAID_PREVIEW_REMINDER_DAYS.filter((d) => d <= age)
+      ...previewReminderDays(validDays).filter((d) => d <= age)
     );
     if (due <= row.reminderDay || age - due >= 2) continue;
     const to = recipient(session.notificationEmail, row.notificationEmail);
@@ -276,6 +332,7 @@ async function sendReminders(now: Date): Promise<number> {
         keptUntil: row.expiresAt!,
         stopUrl: links.stopUrl,
         day: due,
+        validDays,
         fee: row.fee,
         softcoverOff: row.softcoverAdjustment,
         hardcoverOff: row.hardcoverAdjustment,

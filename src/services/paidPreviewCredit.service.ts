@@ -15,6 +15,8 @@ import {
 } from "../config/paidPreview.js";
 import { DAY_MS } from "../config/reminders.js";
 import { OPEN_DISPUTE_STATUSES } from "../config/refunds.js";
+import { isGstBillingEnabled } from "./billing/billingFlag.js";
+import { endOfIstDay } from "./billing/fyLabel.js";
 
 type Owner = { id: string; userId: string | null; comicId: string };
 
@@ -33,14 +35,17 @@ export const notHeld = (now: Date): Prisma.PaidPreviewWhereInput => ({
 
 /**
  * Unexpired, or expired moments ago while this order held it: a payment window opened before the
- * expiry is still honoured.
+ * expiry is still honoured. With the new billing on, the offer ends at its valid till time and nothing
+ * after it is honoured (useCreditInTx refuses the same), so a buyer is never shown a discount the payment
+ * would then turn down.
  */
-function usableBy(
+async function usableBy(
   orderId: string | undefined,
-  now: Date
-): Prisma.PaidPreviewWhereInput {
+  now: Date,
+  db?: Prisma.TransactionClient
+): Promise<Prisma.PaidPreviewWhereInput> {
   const unexpired: Prisma.PaidPreviewWhereInput = { expiresAt: { gt: now } };
-  if (!orderId) return unexpired;
+  if (!orderId || (await isGstBillingEnabled(db))) return unexpired;
   const cutoff = reservationCutoff(now);
   return {
     OR: [
@@ -66,7 +71,7 @@ export async function findUsableCredit(
       userId: session.userId,
       comicId: session.comicId,
       status: "PAID",
-      AND: [notDisputed, usableBy(orderId, now)],
+      AND: [notDisputed, await usableBy(orderId, now)],
     },
     orderBy: { expiresAt: "asc" },
   });
@@ -265,7 +270,7 @@ export async function holdCreditInTx(
     where: {
       id: paidPreviewId,
       status: "PAID",
-      AND: [notDisputed, usableBy(orderId, now)],
+      AND: [notDisputed, await usableBy(orderId, now, tx)],
     },
     data: { heldOrderId: orderId, heldAt: now },
   });
@@ -278,15 +283,39 @@ export async function holdCreditInTx(
 
 /**
  * Called by the payment that flips the order to PAID. False when the credit the order was priced
- * with is gone: the caller cancels the order and refunds it in the same transaction.
+ * with is gone: the caller cancels the order and refunds it in the same transaction. With the new billing
+ * on, a payment made after the offer's valid till time does not get the credit (the fee is then invoiced
+ * instead, never both); `paidAt` is the time of the payment, so a late message does not cost an early payer.
  */
 export async function useCreditInTx(
   tx: Prisma.TransactionClient,
   paidPreviewId: string,
-  orderId: string
+  orderId: string,
+  paidAt?: Date
 ): Promise<boolean> {
+  const endsAfter: Prisma.PaidPreviewWhereInput = (await isGstBillingEnabled(tx))
+    ? { expiresAt: { gt: paidAt ?? new Date() } }
+    : {};
+  // An advance the team refunded with a Refund Voucher is gone, whatever the purchase still says.
+  const purchase = await tx.paidPreview.findUnique({
+    where: { id: paidPreviewId },
+    select: { receiptDocumentId: true },
+  });
+  if (
+    purchase?.receiptDocumentId &&
+    (await tx.billingDocument.findFirst({
+      where: {
+        docType: "RFV",
+        linkedDocumentId: purchase.receiptDocumentId,
+        status: "ISSUED",
+      },
+      select: { id: true },
+    }))
+  ) {
+    return false;
+  }
   const { count } = await tx.paidPreview.updateMany({
-    where: { id: paidPreviewId, status: "PAID", AND: [notDisputed] },
+    where: { id: paidPreviewId, status: "PAID", AND: [notDisputed, endsAfter] },
     data: { status: "APPLIED", heldOrderId: orderId, heldAt: new Date() },
   });
   return count === 1;
@@ -300,7 +329,16 @@ export async function returnUsedCreditInTx(
   tx: Prisma.TransactionClient,
   orderId: string
 ): Promise<void> {
-  const until = new Date(Date.now() + PAID_PREVIEW_VALID_DAYS * DAY_MS);
+  // The days this purchase was bought with (the default for one made before they were saved).
+  const held = await tx.paidPreview.findFirst({
+    where: { heldOrderId: orderId, status: "APPLIED" },
+    select: { validDays: true },
+  });
+  const days = new Date(
+    Date.now() + (held?.validDays ?? PAID_PREVIEW_VALID_DAYS) * DAY_MS
+  );
+  // With the new billing on a valid till time is the end of an India day, as for a new purchase.
+  const until = (await isGstBillingEnabled(tx)) ? endOfIstDay(days) : days;
   await tx.paidPreview.updateMany({
     where: {
       heldOrderId: orderId,

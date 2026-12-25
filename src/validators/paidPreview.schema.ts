@@ -1,7 +1,9 @@
 import { z } from "zod";
 import {
+  MAX_PAID_PREVIEW_VALID_DAYS,
   MAX_PREVIEW_PERCENT,
   MIN_PREVIEW_FEE,
+  MIN_PAID_PREVIEW_VALID_DAYS,
   MIN_PREVIEW_PERCENT,
 } from "../config/paidPreview.js";
 
@@ -84,6 +86,19 @@ export const paidPreviewSettingsSchema = z
         MAX_PREVIEW_PERCENT,
         `The preview percent can be at most ${MAX_PREVIEW_PERCENT}`
       ),
+    // Left out means unchanged.
+    validDays: z
+      .number()
+      .int("The days must be a whole number")
+      .min(
+        MIN_PAID_PREVIEW_VALID_DAYS,
+        `The days must be at least ${MIN_PAID_PREVIEW_VALID_DAYS}`
+      )
+      .max(
+        MAX_PAID_PREVIEW_VALID_DAYS,
+        `The days can be at most ${MAX_PAID_PREVIEW_VALID_DAYS}`
+      )
+      .optional(),
     heading: text("The heading", 200),
     description: text("The description", 2000),
     buttonLabel: text("The button label", 100),
@@ -160,3 +175,8 @@ export const taxReportQuerySchema = z
       MAX_TAX_REPORT_DAYS * 86_400_000,
     `Choose at most ${MAX_TAX_REPORT_DAYS} days at a time`
   );
+
+/** The body of the checkout. The state is needed once the new billing is on; the service checks it then. */
+export const paidPreviewCheckoutBodySchema = z.object({
+  stateCode: z.string().trim().max(10).optional(),
+});

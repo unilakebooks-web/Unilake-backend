@@ -292,7 +292,18 @@ function previewRecordsSql(
               AND o.status::text IN (${Prisma.join(REVENUE_STATUSES)})
               AND o."refundedAmount" < o.amount
             THEN 'used' ELSE 'held' END
-          WHEN 'LAPSED' THEN 'taxable'
+          WHEN 'LAPSED' THEN
+            -- A fee given back by a Refund Voucher before the lapse is not a kept, taxable fee.
+            -- Two separate lookups, compared as the enum type, so each can use its unique index.
+            CASE WHEN EXISTS (
+              SELECT 1 FROM billing_documents rfv
+              WHERE rfv."docType" = 'RFV'::"BillingDocType" AND rfv.status = 'ISSUED'::"BillingDocStatus"
+                AND rfv."paidPreviewId" = p.id
+            ) OR EXISTS (
+              SELECT 1 FROM billing_documents rfv
+              WHERE rfv."docType" = 'RFV'::"BillingDocType" AND rfv.status = 'ISSUED'::"BillingDocStatus"
+                AND rfv."linkedDocumentId" = p."receiptDocumentId"
+            ) THEN 'refundPending' ELSE 'taxable' END
           ELSE CASE WHEN p."disputeStatus" = 'lost' THEN 'lostDispute' ELSE 'refundPending' END
         END AS bucket,
         CASE p.status::text
@@ -445,6 +456,19 @@ export async function listPaidPreviewRecords(
     where: { id: { in: previews.map((p) => p.userId) } },
     select: { id: true, name: true, email: true },
   });
+  // A lapsed fee in the new numbering has its Tax Invoice among the billing documents, and that is what it shows.
+  const invoices = await prisma.billingDocument.findMany({
+    where: { docType: "INV", status: "ISSUED", paidPreviewId: { in: previewIds } },
+    select: {
+      paidPreviewId: true,
+      serial: true,
+      taxableValue: true,
+      cgst: true,
+      sgst: true,
+      igst: true,
+    },
+  });
+  const invoiceByPreview = new Map(invoices.map((i) => [i.paidPreviewId, i]));
   const userById = new Map(users.map((u) => [u.id, u]));
   const previewById = new Map(previews.map((p) => [p.id, p]));
   const refundById = new Map(refunds.map((r) => [r.id, r]));
@@ -455,7 +479,16 @@ export async function listPaidPreviewRecords(
     if (!preview) return [];
     const user = userById.get(preview.userId);
     const refund = row.refundId ? refundById.get(row.refundId) : undefined;
-    const lapsedTax = row.bucket === "taxable" ? taxOfLapsedFee(preview) : null;
+    const invoice = invoiceByPreview.get(preview.id);
+    const lapsedTax =
+      row.bucket !== "taxable"
+        ? null
+        : invoice
+          ? {
+              taxable: invoice.taxableValue,
+              gst: invoice.cgst.plus(invoice.sgst).plus(invoice.igst),
+            }
+          : taxOfLapsedFee(preview);
     return [
       {
         id: row.refundId ?? preview.id,
@@ -474,7 +507,7 @@ export async function listPaidPreviewRecords(
         amount: money(row.amount),
         status: preview.status,
         expiresAt: preview.expiresAt,
-        invoiceNumber: preview.invoiceNumber,
+        invoiceNumber: invoice?.serial ?? preview.invoiceNumber,
         ...(lapsedTax && {
           taxableValue: money(lapsedTax.taxable),
           gst: money(lapsedTax.gst),

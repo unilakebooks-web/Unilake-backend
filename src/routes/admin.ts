@@ -325,6 +325,19 @@ import { getFunnelPagesHandler } from "../controllers/funnelPages.controller.js"
 import { getReaderStopsHandler } from "../controllers/readerStats.controller.js";
 import { listRevenueRecordsHandler } from "../controllers/revenueRecords.controller.js";
 import {
+  cancelBillingDocumentHandler,
+  downloadAdminBillingDocumentHandler,
+  issueCreditNoteHandler,
+  issueRefundVoucherHandler,
+  listAdminBillingDocumentsHandler,
+  listOrderBillingDocumentsHandler,
+} from "../controllers/billingDocument.controller.js";
+import {
+  downloadGstPackHandler,
+  getGstSummaryHandler,
+} from "../controllers/gstReports.controller.js";
+import { cancelBillingDocumentSchema, refundDocumentSchema } from "../validators/billingDocument.schema.js";
+import {
   listAdminUsersHandler,
   updateUserRoleHandler,
 } from "../controllers/user.controller.js";
@@ -972,6 +985,16 @@ router.get("/data-requests/:id/preview", previewDataRequestHandler);
 router.get("/data-requests/:id/export", exportDataRequestHandler);
 router.post("/data-requests/:id/run", validateBody(runErasureSchema), runDataRequestHandler);
 router.post("/data-requests/:id/refuse", validateBody(refuseDataRequestSchema), refuseDataRequestHandler);
+
+// GST billing documents and the monthly GST figures: Master only (not in the sub-admin list).
+router.get("/billing-documents", listAdminBillingDocumentsHandler); // list and search
+router.get("/billing-documents/:id/download", downloadAdminBillingDocumentHandler); // the stored PDF
+router.post("/billing-documents/:id/cancel", validateBody(cancelBillingDocumentSchema), cancelBillingDocumentHandler); // never deletes; keeps the serial
+router.post("/billing-documents/:id/credit-note", validateBody(refundDocumentSchema), issueCreditNoteHandler); // by hand, against a Bill of Supply; moves no money
+router.post("/billing-documents/:id/refund-voucher", validateBody(refundDocumentSchema), issueRefundVoucherHandler); // by hand, against a Receipt Voucher; moves no money
+router.get("/orders/:orderId/billing-documents", listOrderBillingDocumentsHandler); // the documents of one order and of its paid preview
+router.get("/stats/gst-summary", getGstSummaryHandler); // the four cards and the self check for one month
+router.get("/gst-pack", downloadGstPackHandler); // the monthly .xlsx for the accountant
 
 // book reviews by buyers: Master only (not in the sub-admin list).
 router.get("/book-reviews", listBookReviewsHandler);

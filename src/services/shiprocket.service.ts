@@ -1,4 +1,5 @@
 import { declaredValue } from "../utils/paidPreview.js";
+import { stateForShiprocket } from "../config/gstStates.js";
 import { prisma } from "../lib/prisma.js";
 import { logger } from "../lib/logger.js";
 import { AppError, NotFoundError, ConflictError } from "../utils/errors.js";
@@ -230,7 +231,7 @@ export async function createShipmentForSession(
       address2: order.shippingLine2 ?? undefined,
       city: order.shippingCity!,
       pincode: order.shippingZip!,
-      state: order.shippingState!,
+      state: stateForShiprocket(order.shippingState!),
       country: order.shippingCountry!,
       email: order.notificationEmail ?? session.notificationEmail ?? "",
       phone: order.shippingPhone!,
@@ -654,7 +655,7 @@ export async function pushDimensionsAssignAwbAndSchedulePickup(
       address2: order.shippingLine2 ?? undefined,
       city: order.shippingCity!,
       pincode: order.shippingZip!,
-      state: order.shippingState!,
+      state: stateForShiprocket(order.shippingState!),
       country: order.shippingCountry!,
       email:
         order.notificationEmail ?? order.orderSession.notificationEmail ?? "",

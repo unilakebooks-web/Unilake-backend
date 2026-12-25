@@ -86,6 +86,9 @@ vi.mock("../../src/lib/razorpay.js", () => ({
   razorpay: {},
 }));
 vi.mock("../../src/services/refundEvents.service.js", () => eventsMock);
+vi.mock("../../src/services/billing/billingFlag.js", () => ({
+  isGstBillingEnabled: vi.fn(async () => false),
+}));
 
 import { syncOrderAddress } from "../../src/services/orderAddress.service.js";
 import {

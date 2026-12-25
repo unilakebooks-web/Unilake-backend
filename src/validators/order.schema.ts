@@ -6,6 +6,10 @@ import {
   MIN_WEIGHT_KG,
   MAX_WEIGHT_KG,
 } from "../config/shipping.js";
+import {
+  SHIPROCKET_STATE_MAX_LENGTH,
+  stateForShiprocket,
+} from "../config/gstStates.js";
 
 // Query params for GET /api/admin/orders
 // Sort is deliberately narrow - only createdAt / updatedAt. See DECISIONS.md
@@ -114,7 +118,13 @@ export const editOrderAddressBodySchema = z.object({
     .regex(ENGLISH_TEXT, "Shiprocket cannot take non-English letters or emoji in the address: write it in English letters")
     .optional(),
   city: z.string().trim().min(1, "City is required").max(40, "At most 40 characters (Shiprocket's limit)"),
-  state: z.string().trim().min(1, "State is required").max(30, "At most 30 characters (Shiprocket's limit)"),
+  // The 34 character spelling of state 26 is saved in its short form, so the picker's value is accepted.
+  state: z
+    .string()
+    .trim()
+    .min(1, "State is required")
+    .transform(stateForShiprocket)
+    .pipe(z.string().max(SHIPROCKET_STATE_MAX_LENGTH, "At most 30 characters (Shiprocket's limit)")),
   zip: z.string().trim().regex(/^[1-9]\d{3,9}$/, "Pincode must be 4 to 10 digits, numbers only, not starting with 0"),
   phone: z.string().trim().regex(/^\d{7,15}$/, "Phone must be 7 to 15 digits, numbers only"),
   // The newest change the form was filled in from (0 when there was none). A save made on

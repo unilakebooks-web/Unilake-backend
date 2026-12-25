@@ -178,6 +178,22 @@ describe("updateOrderSession lock", () => {
     });
   });
 
+  describe("state 26", () => {
+    it("is saved in the short spelling the courier accepts, and any other state as typed", async () => {
+      arrange("PREVIEW_READY");
+      await updateOrderSession("s1", {
+        shippingState: "Dadra and Nagar Haveli and Daman and Diu",
+      });
+      expect(
+        prismaMock.orderSession.updateMany.mock.calls[0]![0].data.shippingState
+      ).toBe("Dadra and Nagar Haveli");
+      await updateOrderSession("s1", { shippingState: "Karnataka" });
+      expect(
+        prismaMock.orderSession.updateMany.mock.calls[1]![0].data.shippingState
+      ).toBe("Karnataka");
+    });
+  });
+
   describe("AWAITING_PAYMENT", () => {
     it("still accepts notificationEmail alone", async () => {
       arrange("AWAITING_PAYMENT");

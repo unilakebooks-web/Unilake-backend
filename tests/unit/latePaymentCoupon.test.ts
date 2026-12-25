@@ -58,6 +58,15 @@ vi.mock("../../src/services/shiprocket.service.js", () => ({}));
 vi.mock("../../src/services/teamMail.service.js", () => ({
   notifyTeamNewOrder: mocks.teamMail,
 }));
+vi.mock("../../src/services/billing/billingFlag.js", () => ({
+  isGstBillingEnabled: vi.fn(async () => false),
+}));
+vi.mock("../../src/services/billing/billOfSupplyDocument.service.js", () => ({
+  issueBillOfSupplyInTx: vi.fn(async () => null),
+}));
+vi.mock("../../src/services/billing/billingDocument.service.js", () => ({
+  finishBillingDocument: vi.fn(),
+}));
 vi.mock("../../src/services/billOfSupply.service.js", () => ({
   assignBillNumber: mocks.assignBillNumber,
 }));

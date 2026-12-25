@@ -12,6 +12,7 @@ import {
 } from "../config/teamMail.js";
 import { istDayStart, istHour } from "../utils/reminderTime.js";
 import { sendTeamEmail } from "./notification.service.js";
+import { countOrdersBilledTheOldWay } from "./billing/billingFlag.js";
 import { countOrdersNeedingAttention } from "./orderAttention.service.js";
 import {
   countRefundAttention,
@@ -206,6 +207,7 @@ export async function sendDailyTeamSummary(
       refunds,
       failedPages,
       reviewsWaiting,
+      billedTheOldWay,
     ] = await Promise.all([
       prisma.order.count({
         where: {
@@ -232,6 +234,8 @@ export async function sendDailyTeamSummary(
       }),
       // Book reviews wait for an admin's approval and are shown nowhere until then.
       prisma.bookReview.count({ where: { status: "PENDING" } }),
+      // Orders whose new bill failed and was undone while the payment was kept; settled by hand.
+      countOrdersBilledTheOldWay().catch(() => 0),
     ]);
     figures = [
       paidYesterday,
@@ -242,6 +246,7 @@ export async function sendDailyTeamSummary(
       ...REFUND_ATTENTION_KEYS.map((key) => refunds[key]),
       failedPages,
       reviewsWaiting,
+      billedTheOldWay,
     ];
   } catch (err) {
     // Nothing was sent: give the day back so the next run tries again.
@@ -264,12 +269,16 @@ export async function sendDailyTeamSummary(
     "Open payment disputes",
     "Pages that failed in the last 24 hours",
     "Book reviews waiting for approval",
+    "Orders paid with the new billing on but billed the old way",
   ];
   return sendToTeam(
     "summary",
     now,
     "Daily summary",
-    labels.map((label, i): [string, string] => [label, String(figures[i])]),
+    // The last line is there only when it is not zero.
+    labels
+      .map((label, i): [string, string] => [label, String(figures[i])])
+      .filter((_, i) => i < labels.length - 1 || figures[i] !== 0),
     "/admin/overview",
     "Open the admin overview"
   );

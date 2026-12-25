@@ -190,6 +190,28 @@ describe("editOrderAddressBodySchema", () => {
     ).toBe(true);
   });
 
+  it("accepts the picker's 34 character spelling of state 26 and saves it in a short one", () => {
+    for (const state of [
+      "Dadra & Nagar Haveli & Daman & Diu",
+      "Dadra and Nagar Haveli and Daman and Diu",
+    ]) {
+      const r = editOrderAddressBodySchema.safeParse({ ...GOOD, state });
+      expect(r.success).toBe(true);
+      expect(r.data!.state).toBe("Dadra and Nagar Haveli");
+    }
+  });
+
+  it("still refuses any other state text over 30 characters", () => {
+    const r = editOrderAddressBodySchema.safeParse({
+      ...GOOD,
+      state: "Dadra & Nagar Haveli & Daman & Diu Extra",
+    });
+    expect(r.success).toBe(false);
+    expect(r.error!.issues[0]!.message).toBe(
+      "At most 30 characters (Shiprocket's limit)"
+    );
+  });
+
   it("needs expectedSeq, a whole number from 0", () => {
     const { expectedSeq: _e, ...without } = GOOD;
     expect(editOrderAddressBodySchema.safeParse(without).success).toBe(false);

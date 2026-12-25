@@ -136,10 +136,10 @@ const invoice = (changes: Record<string, unknown> = {}) =>
   }) as never;
 
 describe("preview fee invoice", () => {
-  it("starts from the seller's GSTIN, SAC 998439 and 18 percent", () => {
+  it("starts from the seller's GSTIN, SAC 998391 and 18 percent", () => {
     expect(DEFAULT_PAID_PREVIEW_SETTINGS).toMatchObject({
       gstin: SELLER_GSTIN,
-      sacCode: "998439",
+      sacCode: "998391",
       gstRatePercent: "18",
     });
   });

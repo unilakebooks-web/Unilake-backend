@@ -19,6 +19,10 @@ import {
 } from "./notification.service.js";
 import { notifyTeamNewOrder } from "./teamMail.service.js";
 import { assignBillNumber } from "./billOfSupply.service.js";
+import { issueBillOfSupplyInTx } from "./billing/billOfSupplyDocument.service.js";
+import { finishBillingDocument } from "./billing/billingDocument.service.js";
+import { isGstBillingEnabled } from "./billing/billingFlag.js";
+import { runBillingStepInTx } from "./billing/billingSavepoint.js";
 import { switchOffUsedUpCouponOfOrder } from "./coupon.service.js";
 import {
   findOrderBySupersededRazorpayOrderId,
@@ -379,6 +383,16 @@ export async function applyCapturedPayment(
   let couponRefundId: string | undefined;
   // Another caller cancelled the order since it was looked up.
   let cancelledMeanwhile = false;
+  // The Bill of Supply made in the transaction when the new billing is on, drawn and sent after the commit.
+  let billDocumentId: string | undefined;
+  // Read before the transaction opens: with the new billing on the numbered bill adds queries and a counter lock,
+  // so the transaction gets the longer limits, and the bill is made in a savepoint (see below).
+  // If the read fails the payment must still be recorded: the answer then is "on", which only means the longer
+  // limits and a savepoint, and the read inside the transaction decides what is made.
+  const gstBilling = await isGstBillingEnabled().catch((err) => {
+    logger.warn({ err, orderId: order.id }, "Could not read the billing switch, taking it as on for the limits");
+    return true;
+  });
   await prisma.$transaction(async (tx) => {
     const { count: orderFlipped } = await tx.order.updateMany({
       where: { id: order.id, status: "CREATED", razorpayOrderId },
@@ -414,7 +428,7 @@ export async function applyCapturedPayment(
     // A coupon reserved for this order becomes redeemed with the payment, in the
     // same transaction. Orders without a coupon do nothing here.
     if (orderFlipped === 1 && order.paidPreviewId) {
-      creditRefused = !(await useCreditInTx(tx, order.paidPreviewId, order.id));
+      creditRefused = !(await useCreditInTx(tx, order.paidPreviewId, order.id, paidAt));
     }
     if (orderFlipped === 1) {
       if (creditRefused) await releaseCouponInTx(tx, order.id, "paid with a preview credit that had gone");
@@ -436,8 +450,17 @@ export async function applyCapturedPayment(
     // actually flipped the order, so a redelivered webhook never takes a
     // second number. In this transaction so a rollback takes none. A refused
     // payment is no sale and gets none.
+    // With the new billing switched on the bill is a numbered document of its own, and the old number is not taken.
+    // A failure of the new document never stops the payment being recorded: it is undone alone, logged, and the
+    // order takes the old bill number.
     if (orderFlipped === 1 && order.currency === "INR" && !refused) {
-      await assignBillNumber(tx, order.id, new Date());
+      const billDocument = gstBilling || order.paidPreviewId
+        ? await runBillingStepInTx(tx, { orderId: order.id, razorpayPaymentId }, () =>
+            issueBillOfSupplyInTx(tx, order.id, paidAt ?? new Date(), order.paidPreviewId)
+          )
+        : await issueBillOfSupplyInTx(tx, order.id, paidAt ?? new Date(), order.paidPreviewId);
+      if (billDocument) billDocumentId = billDocument.id;
+      else await assignBillNumber(tx, order.id, new Date());
     }
 
     await tx.orderSession.updateMany({
@@ -460,7 +483,7 @@ export async function applyCapturedPayment(
         paidAfterDeletionFirst = flagged === 1;
       }
     }
-  }, order.couponCode || order.paidPreviewId ? COUPON_TRANSACTION_OPTIONS : undefined).catch(async (error) => {
+  }, order.couponCode || order.paidPreviewId || gstBilling ? COUPON_TRANSACTION_OPTIONS : undefined).catch(async (error) => {
     // The idempotency row was stored before processing. If the status change
     // failed, remove it so Razorpay's retry is processed instead of skipped as a
     // duplicate (the order would otherwise stay unpaid after the customer paid).
@@ -473,6 +496,10 @@ export async function applyCapturedPayment(
       });
     throw error;
   });
+
+  // The payment is safe from here: draw, store and email the new Bill of Supply. Never throws, and the sweep
+  // finishes it if this is lost.
+  if (billDocumentId) void finishBillingDocument(billDocumentId);
 
   if (repricedMeanwhile) {
     logger.warn(

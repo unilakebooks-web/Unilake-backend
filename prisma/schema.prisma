@@ -1971,6 +1971,9 @@ model PaidPreviewSetting {
   gstRatePercent      Decimal? @db.Decimal(5, 2)
   updatedAt           DateTime @updatedAt
 
+  // How many days a paid preview stays usable after payment. Copied onto each purchase as its expiry.
+  validDays Int @default(30)
+
   @@map("paid_preview_settings")
 }
 
@@ -2023,6 +2026,19 @@ model PaidPreview {
   buyerName        String?
   buyerState       String?
   invoiceEmailedAt DateTime?
+
+  // What the buyer was promised for tax, copied at payment so a later settings change cannot alter the
+  // documents of an open purchase. The rate is in basis points (1800 = 18%). receiptDocumentId is the
+  // Receipt Voucher in billing_documents (no foreign key: tax records must outlive any clean-up here).
+  placeOfSupplyState     String?
+  placeOfSupplyStateCode String?
+  snapSacCode            String?
+  snapGstRateBps         Int?
+  snapGstin              String?
+  receiptDocumentId      String?
+  // How many days this purchase stays usable, copied from the settings at checkout like the fee. Empty on
+  // purchases made before it existed: the default applies.
+  validDays Int?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -2081,6 +2097,118 @@ model ReaderPageView {
 
   @@id([comicId, pageNumber, day])
   @@map("reader_page_views")
+}
+
+// ============================================================
+// GST BILLING DOCUMENTS
+// ============================================================
+
+// The five kinds of tax document. Each is its own numbering series: BOS Bill of Supply, RV Receipt Voucher
+// (paid preview paid), INV Tax Invoice (paid preview lapsed), RFV Refund Voucher, CN Credit Note.
+enum BillingDocType {
+  BOS
+  RV
+  INV
+  RFV
+  CN
+}
+
+enum BillingDocStatus {
+  ISSUED
+  CANCELLED // a voided document keeps its serial and its row; it is never deleted or reused
+}
+
+// Running serial per series and Indian financial year (financialYear is the calendar year the FY starts
+// in: 2026 = FY 2026-27). Advanced with one atomic upsert inside the transaction that inserts the document,
+// so two documents never share a number and a rolled-back one never burns a number.
+model DocumentCounter {
+  series        BillingDocType
+  financialYear Int
+  lastSeq       Int
+  updatedAt     DateTime       @updatedAt
+
+  @@id([series, financialYear])
+  @@map("document_counters")
+}
+
+// One row per issued tax document, with every number a GST return needs as a plain column. Rows are never
+// deleted and their serial and amounts never change (a database trigger enforces it). orderId, paidPreviewId
+// and orderSessionId carry no foreign key on purpose, so nothing that cleans up orders can remove a tax record.
+model BillingDocument {
+  id            String           @id @default(uuid())
+  docType       BillingDocType
+  serial        String           @unique
+  financialYear Int
+  seq           Int
+  status        BillingDocStatus @default(ISSUED)
+
+  issueDate    DateTime // the exact moment of issue
+  issueDateIst DateTime @db.Date // the same moment as an India calendar date; GST returns filter on this
+
+  linkedDocumentId String?
+  linkedDocument   BillingDocument?  @relation("BillingDocumentLink", fields: [linkedDocumentId], references: [id], onDelete: Restrict)
+  linkedFrom       BillingDocument[] @relation("BillingDocumentLink")
+
+  orderId           String?
+  paidPreviewId     String?
+  orderSessionId    String?
+  razorpayPaymentId String?
+  razorpayRefundId  String?
+
+  customerName String
+  contact      String
+  stateName    String
+  stateCode    String
+  buyerGstin   String? // optional, for a business buyer
+  hsnSac       String
+
+  basePrice       Decimal @db.Decimal(12, 2)
+  discount        Decimal @default(0) @db.Decimal(12, 2)
+  advanceAdjusted Decimal @default(0) @db.Decimal(12, 2)
+  balancePaid     Decimal @default(0) @db.Decimal(12, 2)
+  taxableValue    Decimal @default(0) @db.Decimal(12, 2)
+  cgst            Decimal @default(0) @db.Decimal(12, 2)
+  sgst            Decimal @default(0) @db.Decimal(12, 2)
+  igst            Decimal @default(0) @db.Decimal(12, 2)
+  roundOff        Decimal @default(0) @db.Decimal(12, 2)
+  grandTotal      Decimal @db.Decimal(12, 2)
+
+  // Razorpay's fee and the GST on it, kept for the cash reconciliation. Filled in when known, so these two may
+  // change after issue.
+  razorpayFee    Decimal? @db.Decimal(12, 2)
+  razorpayFeeGst Decimal? @db.Decimal(12, 2)
+
+  pdfKey      String?
+  pdfFilename String?
+  pdfSha256   String?
+  emailedAt   DateTime?
+
+  // Everything the PDF prints, frozen when the document is issued, so the file can be drawn again at any time
+  // and always comes out the same whatever changes in the settings or the customer's details later.
+  pdfInput Json?
+
+  createdAt DateTime @default(now())
+
+  @@unique([docType, financialYear, seq])
+  @@unique([docType, orderId])
+  @@unique([docType, paidPreviewId])
+  @@unique([docType, razorpayPaymentId])
+  @@unique([docType, linkedDocumentId])
+  @@index([issueDateIst])
+  @@index([docType, status, issueDateIst])
+  @@map("billing_documents")
+}
+
+// Why and by whom a billing document was cancelled. One row per cancelled document, written in the same
+// transaction that flips the document's status. No foreign key on purpose (like the other links of a tax
+// record), so the row stays as long as the document does.
+model BillingDocumentCancellation {
+  documentId    String   @id
+  reason        String
+  cancelledById String? // admin user id
+  cancelledAt   DateTime @default(now())
+
+  @@map("billing_document_cancellations")
 }
 
 enum BookReviewStatus {

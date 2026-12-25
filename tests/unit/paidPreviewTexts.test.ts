@@ -19,7 +19,11 @@ import {
   ALLOWED_PLACEHOLDERS,
   paidPreviewSettingsSchema,
 } from "../../src/validators/paidPreview.schema.js";
-import { DEFAULT_PAID_PREVIEW_SETTINGS } from "../../src/config/paidPreview.js";
+import {
+  DEFAULT_PAID_PREVIEW_SETTINGS,
+  previewReminderDays,
+} from "../../src/config/paidPreview.js";
+import { LAPSED_FEE_SAC_CODE } from "../../src/config/billing.js";
 import { SELLER_GSTIN } from "../../src/config/seller.js";
 import { previewPlaceOfSupply } from "../../src/services/billOfSupply.service.js";
 import {
@@ -164,6 +168,68 @@ describe("paid preview emails", () => {
     });
     expect(receipt.subject).toBe("Your receipt for the preview fee");
     expect(receipt.html).toContain("receipt for the preview fee");
+  });
+
+  it("works the reminder days from the days of the purchase", () => {
+    expect(previewReminderDays(30)).toEqual([1, 7, 25]);
+    expect(previewReminderDays(45)).toEqual([1, 7, 40]);
+    expect(previewReminderDays(90)).toEqual([1, 7, 85]);
+    expect(previewReminderDays(10)).toEqual([1, 5]);
+    expect(previewReminderDays(7)).toEqual([1, 2]);
+    expect(previewReminderDays(6)).toEqual([1]);
+    expect(previewReminderDays(1)).toEqual([1]);
+    for (let days = 1; days <= 90; days++) {
+      const list = previewReminderDays(days);
+      expect(list[0]).toBe(1);
+      expect([...list].sort((a, b) => a - b)).toEqual(list);
+      expect(new Set(list).size).toBe(list.length);
+      // Every reminder falls before the credit ends, or is the one on day 1 of a very short offer.
+      for (const d of list) expect(d === 1 || d < days).toBe(true);
+    }
+  });
+
+  it("counts the days left and finds the last reminder from the days of the purchase", () => {
+    const mails = [1, 7, 40].map((day) =>
+      renderPreviewReminderEmail({ ...args, day, validDays: 45 })
+    );
+    expect(mails.map((m) => m.subject)).toEqual([
+      "Aarav's book: your ₹49 preview fee comes off the price",
+      "38 days left to use your ₹49 preview fee",
+      "Only 5 days left to use your ₹49 preview fee",
+    ]);
+    expect(mails[0]!.html).toContain("44 days left");
+    expect(mails[2]!.html).toContain("last reminder");
+    // Day 7 of a 45 day offer is not the last one, and day 25 of a 30 day offer still is.
+    expect(mails[1]!.html).not.toContain("last reminder");
+    expect(
+      renderPreviewReminderEmail({ ...args, day: 25 }).html
+    ).toContain("last reminder");
+  });
+
+  it("names the days of the purchase in the lapsed invoice email", () => {
+    const mail = renderPreviewInvoiceEmail({
+      childName: "Aarav",
+      invoiceNumber: "PRV-26-00003",
+      fee: D(49),
+      taxed: true,
+      validDays: 45,
+    });
+    expect(mail.html).toContain("not bought within 45 days");
+    expect(mail.html).not.toContain("30 days");
+  });
+
+  it("starts from the fixed invoice code and a text that says paid preview, not booking", () => {
+    const d = DEFAULT_PAID_PREVIEW_SETTINGS;
+    expect(d.sacCode).toBe(LAPSED_FEE_SAC_CODE);
+    expect(d.sacCode).toBe("998391");
+    expect(d.termsText).toContain("paid preview");
+    expect(d.termsText).toContain("tax invoice");
+    expect(d.termsText).toContain("GST included");
+    expect(d.termsText).not.toMatch(/booking|deposit/i);
+    // Every placeholder in it is one the settings form accepts.
+    const used = [...d.termsText.matchAll(/\{(\w+)\}/g)].map((m) => m[1]);
+    for (const name of used) expect(ALLOWED_PLACEHOLDERS).toContain(name);
+    expect(paidPreviewSettingsSchema.safeParse({ ...base, termsText: d.termsText }).success).toBe(true);
   });
 
   it("uses the rupee sign in the starting wording", () => {
