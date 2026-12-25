@@ -13,8 +13,19 @@ import {
   ConflictError,
   ForbiddenError,
   NotFoundError,
+  ValidationError,
 } from "../utils/errors.js";
 import { SAMPLE_REFUSAL_MESSAGE } from "../config/sample.js";
+import {
+  LAPSED_FEE_GST_RATE_BPS,
+  LAPSED_FEE_SAC_CODE,
+} from "../config/billing.js";
+import { SELLER_GSTIN } from "../config/seller.js";
+import { gstStateByCode } from "../config/gstStates.js";
+import { isGstBillingEnabled } from "./billing/billingFlag.js";
+import { issueReceiptVoucherInTx } from "./billing/previewDocuments.service.js";
+import { finishBillingDocument } from "./billing/billingDocument.service.js";
+import { endOfIstDay } from "./billing/fyLabel.js";
 import {
   DEFAULT_PAID_PREVIEW_SETTINGS,
   PAID_PREVIEW_COUNTRY,
@@ -122,10 +133,10 @@ const moneySettings = (s: Settings) => ({
 export async function getPublicPaidPreviewSettings() {
   const s = await getPaidPreviewSettings();
   const fill = (text: string) =>
-    fillPlaceholders(text, { ...s, days: PAID_PREVIEW_VALID_DAYS });
+    fillPlaceholders(text, { ...s, days: s.validDays });
   return {
     ...moneySettings(s),
-    validDays: PAID_PREVIEW_VALID_DAYS,
+    validDays: s.validDays,
     heading: fill(s.heading),
     description: fill(s.description),
     buttonLabel: fill(s.buttonLabel),
@@ -135,6 +146,7 @@ export async function getPublicPaidPreviewSettings() {
 
 const adminView = (s: Settings) => ({
   ...moneySettings(s),
+  validDays: s.validDays,
   heading: s.heading,
   description: s.description,
   buttonLabel: s.buttonLabel,
@@ -168,20 +180,36 @@ export async function updatePaidPreviewSettings(
 
 // -- Buying -------------------------------------------------------------------
 
-export async function checkoutPaidPreview(sessionId: string, userId: string) {
+export async function checkoutPaidPreview(
+  sessionId: string,
+  userId: string,
+  stateCode?: string
+) {
   // One at a time per book, so a double click makes one Razorpay order.
   const release = await acquireSlot(`paid-preview:${sessionId}`);
   try {
-    return await startCheckout(sessionId, userId);
+    return await startCheckout(sessionId, userId, stateCode);
   } finally {
     release();
   }
 }
 
-async function startCheckout(sessionId: string, userId: string) {
+async function startCheckout(
+  sessionId: string,
+  userId: string,
+  stateCode?: string
+) {
   const settings = await getPaidPreviewSettings();
   if (!settings.enabled)
     throw new ConflictError("The paid preview is not available right now.");
+  // With the new billing on, the state the book is bought in decides the tax of the documents, so it is
+  // always asked for and never guessed. With it off nothing is asked and nothing changes.
+  const place = (await isGstBillingEnabled())
+    ? gstStateByCode(stateCode ?? "")
+    : undefined;
+  if (place === null) {
+    throw new ValidationError("Choose your state to continue.");
+  }
 
   let session = await loadForCheckout(sessionId);
   if (session.isSample) throw new ConflictError(SAMPLE_REFUSAL_MESSAGE);
@@ -302,6 +330,15 @@ async function startCheckout(sessionId: string, userId: string) {
     pageIds,
     razorpayOrderId,
     notificationEmail: session.notificationEmail,
+    validDays: settings.validDays,
+    // What the new documents will print, copied now like the fee so a later change cannot alter them.
+    ...(place && {
+      placeOfSupplyState: place.name,
+      placeOfSupplyStateCode: place.code,
+      snapSacCode: LAPSED_FEE_SAC_CODE,
+      snapGstRateBps: LAPSED_FEE_GST_RATE_BPS,
+      snapGstin: settings.gstin ?? SELLER_GSTIN,
+    }),
   };
   if (!existing) {
     await prisma.paidPreview.create({
@@ -685,9 +722,13 @@ export async function applyPreviewPayment(
     return;
   }
 
-  const expiresAt = new Date(
-    paidAt.getTime() + PAID_PREVIEW_VALID_DAYS * DAY_MS
+  // With the new billing on, "valid till" is a whole India day: the last valid moment is 23:59:59 that evening.
+  const gstBilling = await isGstBillingEnabled();
+  const validUntil = new Date(
+    paidAt.getTime() + (preview.validDays ?? PAID_PREVIEW_VALID_DAYS) * DAY_MS
   );
+  const expiresAt = gstBilling ? endOfIstDay(validUntil) : validUntil;
+  let receiptId = null as string | null;
   const applied = await prisma.$transaction(async (tx) => {
     const { count } = await tx.paidPreview.updateMany({
       where: { id: paidPreviewId, status: "PENDING", razorpayOrderId },
@@ -704,6 +745,16 @@ export async function applyPreviewPayment(
       where: { id: session.id, status: "FAILED", order: { is: null } },
       data: { status: "PREVIEW_READY" },
     });
+    // The Receipt Voucher is made here, so it exists exactly when the payment is recorded and never twice.
+    if (gstBilling) {
+      const receipt = await issueReceiptVoucherInTx(tx, {
+        paidPreviewId,
+        razorpayPaymentId,
+        paidAt,
+        expiresAt,
+      });
+      receiptId = receipt?.created ? receipt.id : null;
+    }
     return true;
   });
   // Another call changed the purchase meanwhile: look at it again as it is now.
@@ -727,6 +778,8 @@ export async function applyPreviewPayment(
       "notifyPreviewFeeReceived failed (swallowed)"
     );
   });
+  // Draws, stores and emails the voucher; never throws, and the sweep finishes it if this is cut short.
+  if (receiptId) void finishBillingDocument(receiptId);
   await queuePreviewPages(preview);
 }
 

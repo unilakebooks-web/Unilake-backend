@@ -3,6 +3,19 @@
 // as before, and the courier token is compared in constant time.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+// The new billing documents are off in these tests (the cut-over switch is off): nothing of them runs.
+vi.mock("../../src/services/billing/billingFlag.js", () => ({
+  isGstBillingEnabled: async () => false,
+}));
+vi.mock("../../src/services/billing/billingDocument.service.js", () => ({
+  finishBillingDocument: vi.fn(),
+  settleBillingDocuments: vi.fn(),
+}));
+vi.mock("../../src/services/billing/previewDocuments.service.js", () => ({
+  issueReceiptVoucherInTx: vi.fn(),
+  issueTaxInvoiceInTx: vi.fn(),
+}));
+
 const prismaMock = vi.hoisted(() => ({
   paidPreview: { findFirst: vi.fn(async () => null), findUnique: vi.fn(async () => null) },
   webhookEvent: { create: vi.fn(), update: vi.fn(), delete: vi.fn() },

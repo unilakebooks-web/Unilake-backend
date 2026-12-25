@@ -35,3 +35,14 @@ export function receiptVoucherDescription(kidName: string): string {
 export function taxInvoiceDescription(bookName: string): string {
   return `Designer Charges (Forfeited Advance) - ${bookName}`;
 }
+
+// Storing and sending the documents. A document is drawn and uploaded once, right after it is issued; the
+// scheduled sweep finishes any that a failure left behind.
+export const BILLING_PDF_PREFIX = "billing"; // billing/<FY>/<TYPE>/<serial>.pdf in the private bucket
+export const BILLING_SWEEP_BATCH = 20;
+/** The sweep leaves a new document alone this long, so it does not race the draw that follows the issue. */
+export const BILLING_RENDER_GRACE_MS = 2 * 60 * 1000;
+/** A draw that has not finished after this long is taken as lost and can be started again. */
+export const BILLING_STALE_CLAIM_MS = 15 * 60 * 1000;
+/** A document that could not be emailed is retried for this many days. */
+export const BILLING_EMAIL_RETRY_DAYS = 7;

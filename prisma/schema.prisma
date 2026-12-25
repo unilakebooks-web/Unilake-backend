@@ -2033,6 +2033,9 @@ model PaidPreview {
   snapGstRateBps         Int?
   snapGstin              String?
   receiptDocumentId      String?
+  // How many days this purchase stays usable, copied from the settings at checkout like the fee. Empty on
+  // purchases made before it existed: the default applies.
+  validDays Int?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -2176,6 +2179,10 @@ model BillingDocument {
   pdfFilename String?
   pdfSha256   String?
   emailedAt   DateTime?
+
+  // Everything the PDF prints, frozen when the document is issued, so the file can be drawn again at any time
+  // and always comes out the same whatever changes in the settings or the customer's details later.
+  pdfInput Json?
 
   createdAt DateTime @default(now())
 

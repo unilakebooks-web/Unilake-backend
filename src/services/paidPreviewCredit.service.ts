@@ -300,7 +300,14 @@ export async function returnUsedCreditInTx(
   tx: Prisma.TransactionClient,
   orderId: string
 ): Promise<void> {
-  const until = new Date(Date.now() + PAID_PREVIEW_VALID_DAYS * DAY_MS);
+  // The days this purchase was bought with (the default for one made before they were saved).
+  const held = await tx.paidPreview.findFirst({
+    where: { heldOrderId: orderId, status: "APPLIED" },
+    select: { validDays: true },
+  });
+  const until = new Date(
+    Date.now() + (held?.validDays ?? PAID_PREVIEW_VALID_DAYS) * DAY_MS
+  );
   await tx.paidPreview.updateMany({
     where: {
       heldOrderId: orderId,
