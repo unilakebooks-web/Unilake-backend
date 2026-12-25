@@ -105,7 +105,9 @@ describe("deep health", () => {
     expect(db.$queryRaw).toHaveBeenCalledTimes(2);
   });
 
-  it("has a light limit per address", () => {
-    expect(USAGE_LIMITS.healthDeep.max).toBeGreaterThanOrEqual(60);
+  it("has a limit per address that an uptime check every 30 seconds stays well under", () => {
+    expect(USAGE_LIMITS.healthDeep.max).toBe(1200);
+    const checksPerWindow = USAGE_LIMITS.healthDeep.windowSeconds / 30;
+    expect(USAGE_LIMITS.healthDeep.max).toBeGreaterThan(checksPerWindow * 2);
   });
 });

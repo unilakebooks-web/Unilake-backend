@@ -36,8 +36,9 @@ export const USAGE_LIMITS = {
   // The browser's reports about the website's content policy: a page that breaks the policy can send a handful at
   // once, and one visitor opens a few pages in an hour.
   cspReport: { max: 120, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
-  // The deep health check: an uptime check calls it about once a minute from a few addresses.
-  healthDeep: { max: 120, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
+  // The deep health check: an uptime check calls it every 30 seconds or so, possibly from one address, which is 120 an
+  // hour; this leaves room for a faster check and still stops a flood.
+  healthDeep: { max: 1200, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
   // Sending a book review through the link in the review request email: a family writes one or two, and the
   // link is single use, so this only stops a script from trying links.
   reviewLink: { max: 20, windowSeconds: USAGE_LIMIT_WINDOW_SECONDS },
