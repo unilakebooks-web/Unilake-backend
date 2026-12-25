@@ -141,10 +141,13 @@ export async function getPublicPaidPreviewSettings() {
     description: fill(s.description),
     buttonLabel: fill(s.buttonLabel),
     termsText: fill(s.termsText),
+    // Whether the new billing is on, so the screens show the state picker only then. Read with the offer, so
+    // a switch change shows when the kept answer runs out (30 seconds, nothing stale is kept for this one).
+    gstBillingEnabled: await isGstBillingEnabled(),
   };
 }
 
-const adminView = (s: Settings) => ({
+const adminView = (s: Settings, gstBillingEnabled: boolean) => ({
   ...moneySettings(s),
   validDays: s.validDays,
   heading: s.heading,
@@ -154,10 +157,11 @@ const adminView = (s: Settings) => ({
   gstin: s.gstin,
   sacCode: s.sacCode,
   gstRatePercent: s.gstRatePercent?.toString() ?? null,
+  gstBillingEnabled,
 });
 
 export async function getAdminPaidPreviewSettings() {
-  return adminView(await getPaidPreviewSettings());
+  return adminView(await getPaidPreviewSettings(), await isGstBillingEnabled());
 }
 
 export async function updatePaidPreviewSettings(
@@ -175,7 +179,7 @@ export async function updatePaidPreviewSettings(
     },
     update: input,
   });
-  return adminView(row);
+  return adminView(row, await isGstBillingEnabled());
 }
 
 // -- Buying -------------------------------------------------------------------

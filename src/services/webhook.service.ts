@@ -418,7 +418,7 @@ export async function applyCapturedPayment(
     // A coupon reserved for this order becomes redeemed with the payment, in the
     // same transaction. Orders without a coupon do nothing here.
     if (orderFlipped === 1 && order.paidPreviewId) {
-      creditRefused = !(await useCreditInTx(tx, order.paidPreviewId, order.id));
+      creditRefused = !(await useCreditInTx(tx, order.paidPreviewId, order.id, paidAt));
     }
     if (orderFlipped === 1) {
       if (creditRefused) await releaseCouponInTx(tx, order.id, "paid with a preview credit that had gone");

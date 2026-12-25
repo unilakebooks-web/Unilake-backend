@@ -29,7 +29,10 @@ vi.mock("../../src/config/env.js", () => ({
   config: { frontendUrl: "https://shop.example.test" },
 }));
 
-import { notifyBillingDocument } from "../../src/services/notification.service.js";
+import {
+  notifyBillingDocument,
+  notifyPreviewFeeReceived,
+} from "../../src/services/notification.service.js";
 
 const PDF = Buffer.from("%PDF-1.7");
 const doc = (changes: Record<string, unknown> = {}) => ({
@@ -138,5 +141,85 @@ describe("notifyBillingDocument", () => {
       sent: false,
     });
     expect(mocks.sendEmail).not.toHaveBeenCalled();
+  });
+});
+
+describe("what the mails say about the days of a paid preview", () => {
+  it("the receipt voucher mail gives the valid till date, in India time", async () => {
+    mocks.preview.mockResolvedValue({
+      notificationEmail: "preview@example.test",
+      // 23:59:59 India time on 20 January 2027.
+      expiresAt: new Date("2027-01-20T18:29:59.999Z"),
+      validDays: 30,
+    });
+    await notifyBillingDocument("d1", PDF);
+    const html = mocks.sendEmail.mock.calls[0]![0].html;
+    expect(html).toContain("The paid preview offer is valid until");
+    expect(html).toContain("<strong>20/01/2027</strong>");
+    expect(html).not.toMatch(/advance|deposit/i);
+  });
+
+  it("the tax invoice mail gives the days that purchase had and says GST is included", async () => {
+    mocks.document.mockResolvedValue(doc({ docType: "INV" }));
+    mocks.preview.mockResolvedValue({
+      notificationEmail: "preview@example.test",
+      expiresAt: new Date("2027-01-20T18:29:59.999Z"),
+      validDays: 45,
+    });
+    await notifyBillingDocument("d1", PDF);
+    const html = mocks.sendEmail.mock.calls[0]![0].html;
+    expect(html).toContain("not bought within 45 days");
+    expect(html).toContain("GST included");
+    // A purchase made before the days were saved uses the usual 30.
+    mocks.sendEmail.mockClear();
+    mocks.preview.mockResolvedValue({
+      notificationEmail: "preview@example.test",
+      expiresAt: null,
+      validDays: null,
+    });
+    await notifyBillingDocument("d1", PDF);
+    expect(mocks.sendEmail.mock.calls[0]![0].html).toContain("within 30 days");
+  });
+
+  it("the other documents say nothing about days", async () => {
+    mocks.document.mockResolvedValue(doc({ docType: "BOS" }));
+    await notifyBillingDocument("d1", PDF);
+    expect(mocks.sendEmail.mock.calls[0]![0].html).not.toMatch(/valid until|within \d+ days/);
+  });
+});
+
+describe("the fee received mail", () => {
+  const row = (changes: Record<string, unknown> = {}) => ({
+    fee: new Prisma.Decimal(49),
+    softcoverAdjustment: new Prisma.Decimal(49),
+    hardcoverAdjustment: new Prisma.Decimal(150),
+    pageIds: ["p1", "p2"],
+    expiresAt: new Date("2027-01-20T18:29:59.999Z"),
+    receiptDocumentId: "rv1",
+    notificationEmail: "preview@example.test",
+    orderSession: {
+      id: "s1",
+      notificationEmail: "parent@example.test",
+      childName: "Aarav",
+    },
+    ...changes,
+  });
+
+  it("mentions the receipt voucher that comes with the PDF and the valid till date when one was made", async () => {
+    mocks.preview.mockResolvedValue(row());
+    await notifyPreviewFeeReceived("pp1");
+    const html = mocks.sendEmail.mock.calls[0]![0].html;
+    expect(html).toContain("receipt voucher");
+    expect(html).toContain("separate email, with the PDF attached");
+    expect(html).toContain("valid until <strong>20/01/2027</strong>");
+    expect(html).not.toMatch(/booking|deposit/i);
+  });
+
+  it("is the same as before when no receipt voucher was made (the new billing was off)", async () => {
+    mocks.preview.mockResolvedValue(row({ receiptDocumentId: null }));
+    await notifyPreviewFeeReceived("pp1");
+    const html = mocks.sendEmail.mock.calls[0]![0].html;
+    expect(html).not.toContain("receipt voucher");
+    expect(html).toContain("This is valid until <strong>20/01/2027</strong>");
   });
 });

@@ -19,6 +19,7 @@ const db = vi.hoisted(() => ({
   sitePage: { findUnique: vi.fn() },
   pageSeo: { findMany: vi.fn() },
   paidPreviewSetting: { findUnique: vi.fn() },
+  systemConfig: { findUnique: vi.fn() },
 }));
 
 vi.mock("../../src/lib/prisma.js", () => ({ prisma: db }));
@@ -108,6 +109,7 @@ beforeEach(() => {
   });
   db.pageSeo.findMany.mockResolvedValue([{ slug: "HOME", metaTitle: "t" }]);
   db.paidPreviewSetting.findUnique.mockResolvedValue(settingsRow(true));
+  db.systemConfig.findUnique.mockResolvedValue(null);
 });
 
 const get = (path: string) => fetch(`${base}/api/public${path}`);
@@ -281,6 +283,24 @@ describe("the paid preview settings", () => {
       db.paidPreviewSetting.findUnique.mockResolvedValue(settingsRow(false));
       vi.advanceTimersByTime(30_001);
       expect((await (await get("/paid-preview/settings")).json()).data.enabled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("say whether the new billing is on, and follow the billing switch within the kept time", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      expect((await (await get("/paid-preview/settings")).json()).data.gstBillingEnabled).toBe(false);
+      db.systemConfig.findUnique.mockResolvedValue({ value: "on" });
+      // Still the kept answer inside the kept time, then the new one at once: no older answer is handed out.
+      expect((await (await get("/paid-preview/settings")).json()).data.gstBillingEnabled).toBe(false);
+      vi.advanceTimersByTime(30_001);
+      expect((await (await get("/paid-preview/settings")).json()).data.gstBillingEnabled).toBe(true);
+      expect(db.systemConfig.findUnique).toHaveBeenCalledWith({
+        where: { key: "gst_billing_enabled" },
+        select: { value: true },
+      });
     } finally {
       vi.useRealTimers();
     }

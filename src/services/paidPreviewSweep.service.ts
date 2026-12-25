@@ -9,7 +9,9 @@ import { isInsideSendWindow } from "../utils/reminderTime.js";
 import { isPlaceholderAddress } from "../utils/emailAddress.js";
 import { DAY_MS } from "../config/reminders.js";
 import {
-  PAID_PREVIEW_REMINDER_DAYS,
+  MAX_PAID_PREVIEW_VALID_DAYS,
+  PAID_PREVIEW_VALID_DAYS,
+  previewReminderDays,
   PREVIEW_INVOICE_EMAIL_RETRY_DAYS,
   PREVIEW_SWEEP_BATCH,
 } from "../config/paidPreview.js";
@@ -218,6 +220,7 @@ async function emailInvoices(now: Date): Promise<number> {
         invoiceNumber: row.invoiceNumber!,
         fee: row.fee,
         taxed: !!row.invoiceGstin,
+        validDays: row.validDays ?? PAID_PREVIEW_VALID_DAYS,
       });
       await sendEmail({
         to,
@@ -254,9 +257,10 @@ async function sendReminders(now: Date): Promise<number> {
       AND: [notDisputed],
       expiresAt: { gt: now },
       paidAt: {
-        lte: new Date(now.getTime() - PAID_PREVIEW_REMINDER_DAYS[0]! * DAY_MS),
+        lte: new Date(now.getTime() - DAY_MS),
       },
-      reminderDay: { lt: Math.max(...PAID_PREVIEW_REMINDER_DAYS) },
+      // The last reminder day depends on the purchase's own days, worked out for each row below.
+      reminderDay: { lt: MAX_PAID_PREVIEW_VALID_DAYS },
     },
     include: {
       orderSession: {
@@ -279,9 +283,10 @@ async function sendReminders(now: Date): Promise<number> {
     if (session.filesDeletedAt || session.photoDeletedAt) continue;
     if (session.order && session.order.status !== "CREATED") continue;
     const age = (now.getTime() - row.paidAt!.getTime()) / DAY_MS;
+    const validDays = row.validDays ?? PAID_PREVIEW_VALID_DAYS;
     const due = Math.max(
       0,
-      ...PAID_PREVIEW_REMINDER_DAYS.filter((d) => d <= age)
+      ...previewReminderDays(validDays).filter((d) => d <= age)
     );
     if (due <= row.reminderDay || age - due >= 2) continue;
     const to = recipient(session.notificationEmail, row.notificationEmail);
@@ -301,6 +306,7 @@ async function sendReminders(now: Date): Promise<number> {
         keptUntil: row.expiresAt!,
         stopUrl: links.stopUrl,
         day: due,
+        validDays,
         fee: row.fee,
         softcoverOff: row.softcoverAdjustment,
         hardcoverOff: row.hardcoverAdjustment,

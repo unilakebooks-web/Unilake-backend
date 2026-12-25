@@ -157,3 +157,23 @@ export function gstStateCodeFromName(
 ): string | null {
   return gstStateByName(value)?.code ?? null;
 }
+
+/** The longest state text Shiprocket takes on an address (found by trying it on a real test order). */
+export const SHIPROCKET_STATE_MAX_LENGTH = 30;
+
+// The only official state name longer than that, as the pincode list spells it ("Dadra & Nagar Haveli & Daman &
+// Diu", 34 characters). Shiprocket would refuse it, so it is saved in this shorter spelling, which still reads as
+// code 26 in gstStateByName.
+const SHORT_SPELLING_OF_26 = "Dadra and Nagar Haveli";
+
+/**
+ * The state text to save and send on an address. A text that is too long for Shiprocket and is state 26 becomes
+ * the short spelling; anything else is returned unchanged (a text that is too long for another reason stays too
+ * long and is refused by the caller).
+ */
+export function stateForShiprocket(state: string): string {
+  return state.length > SHIPROCKET_STATE_MAX_LENGTH &&
+    gstStateCodeFromName(state) === "26"
+    ? SHORT_SPELLING_OF_26
+    : state;
+}

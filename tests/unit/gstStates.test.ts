@@ -6,6 +6,8 @@ import {
   gstStateByName,
   gstStateCodeFromName,
   normaliseStateText,
+  SHIPROCKET_STATE_MAX_LENGTH,
+  stateForShiprocket,
 } from "../../src/config/gstStates.js";
 
 describe("GST_STATES", () => {
@@ -111,5 +113,38 @@ describe("gstStateByName", () => {
 describe("normaliseStateText", () => {
   it("lower cases and tidies", () => {
     expect(normaliseStateText("  Jammu & Kashmir. ")).toBe("jammu and kashmir");
+  });
+});
+
+describe("stateForShiprocket", () => {
+  it("gives the 34 character spelling of state 26 a short spelling that still reads as 26", () => {
+    const long = "Dadra & Nagar Haveli & Daman & Diu";
+    expect(long.length).toBe(34);
+    const short = stateForShiprocket(long);
+    expect(short.length).toBeLessThanOrEqual(SHIPROCKET_STATE_MAX_LENGTH);
+    expect(gstStateCodeFromName(short)).toBe("26");
+    expect(stateForShiprocket("Dadra and Nagar Haveli and Daman and Diu")).toBe(
+      short
+    );
+  });
+
+  it("leaves every other text as it is, long or short", () => {
+    for (const text of [
+      "Maharashtra",
+      "Dadra and Nagar Haveli",
+      "Atlantis",
+      "a".repeat(40),
+      "",
+    ]) {
+      expect(stateForShiprocket(text)).toBe(text);
+    }
+  });
+
+  it("every state the picker can write fits Shiprocket once shortened", () => {
+    for (const state of GST_STATES) {
+      expect(
+        stateForShiprocket(state.name).length
+      ).toBeLessThanOrEqual(SHIPROCKET_STATE_MAX_LENGTH);
+    }
   });
 });

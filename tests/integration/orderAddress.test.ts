@@ -65,6 +65,10 @@ import { tmpdir } from "os";
 import path from "path";
 import { pushDimensionsAssignAwbAndSchedulePickup } from "../../src/services/shiprocket.service.js";
 import { AppError } from "../../src/utils/errors.js";
+import {
+  gstStateCodeFromName,
+  stateForShiprocket,
+} from "../../src/config/gstStates.js";
 import type {
   AddressSyncStatus,
   OrderStatus,
@@ -364,6 +368,40 @@ describe("editOrderAddress, saving", () => {
     );
     expect(result.changed).toBe(false);
     expect(await rows(id)).toHaveLength(0);
+  });
+
+  it("an order delivering to state 26 in the long picker spelling is not changed by saving it again in the short one", async () => {
+    const id = await makeOrder({ status: "PAID" });
+    await prisma.order.update({
+      where: { id },
+      data: { shippingState: "Dadra & Nagar Haveli & Daman & Diu" },
+    });
+    const result = await editOrderAddress(
+      id,
+      {
+        ...OLD_INPUT,
+        state: stateForShiprocket("Dadra & Nagar Haveli & Daman & Diu"),
+        phone: "9999999999",
+      },
+      ADMIN
+    );
+    expect(result.changed).toBe(false);
+    expect(await rows(id)).toHaveLength(0);
+    // A real change saves the short spelling, which Shiprocket takes and which still reads as state 26.
+    const changed = await editOrderAddress(
+      id,
+      {
+        ...OLD_INPUT,
+        state: stateForShiprocket("Dadra & Nagar Haveli & Daman & Diu"),
+        phone: "9123456780",
+      },
+      ADMIN
+    );
+    expect(changed.changed).toBe(true);
+    const saved = (await readOrder(id)).shippingState!;
+    expect(saved).toBe("Dadra and Nagar Haveli");
+    expect(saved.length).toBeLessThanOrEqual(30);
+    expect(gstStateCodeFromName(saved)).toBe("26");
   });
 
   it("a correction of capitalisation alone is a change and is saved", async () => {
