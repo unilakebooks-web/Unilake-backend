@@ -61,6 +61,7 @@ vi.mock("../../src/services/refundAttention.service.js", () => ({
 import {
   notifyTeamLowRunpodBalance,
   notifyTeamNewEnquiry,
+  notifyTeamRunpodWorkersLow,
   notifyTeamNewOrder,
   sendDailyTeamSummary,
 } from "../../src/services/teamMail.service.js";
@@ -351,6 +352,31 @@ describe("low image generation balance", () => {
     expect(await notifyTeamLowRunpodBalance(4.2, null, MORNING)).toBe(0);
     settings.teamAlertEmails = [];
     expect(await notifyTeamLowRunpodBalance(4.2, null, MORNING)).toBe(0);
+    expect(sendEmail).not.toHaveBeenCalled();
+  });
+});
+
+describe("image generation max workers lowered", () => {
+  it("mails each address both numbers in plain words", async () => {
+    expect(await notifyTeamRunpodWorkersLow(2, 7, MORNING)).toBe(2);
+    const { html, subject } = firstMail();
+    expect(subject).toBe(
+      "The image generation service allows only 2 workers at once (expected 7). Please raise max workers on the endpoint so pages are made quickly."
+    );
+    expect(html).toContain("Max workers now: <strong>2</strong>");
+    expect(html).toContain("Expected: <strong>7</strong>");
+  });
+
+  it("says no pages can be made when no workers are allowed", async () => {
+    await notifyTeamRunpodWorkersLow(0, 7, MORNING);
+    expect(firstMail().subject).toBe(
+      "The image generation service allows no workers (expected 7), so no pages can be made. Please raise max workers on the endpoint."
+    );
+  });
+
+  it("sends nothing without team addresses", async () => {
+    settings.teamAlertEmails = [];
+    expect(await notifyTeamRunpodWorkersLow(2, 7, MORNING)).toBe(0);
     expect(sendEmail).not.toHaveBeenCalled();
   });
 });

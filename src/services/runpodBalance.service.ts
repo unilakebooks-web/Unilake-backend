@@ -48,7 +48,7 @@ export async function readRunpodBalance(): Promise<RunpodBalance> {
 }
 
 /** True for the one caller that takes this key for today, across instances and restarts. */
-async function claimDay(key: string, today: string): Promise<boolean> {
+export async function claimDay(key: string, today: string): Promise<boolean> {
   const { count } = await prisma.systemConfig.updateMany({
     where: { key, value: { not: today } },
     data: { value: today },
@@ -62,7 +62,7 @@ async function claimDay(key: string, today: string): Promise<boolean> {
 }
 
 /** Gives today back, so the next scheduled run reads the balance again (nothing was sent, or the read failed). */
-async function giveBackDay(key: string, today: string): Promise<void> {
+export async function giveBackDay(key: string, today: string): Promise<void> {
   await prisma.systemConfig.deleteMany({ where: { key, value: today } });
 }
 

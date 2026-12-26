@@ -92,6 +92,9 @@ export const config = {
     // Optional. The prepaid balance in US dollars below which the team is told, once a day, to top up (services/runpodBalance.service.ts).
     // A missing, zero or invalid value means 10.
     lowBalanceUsd: positiveNumberOr(process.env.RUNPOD_LOW_BALANCE_USD, 10),
+    // Optional. The endpoint's max workers the team expects; once a day a lower value is mailed to the team
+    // (services/runpodKeepAwake.service.ts). A missing, zero or invalid value means 7.
+    expectedMaxWorkers: positiveIntegerOr(process.env.RUNPOD_EXPECTED_MAX_WORKERS, 7),
   },
   razorpay: {
     razorpayKeyId: process.env.RAZORPAY_KEY_ID!,

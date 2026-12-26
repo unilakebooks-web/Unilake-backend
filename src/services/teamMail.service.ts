@@ -308,3 +308,28 @@ export async function notifyTeamLowRunpodBalance(
     true
   );
 }
+
+/**
+ * Caller: runpodKeepAwake.service, once per India day and only when the image generation endpoint allows fewer
+ * workers than expected. Says only the two numbers: nothing about a customer.
+ */
+export async function notifyTeamRunpodWorkersLow(
+  maxWorkers: number,
+  expected: number,
+  now: Date = new Date()
+): Promise<number> {
+  if (recipients().length === 0) return 0;
+  return sendToTeam(
+    "summary",
+    now,
+    maxWorkers === 0
+      ? `The image generation service allows no workers (expected ${expected}), so no pages can be made. Please raise max workers on the endpoint.`
+      : `The image generation service allows only ${maxWorkers} workers at once (expected ${expected}). Please raise max workers on the endpoint so pages are made quickly.`,
+    [
+      ["Max workers now", String(maxWorkers)],
+      ["Expected", String(expected)],
+    ],
+    "/admin/overview",
+    "Open the admin overview"
+  );
+}
