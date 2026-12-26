@@ -909,21 +909,21 @@ export async function downloadStampFiles(
     ...new Set(bubbles.flatMap((bubble) => (bubble.font ? [bubble.font.fileUrl] : []))),
   ];
 
-  const [artworkBuffer, fontFiles] = await Promise.all([
+  const [artworkBuffer, fontEntries] = await Promise.all([
     downloadFileToBuffer("public", getKeyFromPublicUrl(page.artworkUrl)),
-    Promise.all(fontKeys.map((key) => downloadFileToBuffer("private", key))),
+    Promise.all(
+      fontKeys.map(async (key) => [key, await downloadFileToBuffer("private", key)] as const),
+    ),
   ]);
 
-  return {
-    artworkBuffer,
-    fontBuffers: new Map(fontKeys.map((key, index) => [key, fontFiles[index]!])),
-  };
+  return { artworkBuffer, fontBuffers: new Map(fontEntries) };
 }
 
 /**
  * Stamp personalized dialogue onto a page's artwork.
  *
- * Downloads the artwork and every font referenced by the page's bubbles,
+ * Downloads the artwork and every font referenced by the page's bubbles
+ * (unless the caller passes them in as `files`, see downloadStampFiles),
  * substitutes tokens ({name}, {pronoun_*}) with real values, fits and wraps text
  * to each bubble using real glyph metrics, converts it to outlines, then
  * composites every bubble onto the artwork in one Sharp operation.

@@ -1,9 +1,9 @@
 // POST /api/internal/generation/drain is guarded exactly like the sweeps endpoint: no secret configured means the
-// endpoint does not exist, a wrong secret is refused, and only the right one runs the drain.
+// endpoint does not exist (nor outside drain mode), a wrong secret is refused, and only the right one runs the drain.
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const holder = vi.hoisted(() => ({
-  config: { scheduledSweepSecret: "" },
+  config: { scheduledSweepSecret: "", generationDrainOnly: true },
   run: vi.fn(),
 }));
 vi.mock("../../src/config/env.js", () => ({ config: holder.config }));
@@ -31,6 +31,7 @@ function call(headerValue?: string) {
 
 beforeEach(() => {
   holder.config.scheduledSweepSecret = "";
+  holder.config.generationDrainOnly = true;
   holder.run.mockReset().mockResolvedValue({
     completed: 0,
     failed: 0,
@@ -42,6 +43,17 @@ beforeEach(() => {
 describe("POST /api/internal/generation/drain handler", () => {
   it("answers 404 and runs nothing while no secret is configured, even with a header", async () => {
     const c = call("anything");
+    await c.done;
+    expect(
+      (c.next.mock.calls[0]?.[0] as { statusCode: number }).statusCode
+    ).toBe(404);
+    expect(holder.run).not.toHaveBeenCalled();
+  });
+
+  it("answers 404 and runs nothing outside drain mode, even with the right secret", async () => {
+    holder.config.scheduledSweepSecret = "right-secret";
+    holder.config.generationDrainOnly = false;
+    const c = call("right-secret");
     await c.done;
     expect(
       (c.next.mock.calls[0]?.[0] as { statusCode: number }).statusCode

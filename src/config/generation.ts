@@ -14,6 +14,9 @@ export const GENERATION_MAX_STALLED_COUNT = 1;
 // timeout for a job taken just before it (the image service is polled for up to about 17 minutes).
 export const GENERATION_DRAIN_SETTLE_MS = 5 * 1000;
 export const GENERATION_DRAIN_INTAKE_MS = 30 * 60 * 1000;
+// The longest a drain waits for its worker to close (its last jobs to end). Above the longest job, so it only cuts in
+// when the close cannot end (Redis unreachable); the request then answers instead of staying open for good.
+export const GENERATION_DRAIN_CLOSE_LIMIT_MS = 25 * 60 * 1000;
 // The trigger gives up on a drain request after this long. Longer than any drain can run (intake, then the last jobs).
 export const GENERATION_DRAIN_REQUEST_TIMEOUT_MS = 65 * 60 * 1000;
 

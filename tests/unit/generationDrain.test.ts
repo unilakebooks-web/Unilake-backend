@@ -11,6 +11,7 @@ const fake = vi.hoisted(() => ({
   countsFail: false,
   workersMade: 0,
   closeCalls: 0,
+  closeHangs: false,
   started: 0,
   finished: 0,
 }));
@@ -69,6 +70,8 @@ vi.mock("../../src/jobs/workers/generationWorker.js", () => {
         close: async () => {
           fake.closeCalls++;
           closing = true;
+          // Redis unreachable: the close never ends.
+          if (fake.closeHangs) await new Promise(() => {});
           await runDone;
         },
       };
@@ -93,6 +96,7 @@ beforeEach(() => {
     countsFail: false,
     workersMade: 0,
     closeCalls: 0,
+    closeHangs: false,
     started: 0,
     finished: 0,
   });
@@ -148,6 +152,38 @@ describe("generation drain", () => {
     ]);
     expect(a).toBe(b);
     expect(fake.workersMade).toBe(1);
+  });
+
+  it("a request after the drain stopped taking jobs starts a new drain, which takes them", async () => {
+    fake.queued = 1;
+    fake.jobMs = 400;
+    // Stops taking at its limit while its job still runs, so it is closing when the next request arrives.
+    const first = runGenerationDrain({ ...quick, intakeMs: 100 });
+    await vi.waitFor(() => expect(fake.closeCalls).toBe(1), {
+      timeout: 2000,
+      interval: 5,
+    });
+    expect(fake.finished).toBe(0);
+    fake.jobMs = 20;
+    fake.queued = 2;
+    const second = runGenerationDrain(quick);
+    expect(second).not.toBe(first);
+    expect(fake.workersMade).toBe(2);
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.completed).toBe(1);
+    expect(b.completed).toBe(2);
+  });
+
+  it("answers even when the worker never closes (Redis unreachable), and a later drain can start", async () => {
+    fake.queued = 1;
+    fake.closeHangs = true;
+    const result = await runGenerationDrain({ ...quick, closeLimitMs: 100 });
+    expect(result).toMatchObject({ stoppedBy: "settled", closeTimedOut: true });
+    fake.closeHangs = false;
+    fake.queued = 1;
+    const next = await runGenerationDrain(quick);
+    expect(next.completed).toBe(1);
+    expect(fake.workersMade).toBe(2);
   });
 
   it("winds down when the queue cannot be read, instead of holding the request open", async () => {

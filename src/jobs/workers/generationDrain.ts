@@ -12,6 +12,7 @@ import { withinLimit } from "../../utils/queueWait.js";
 import { sdGenerationQueue } from "../queues.js";
 import { createGenerationWorker } from "./generationWorker.js";
 import {
+  GENERATION_DRAIN_CLOSE_LIMIT_MS,
   GENERATION_DRAIN_INTAKE_MS,
   GENERATION_DRAIN_SETTLE_MS,
 } from "../../config/generation.js";
@@ -26,17 +27,51 @@ export type DrainResult = {
   ms: number;
   /** settled: nothing left to take; limit: the intake limit was reached; shutdown: the server is stopping. */
   stoppedBy: "settled" | "limit" | "shutdown";
+  /** Set when the worker had not closed within the close limit (Redis unreachable, or a job that never ends). */
+  closeTimedOut?: true;
 };
 
-type DrainOptions = { settleMs?: number; intakeMs?: number; checkMs?: number };
+type DrainOptions = {
+  settleMs?: number;
+  intakeMs?: number;
+  checkMs?: number;
+  closeLimitMs?: number;
+};
 
-// One drain per process. A second drain request while one runs waits for that one and answers with its result:
-// the running drain takes every job there is, and the second open request costs nothing extra.
-let current: Promise<DrainResult> | null = null;
-let currentWorker: Worker | null = null;
+// A drain request that arrives while a drain is still taking jobs waits for that one and answers with its result:
+// that drain takes every job there is, and the second open request costs nothing extra. Once a drain has stopped
+// taking jobs it is no longer joined (a job queued now would wait for nothing): the next request starts a new drain,
+// which may run beside the one that is finishing its last jobs.
+let joinable: { result: Promise<DrainResult> } | null = null;
+// Every drain still running in this process, so shutdown can stop them all.
+const open = new Map<Promise<DrainResult>, Worker>();
 let shuttingDown = false;
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Resolves true when `work` ends within `limitMs`, false when it does not; never rejects. */
+async function endsWithin(
+  work: Promise<unknown>,
+  limitMs: number
+): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const outOfTime = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), limitMs);
+  });
+  try {
+    return await Promise.race([
+      work.then(
+        () => true,
+        () => true
+      ),
+      outOfTime,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** True while the queue holds jobs that a worker could take now or after a retry's short wait. Never throws. */
 async function hasJobsToTake(): Promise<boolean> {
@@ -57,28 +92,17 @@ async function hasJobsToTake(): Promise<boolean> {
   }
 }
 
-async function drain(options: DrainOptions): Promise<DrainResult> {
+async function drain(
+  options: DrainOptions,
+  worker: Worker,
+  counts: { running: number; completed: number; failed: number },
+  stopTaking: () => void
+): Promise<DrainResult> {
   const settleMs = options.settleMs ?? GENERATION_DRAIN_SETTLE_MS;
   const intakeMs = options.intakeMs ?? GENERATION_DRAIN_INTAKE_MS;
   const checkMs = options.checkMs ?? DRAIN_CHECK_MS;
+  const closeLimitMs = options.closeLimitMs ?? GENERATION_DRAIN_CLOSE_LIMIT_MS;
   const startedAt = Date.now();
-  let running = 0;
-  let completed = 0;
-  let failed = 0;
-
-  const worker = createGenerationWorker(false, async (run) => {
-    running++;
-    try {
-      await run();
-      completed++;
-    } catch (err) {
-      failed++;
-      throw err;
-    } finally {
-      running--;
-    }
-  });
-  currentWorker = worker;
   worker.on("error", (err) =>
     logRedisProblem(err, `worker ${worker.name} (drain)`)
   );
@@ -102,7 +126,7 @@ async function drain(options: DrainOptions): Promise<DrainResult> {
       break;
     }
     // Only an idle worker asks Redis; while a job of ours runs there is nothing to decide.
-    if (running > 0 || (await hasJobsToTake())) {
+    if (counts.running > 0 || (await hasJobsToTake())) {
       idleSince = Date.now();
       continue;
     }
@@ -112,24 +136,38 @@ async function drain(options: DrainOptions): Promise<DrainResult> {
     }
   }
 
+  stopTaking();
+
   // Takes no new job and waits for the running ones, so the request stays open (and keeps its CPU) until they end.
   // A job cut off anyway (the process stops) keeps its place until its lock lapses, then the next drain runs it again,
-  // waiting for the image job it already paid for: the same as a restart.
-  await worker.close();
-  await runEnded;
-  currentWorker = null;
+  // waiting for the image job it already paid for: the same as a restart. With Redis unreachable the close may never
+  // end, so the wait is bounded and the request answers anyway.
+  const closed = await endsWithin(
+    worker.close().then(() => runEnded),
+    closeLimitMs
+  );
+  if (!closed) {
+    logger.error(
+      { closeLimitMs },
+      "[Generation drain] The worker did not close in time, answering anyway"
+    );
+  }
 
   const result: DrainResult = {
-    completed,
-    failed,
+    completed: counts.completed,
+    failed: counts.failed,
     ms: Date.now() - startedAt,
     stoppedBy,
+    ...(!closed && { closeTimedOut: true as const }),
   };
   logger.info(result, "[Generation drain] Finished");
   return result;
 }
 
-/** Runs the page queue until nothing is left to take (or the intake limit), then answers. Joins a running drain. */
+/**
+ * Runs the page queue until nothing is left to take (or the intake limit), then answers. Joins a drain that is still
+ * taking jobs; otherwise starts a new one.
+ */
 export function runGenerationDrain(
   options: DrainOptions = {}
 ): Promise<DrainResult> {
@@ -141,17 +179,41 @@ export function runGenerationDrain(
       stoppedBy: "shutdown",
     });
   }
-  if (!current) {
-    current = drain(options).finally(() => {
-      current = null;
-    });
-  }
-  return current;
+  if (joinable) return joinable.result;
+
+  const counts = { running: 0, completed: 0, failed: 0 };
+  const worker = createGenerationWorker(false, async (run) => {
+    counts.running++;
+    try {
+      await run();
+      counts.completed++;
+    } catch (err) {
+      counts.failed++;
+      throw err;
+    } finally {
+      counts.running--;
+    }
+  });
+  const entry = {} as { result: Promise<DrainResult> };
+  const stopTaking = () => {
+    if (joinable === entry) joinable = null;
+  };
+  entry.result = drain(options, worker, counts, stopTaking).finally(() => {
+    stopTaking();
+    open.delete(entry.result);
+  });
+  open.set(entry.result, worker);
+  joinable = entry;
+  return entry.result;
 }
 
-/** Server shutdown: the running drain stops taking jobs and this waits while it finishes the ones it holds. */
+/** Server shutdown: every running drain stops taking jobs and this waits while they finish the ones they hold. */
 export async function closeGenerationDrain(): Promise<void> {
   shuttingDown = true;
-  await currentWorker?.close();
-  await current;
+  joinable = null;
+  await Promise.all(
+    [...open].map(([result, worker]) =>
+      Promise.all([worker.close(), result.catch(() => undefined)])
+    )
+  );
 }

@@ -161,7 +161,9 @@ export const config = {
   // the same moment; the others wait their turn. A missing, zero or invalid value means 1.
   generationHeavyStageLimit: positiveIntegerOr(process.env.GENERATION_HEAVY_STAGE_LIMIT, 1),
   // Optional. "on": page jobs run only inside POST /api/internal/generation/drain requests, which this server sends to itself
-  // when it queues pages; "off": the always running worker takes them. Empty means on in production when SWEEP_SECRET is set.
+  // when it queues pages; "off": the always running worker takes them. Empty means ON in production when SWEEP_SECRET is set,
+  // on purpose: production gets drain mode with no settings change. Elsewhere empty means off. To go back in production,
+  // revert the change (or set GENERATION_DRAIN=off, which needs a Cloud Run settings change).
   generationDrainOnly: isGenerationDrainOnly(
     process.env.GENERATION_DRAIN,
     process.env.NODE_ENV || "development",

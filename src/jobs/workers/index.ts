@@ -41,7 +41,9 @@ export const initJobs = () => {
     worker.on("error", (err) => logRedisProblem(err, `worker ${worker.name}`));
   }
 
-  logger.info(`All ${workers.length} workers are actively listening to their respective queues.`);
+  // In drain mode the page worker is made but not started (see generationWorker.ts).
+  const listening = config.generationDrainOnly ? `${workers.length - 1} of ${workers.length}` : `All ${workers.length}`;
+  logger.info(`${listening} workers are actively listening to their respective queues.`);
   if (config.generationDrainOnly) {
     logger.info("Drain mode: page jobs run only inside drain requests, the page worker is not started");
   }

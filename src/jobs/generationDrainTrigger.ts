@@ -12,19 +12,38 @@ import { logger } from "../lib/logger.js";
 import { withinLimit } from "../utils/queueWait.js";
 import { sdGenerationQueue } from "./queues.js";
 import { GENERATION_DRAIN_REQUEST_TIMEOUT_MS } from "../config/generation.js";
+import type { DrainResult } from "./workers/generationDrain.js";
 
-// A drain request that fails sooner than this never reached a working drain (wrong address, the route missing on an
-// older version during a deploy, a refused secret). The jobs are then run here, as before drain mode, rather than
-// left waiting; slower without a request, but never stuck.
+// A drain request that fails after running at least this long reached a drain that was then cut off (its instance
+// stopped, or the request timeout): another request is sent. One that fails sooner never reached a working drain.
 const QUICK_FAILURE_MS = 30 * 1000;
+// A quick failure that may pass (a refused or reset connection, a 5xx) is tried again after these waits.
+const RETRY_DELAYS_MS = [2000, 5000];
+// How long the caller waits for the request to be written out. The caller is usually answering a customer, and once
+// that answer has gone the host may give this process too little CPU to send anything at all.
+const SEND_WAIT_MS = 2500;
+// A drain that cannot be reached at all (the route is missing on an older version during a deploy, or the secret is
+// refused) runs the queue in this process for this long instead, so the pages do not wait for nothing. Slow without a
+// request, and short so that the next queued page or sweep sends a real drain request again.
+const LOCAL_DRAIN_INTAKE_MS = 60 * 1000;
 
 // One drain request in flight per process: that drain takes every job queued while it runs. A call meanwhile only
 // notes that another request should follow, in case the running drain was already winding down.
 let inFlight = false;
 let again = false;
 
-/** Sends the drain request and resolves with the drain's answer once it has finished. */
-function postDrain(): Promise<{ stoppedBy?: string }> {
+/** The drain endpoint answered 401 or 404: trying again will not help. */
+class DrainRefusedError extends Error {}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Sends the drain request and resolves with the drain's answer once it has finished. `onSent` is called as soon as
+ * the request has been written out.
+ */
+function postDrain(onSent: () => void): Promise<Partial<DrainResult>> {
   const url = new URL(
     `${config.betterAuthUrl.replace(/\/+$/, "")}/api/internal/generation/drain`
   );
@@ -50,75 +69,122 @@ function postDrain(): Promise<{ stoppedBy?: string }> {
         });
         res.on("error", reject);
         res.on("end", () => {
-          if (!res.statusCode || res.statusCode >= 300) {
-            reject(new Error(`Drain request answered ${res.statusCode}`));
+          const status = res.statusCode ?? 0;
+          if (status === 401 || status === 404) {
+            reject(new DrainRefusedError(`Drain request answered ${status}`));
+            return;
+          }
+          if (status < 200 || status >= 300) {
+            reject(new Error(`Drain request answered ${status}`));
             return;
           }
           try {
             resolve(JSON.parse(body).data ?? {});
           } catch {
+            logger.warn(
+              { status, bodyStart: body.slice(0, 100) },
+              "[Generation drain] Drain request answered without JSON"
+            );
             resolve({});
           }
         });
       }
     );
+    req.on("finish", onSent);
     req.on("timeout", () => req.destroy(new Error("Drain request timed out")));
     req.on("error", reject);
     req.end();
   });
 }
 
+/** Runs the queue in this process for a short while, when no drain request can reach a drain. */
+async function drainHere(): Promise<void> {
+  // Loaded on demand: the worker module imports the session service, which imports this file.
+  const { runGenerationDrain } = await import("./workers/generationDrain.js");
+  await runGenerationDrain({ intakeMs: LOCAL_DRAIN_INTAKE_MS });
+}
+
+/** One drain request, tried again on a quick failure that may pass. Never throws. */
+async function sendDrainRequest(onSent: () => void): Promise<void> {
+  let released = false;
+  try {
+    for (let attempt = 0; ; attempt++) {
+      const startedAt = Date.now();
+      try {
+        const outcome = await postDrain(onSent);
+        logger.info({ outcome }, "[Generation drain] Drain request finished");
+        // Stopped at its intake limit with jobs possibly left: the next drain takes them.
+        if (outcome.stoppedBy === "limit") again = true;
+        return;
+      } catch (err) {
+        if (Date.now() - startedAt >= QUICK_FAILURE_MS) {
+          logger.warn(
+            { err },
+            "[Generation drain] Drain request ended without an answer, asking again"
+          );
+          again = true;
+          return;
+        }
+        const delayMs = RETRY_DELAYS_MS[attempt];
+        if (!(err instanceof DrainRefusedError) && delayMs !== undefined) {
+          logger.warn(
+            { err, attempt: attempt + 1 },
+            "[Generation drain] Drain request failed, trying again"
+          );
+          await sleep(delayMs);
+          continue;
+        }
+        logger.error(
+          { err },
+          "[Generation drain] No drain could be reached, running the queue in this process for a short while"
+        );
+        // Released first: a page queued meanwhile, or the next sweep, sends a real drain request.
+        released = true;
+        inFlight = false;
+        again = false;
+        onSent();
+        await drainHere();
+        return;
+      }
+    }
+  } catch (err) {
+    logger.error(
+      { err },
+      "[Generation drain] Running the queue in this process failed"
+    );
+  } finally {
+    onSent();
+    if (!released) {
+      inFlight = false;
+      if (again) void requestGenerationDrain();
+    }
+  }
+}
+
 /**
- * Starts a drain for the page jobs just queued. Fire and forget: returns at once, never throws, and the caller's own
- * answer does not wait for the drain.
+ * Starts a drain for the page jobs just queued. Resolves once the request has been written out (at most
+ * SEND_WAIT_MS), never when the drain is over, and never rejects.
  */
-export function requestGenerationDrain(): void {
-  if (!config.generationDrainOnly) return;
+export function requestGenerationDrain(): Promise<void> {
+  if (!config.generationDrainOnly) return Promise.resolve();
   if (inFlight) {
     again = true;
-    return;
+    return Promise.resolve();
   }
   inFlight = true;
   again = false;
-  const startedAt = Date.now();
 
-  Promise.resolve()
-    .then(postDrain)
-    .then((outcome) => {
-      logger.info({ outcome }, "[Generation drain] Drain request finished");
-      // Stopped at its intake limit with jobs possibly left: the next drain takes them.
-      if (outcome.stoppedBy === "limit") again = true;
-    })
-    .catch(async (err) => {
-      if (Date.now() - startedAt >= QUICK_FAILURE_MS) {
-        // A long drain that was cut off (its instance stopped, or the request timeout): ask for another.
-        logger.warn(
-          { err },
-          "[Generation drain] Drain request ended without an answer, asking again"
-        );
-        again = true;
-        return;
-      }
-      logger.error(
-        { err },
-        "[Generation drain] Drain request failed, running the queue in this process instead"
-      );
-      again = false;
-      // Loaded on demand: the worker module imports the session service, which imports this file.
-      const { runGenerationDrain } =
-        await import("./workers/generationDrain.js");
-      await runGenerationDrain();
-    })
-    .catch((err) => {
-      logger.error(
-        { err },
-        "[Generation drain] Running the queue in this process failed"
-      );
-    })
-    .finally(() => {
-      inFlight = false;
-      if (again) requestGenerationDrain();
-    });
+  let markSent: () => void = () => undefined;
+  const sent = new Promise<void>((resolve) => {
+    markSent = resolve;
+  });
+  void sendDrainRequest(() => markSent());
+
+  let timer: NodeJS.Timeout | undefined;
+  const waited = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, SEND_WAIT_MS);
+  });
+  return Promise.race([sent, waited]).finally(() => clearTimeout(timer));
 }
 
 /** The scheduled sweep's safety net: a drain whenever page jobs are queued or held. Never throws. */
@@ -134,9 +200,10 @@ export async function requestGenerationDrainIfQueued(): Promise<void> {
       )
     );
     // Active counts too: a job whose drain was cut off stays active until its lock lapses, and only a running worker
-    // moves it back to the queue.
-    if (Object.values(counts).some((count) => count > 0))
-      requestGenerationDrain();
+    // moves it back to the queue. Not waited for: the sweep request is open meanwhile.
+    if (Object.values(counts).some((count) => count > 0)) {
+      void requestGenerationDrain();
+    }
   } catch (err) {
     logger.warn(
       { err },

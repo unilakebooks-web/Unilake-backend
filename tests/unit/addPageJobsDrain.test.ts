@@ -44,6 +44,24 @@ describe("addPageJobs and the drain", () => {
     expect(mocks.order).toEqual(["added", "drain"]);
   });
 
+  it("returns only once the drain request has been sent out", async () => {
+    let sent: () => void = () => undefined;
+    mocks.requestGenerationDrain.mockImplementation(
+      () => new Promise<void>((resolve) => (sent = resolve))
+    );
+    let returned = false;
+    const done = addPageJobs([{ pageVersionId: "pv1", pageNumber: 1 }]).then(
+      () => {
+        returned = true;
+      }
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(returned).toBe(false);
+    sent();
+    await done;
+    expect(returned).toBe(true);
+  });
+
   it("asks for nothing when there is nothing to queue", async () => {
     await addPageJobs([]);
     expect(mocks.addBulk).not.toHaveBeenCalled();
