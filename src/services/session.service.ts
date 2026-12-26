@@ -27,6 +27,7 @@ import type {
   OrderSessionStatus,
 } from "../generated/prisma/client.js";
 import { sdGenerationQueue } from "../jobs/queues.js";
+import { requestGenerationDrain } from "../jobs/generationDrainTrigger.js";
 import { QueueTimeoutError, withinLimit } from "../utils/queueWait.js";
 import {
   MAX_VARIANTS_BEFORE_PAYMENT,
@@ -230,6 +231,9 @@ export async function addPageJobs(
       },
     }))
   ));
+  // Drain mode: the jobs run inside a request this server sends itself. Waits only until that request is written out
+  // (at most a few seconds, before the caller's answer ends its CPU), never for the drain; never throws.
+  await requestGenerationDrain();
 }
 /**
  * Throws if the session is past expiresAt; also flips it to FAILED so future reads

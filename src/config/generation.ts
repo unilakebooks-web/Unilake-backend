@@ -8,6 +8,32 @@ export const GENERATION_LOCK_RENEW_MS = 30 * 1000;
 export const GENERATION_STALLED_CHECK_MS = 30 * 1000;
 export const GENERATION_MAX_STALLED_COUNT = 1;
 
+// Page jobs run inside a drain request (POST /api/internal/generation/drain) when the host gives the process CPU only
+// while it answers a request. The drain stops taking jobs once none is left to take for the settle time, or at the
+// intake limit; then it finishes the jobs it holds and answers. The limit leaves room under the 3600 s request
+// timeout for a job taken just before it (the image service is polled for up to about 17 minutes).
+export const GENERATION_DRAIN_SETTLE_MS = 5 * 1000;
+export const GENERATION_DRAIN_INTAKE_MS = 30 * 60 * 1000;
+// The longest a drain waits for its worker to close (its last jobs to end). Above the longest job, so it only cuts in
+// when the close cannot end (Redis unreachable); the request then answers instead of staying open for good.
+export const GENERATION_DRAIN_CLOSE_LIMIT_MS = 25 * 60 * 1000;
+// The trigger gives up on a drain request after this long. Longer than any drain can run (intake, then the last jobs).
+export const GENERATION_DRAIN_REQUEST_TIMEOUT_MS = 65 * 60 * 1000;
+
+/**
+ * Whether page jobs run only inside drain requests (see GENERATION_DRAIN in .env.example). "on" and "off" decide;
+ * anything else means on in production when the sweep secret (which guards the drain endpoint) is set, else off.
+ */
+export function isGenerationDrainOnly(
+  setting: string | undefined,
+  nodeEnv: string,
+  sweepSecret: string
+): boolean {
+  if (setting === "on") return true;
+  if (setting === "off") return false;
+  return nodeEnv === "production" && sweepSecret !== "";
+}
+
 export const MAX_VARIANTS_BEFORE_PAYMENT = 3;
 export const MAX_VARIANTS_AFTER_PAYMENT = 8;
 

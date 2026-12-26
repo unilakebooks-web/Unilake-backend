@@ -32,7 +32,7 @@ import {
   emitSessionPreviewReady,
   emitSessionPaidReady
 } from "../../websocket/event.js";
-import { stampTextOnPage } from "./sd/textStamp.js";
+import { downloadStampFiles, stampTextOnPage } from "./sd/textStamp.js";
 import { buildWorkflow } from "./sd/workflow.js";
 import { forgetFailedJob } from "./sd/forgetFailedJob.js";
 import { isSubmitOutcomeUnknown, resumableJobId, submitAndAwaitResult } from "./sd/runpodClient.js";
@@ -60,6 +60,19 @@ const MAX_ERROR_MESSAGE_LENGTH = 500;
 // burst of pages cannot starve the visitors this same process is answering. Waiting on the image service is not
 // limited.
 const heavyStage = createConcurrencyLimit(config.generationHeavyStageLimit);
+
+/** The three RunPod inputs as JPEG: the stamped page, the mask, the child photo. Why JPEG: see 5c.5 in processJob. */
+async function toRunpodJpegs(
+  stampedBuffer: Buffer,
+  maskBuffer: Buffer,
+  childPhotoBuffer: Buffer
+): Promise<[Buffer, Buffer, Buffer]> {
+  return [
+    await sharp(stampedBuffer).jpeg({ quality: 88 }).toBuffer(),
+    await sharp(maskBuffer).jpeg({ quality: 88 }).toBuffer(),
+    await decodeChildPhoto(childPhotoBuffer).jpeg({ quality: 88 }).toBuffer(),
+  ];
+}
 
 /**
  * Keeps the id of the RunPod job as soon as it exists, so a run of this page that starts again (see
@@ -513,6 +526,28 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
     // gives every session its own copy under sessions/{id}/.
     let textStampedUrl = pageVersion.textStampedUrl;
 
+    // Face pages fetch the mask and the child photo first, before any turn in heavyStage, so a page stamped by
+    // this run can make its JPEG copies for RunPod in the same turn as the stamp (see below).
+    // Photo cache is acquired here; must be released in finally block below.
+    let faceInputs: { maskBuffer: Buffer; childPhotoBuffer: Buffer } | null = null;
+    // The JPEG copies made in the stamp's turn; null when the stamp was kept from an earlier run.
+    let stampTurnJpegs: [Buffer, Buffer, Buffer] | null = null;
+
+    if (page.hasFace) {
+      const maskBuffer = await downloadFileToBuffer(
+        "public",
+        getKeyFromPublicUrl(page.maskUrl!) // guarded above
+      );
+
+      const childPhotoBuffer = await acquirePhoto(
+        sessionId,
+        orderSession.bestPhotoUrl! // guarded above
+      );
+      photoAcquired = true;
+      acquiredPhotoKey = orderSession.bestPhotoUrl!;
+      faceInputs = { maskBuffer, childPhotoBuffer };
+    }
+
     if (textStampedUrl) {
       logger.info(
         { pageVersionId, textStampedUrl },
@@ -524,14 +559,28 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
         data: { status: "TEXT_STAMPING" },
       });
 
-      const stampedBuffer = await heavyStage(() =>
-        stampTextOnPage({
+      // The artwork and fonts are fetched before the turn, so the one CPU slot never waits on storage.
+      const stampFiles = await downloadStampFiles({ page, bubbles: page.bubbles });
+
+      // A face page also makes its JPEG copies for RunPod in this turn, from the stamp still in memory. In a turn
+      // of their own they queued behind the stamps of every other page of a burst, so no page reached RunPod
+      // until the whole burst was stamped; now the first page goes after one stamp.
+      const { stampedBuffer, jpegs } = await heavyStage(async () => {
+        const stamped = await stampTextOnPage({
           page,
           bubbles: page.bubbles,
           childName: orderSession.childName!, // guarded above
           pronounKey: orderSession.pronounKey!, // guarded above
-        })
-      );
+          files: stampFiles,
+        });
+        return {
+          stampedBuffer: stamped,
+          jpegs: faceInputs
+            ? await toRunpodJpegs(stamped, faceInputs.maskBuffer, faceInputs.childPhotoBuffer)
+            : null,
+        };
+      });
+      stampTurnJpegs = jpegs;
 
       const stampedKey = `sessions/${sessionId}/stamped/${fileName}.png`;
       await uploadFile("public", stampedKey, stampedBuffer, "image/png");
@@ -589,23 +638,21 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       );
     } else {
       // === 5a. GATHER INPUTS FOR COMFYUI ===
-      const stampedBufferForComfy = await downloadFileToBuffer(
-        "public",
-        getKeyFromPublicUrl(textStampedUrl)
-      );
-
-      const maskBuffer = await downloadFileToBuffer(
-        "public",
-        getKeyFromPublicUrl(page.maskUrl!) // guarded above
-      );
-
-      // Photo cache is acquired here; must be released in finally block below.
-      const childPhotoBuffer = await acquirePhoto(
-        sessionId,
-        orderSession.bestPhotoUrl! // guarded above
-      );
-      photoAcquired = true;
-      acquiredPhotoKey = orderSession.bestPhotoUrl!;
+      //
+      // The mask and the child photo were fetched in section 4, for every face page. Only a stamp kept from an
+      // earlier run is read back from storage; one made by this run is already converted.
+      if (!faceInputs) {
+        throw new Error(`Face page ${page.id} has no mask or photo`);
+      }
+      const { maskBuffer, childPhotoBuffer } = faceInputs;
+      const comfyInput: { jpegs: [Buffer, Buffer, Buffer] } | { storedStamp: Buffer } = stampTurnJpegs
+        ? { jpegs: stampTurnJpegs }
+        : {
+            storedStamp: await downloadFileToBuffer(
+              "public",
+              getKeyFromPublicUrl(textStampedUrl)
+            ),
+          };
 
       // === 5b. BUILD THE PATCHED WORKFLOW ===
       //
@@ -654,11 +701,11 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       // slightly blur those edges. If face-swap boundaries look soft in
       // testing, revert the mask to PNG (see loose ends in CURRENT_STATE).
       const [stampedJpegBuffer, maskJpegBuffer, childPhotoJpegBuffer] =
-        await heavyStage(async () => [
-          await sharp(stampedBufferForComfy).jpeg({ quality: 88 }).toBuffer(),
-          await sharp(maskBuffer).jpeg({ quality: 88 }).toBuffer(),
-          await decodeChildPhoto(childPhotoBuffer).jpeg({ quality: 88 }).toBuffer(),
-        ]);
+        "jpegs" in comfyInput
+          ? comfyInput.jpegs
+          : await heavyStage(() =>
+              toRunpodJpegs(comfyInput.storedStamp, maskBuffer, childPhotoBuffer)
+            );
 
       logger.debug(
         {
@@ -870,23 +917,41 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
   }
 }
 
-export const generationWorker = new Worker<GeneratePageJobData>(
-  "sd-generation",
-  processJob,
-  {
-    connection: redisClient,
-    concurrency: config.generationConcurrency,
-    lockDuration: GENERATION_LOCK_DURATION_MS,
-    lockRenewTime: GENERATION_LOCK_RENEW_MS,
-    stalledInterval: GENERATION_STALLED_CHECK_MS,
-    maxStalledCount: GENERATION_MAX_STALLED_COUNT,
-  }
-);
+/**
+ * A worker of the page queue with this file's settings and handlers. The always running one below is one; a drain
+ * request opens another for as long as it runs (see generationDrain.ts). `around` wraps every job, so the drain can
+ * tell how many of its jobs are still running.
+ */
+export function createGenerationWorker(
+  autorun: boolean,
+  around: (run: () => Promise<void>) => Promise<void> = (run) => run()
+): Worker<GeneratePageJobData> {
+  const worker = new Worker<GeneratePageJobData>(
+    "sd-generation",
+    (job) => around(() => processJob(job)),
+    {
+      connection: redisClient,
+      concurrency: config.generationConcurrency,
+      lockDuration: GENERATION_LOCK_DURATION_MS,
+      lockRenewTime: GENERATION_LOCK_RENEW_MS,
+      stalledInterval: GENERATION_STALLED_CHECK_MS,
+      maxStalledCount: GENERATION_MAX_STALLED_COUNT,
+      autorun,
+    }
+  );
 
-// A job whose lock lapsed is about to be run again; say so, so a starved process shows up in the log.
-generationWorker.on("stalled", (jobId) => {
-  logger.warn({ jobId }, "[SD Worker] Job stalled, it will be run again");
-});
+  // A job whose lock lapsed is about to be run again; say so, so a starved process shows up in the log.
+  worker.on("stalled", (jobId) => {
+    logger.warn({ jobId }, "[SD Worker] Job stalled, it will be run again");
+  });
+  worker.on("failed", handleFailedJob);
+
+  return worker;
+}
+
+// In drain mode page jobs run only inside drain requests: outside a request the host gives this process almost no
+// CPU, so a job this worker took would crawl. The worker is still made (initJobs closes it) but never started.
+export const generationWorker = createGenerationWorker(!config.generationDrainOnly);
 
 /**
  * Everything that follows a page giving up for good: mark the row FAILED,
@@ -1015,7 +1080,7 @@ export async function settleTerminalPageFailure(
   return { flipped };
 }
 
-generationWorker.on("failed", async (job, err) => {
+async function handleFailedJob(job: Job<GeneratePageJobData> | undefined, err: Error): Promise<void> {
   logger.error(
     { jobId: job?.id, pageVersionId: job?.data?.pageVersionId, err },
     "[SD Worker] Job failed"
@@ -1050,4 +1115,4 @@ generationWorker.on("failed", async (job, err) => {
       "[SD Worker] Terminal-failure handler crashed"
     );
   }
-});
+}

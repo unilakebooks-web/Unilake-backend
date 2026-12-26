@@ -1,9 +1,12 @@
 import { logger } from "../../lib/logger.js";
+import { config } from "../../config/env.js";
 import { logRedisProblem } from "../../lib/redisLog.js";
 // import { hdWorker } from "./hdWorker.js";
 import { pdfWorker } from "./pdfWorker.js";
 import { shiprocketWorker } from "./shiprocketWorker.js";
 import { generationWorker } from "./generationWorker.js";
+import { closeGenerationDrain } from "./generationDrain.js";
+import { requestGenerationDrainIfQueued } from "../generationDrainTrigger.js";
 import { sweepExpiredSessions } from "../../services/session.service.js";
 import { sweepStuckPageVersions } from "./stuckPageSweeper.js";
 import { sweepExpiredCoupons } from "../../services/coupon.service.js";
@@ -39,7 +42,14 @@ export const initJobs = () => {
     worker.on("error", (err) => logRedisProblem(err, `worker ${worker.name}`));
   }
 
-  logger.info(`All ${workers.length} workers are actively listening to their respective queues.`);
+  // In drain mode the page worker is made but not started (see generationWorker.ts).
+  const listening = config.generationDrainOnly ? `${workers.length - 1} of ${workers.length}` : `All ${workers.length}`;
+  logger.info(`${listening} workers are actively listening to their respective queues.`);
+  if (config.generationDrainOnly) {
+    logger.info("Drain mode: page jobs run only inside drain requests, the page worker is not started");
+    // Pages left queued by the version this one replaces get a drain now, not at the next sweep.
+    void requestGenerationDrainIfQueued();
+  }
 
   // First run fires after the interval, not on boot. Overlapping runs across instances are safe (updateMany no-ops duplicates), and each sweep also takes a Redis lock
   // with the name used in scheduledSweeps.service.ts so that one instance runs it at a time.
@@ -117,7 +127,7 @@ export const initJobs = () => {
     clearInterval(sampleSweepTimer);
     
     // Close all workers in parallel
-    await Promise.all(workers.map(worker => worker.close()));
+    await Promise.all([...workers.map(worker => worker.close()), closeGenerationDrain()]);
     
     logger.info("All background workers closed cleanly.");
   };

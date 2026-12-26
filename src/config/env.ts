@@ -3,6 +3,7 @@ import { normalizeSweepSecret } from "../utils/sweepAuth.js";
 import { MIN_SECRET_LENGTH, shortSecrets } from "./secretStrength.js";
 import { DEFAULT_DAILY_PREVIEW_JOB_CAP, positiveIntegerOr, positiveNumberOr } from "./usageLimits.js";
 import { DEFAULT_PAYMENT_MESSAGE_RETENTION_DAYS } from "./paymentMessages.js";
+import { isGenerationDrainOnly } from "./generation.js";
 
 dotenv.config();
 
@@ -159,6 +160,15 @@ export const config = {
   // Optional. How many of those jobs may be in the CPU heavy picture work (text stamping, JPEG conversion, the browser copy) at
   // the same moment; the others wait their turn. A missing, zero or invalid value means 1.
   generationHeavyStageLimit: positiveIntegerOr(process.env.GENERATION_HEAVY_STAGE_LIMIT, 1),
+  // Optional. "on": page jobs run only inside POST /api/internal/generation/drain requests, which this server sends to itself
+  // when it queues pages; "off": the always running worker takes them. Empty means ON in production when SWEEP_SECRET is set,
+  // on purpose: production gets drain mode with no settings change. Elsewhere empty means off. To go back in production,
+  // revert the change (or set GENERATION_DRAIN=off, which needs a Cloud Run settings change).
+  generationDrainOnly: isGenerationDrainOnly(
+    process.env.GENERATION_DRAIN,
+    process.env.NODE_ENV || "development",
+    normalizeSweepSecret(process.env.SWEEP_SECRET)
+  ),
   // Development only (optional, comma separated): the only addresses that may receive mail when NODE_ENV is not "production".
   // Empty means no real mail leaves a development or test run. Ignored in production (lib/email.ts).
   devEmailAllowlist: (process.env.DEV_EMAIL_ALLOWLIST ?? "")
