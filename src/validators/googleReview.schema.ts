@@ -60,6 +60,11 @@ export const updateGoogleReviewSchema = z
     message: "At least one field must be provided to update",
   });
 
+// On or off for the wait screen (copy of setCustomerReviewWaitScreenSchema).
+export const setGoogleReviewWaitScreenSchema = z.object({
+  showOnWaitScreen: z.boolean({ message: "showOnWaitScreen must be true or false" }),
+});
+
 // Every review, in the new order (copy of reorderCustomerReviewsSchema).
 export const reorderGoogleReviewsSchema = z.object({
   orderedIds: z

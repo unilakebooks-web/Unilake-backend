@@ -982,6 +982,10 @@ model CustomerReview {
   // by the admin's reorder; a new video keeps the default 0, so it shows first.
   sortOrder Int @default(0)
 
+  // Whether the video may be one of those on the wait screen while a free preview
+  // is made. On by default, so every video can show there until an admin turns it off.
+  showOnWaitScreen Boolean @default(true)
+
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
@@ -1278,6 +1282,10 @@ model GoogleReview {
   // Website order of the reviews, ascending, ties newest first. Renumbered 0..N-1
   // by the admin's reorder; a new review keeps the default 0, so it shows first.
   sortOrder Int @default(0)
+
+  // Whether the review may be one of those on the wait screen while a free preview
+  // is made. On by default, so every review can show there until an admin turns it off.
+  showOnWaitScreen Boolean @default(true)
 
   // The books this review is shown under, besides the lists every page shows.
   comics GoogleReviewComic[]

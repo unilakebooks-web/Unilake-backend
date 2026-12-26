@@ -18,6 +18,12 @@ export const createCustomerReviewSchema = z.object({
 });
 
 
+// On or off for the wait screen. A real boolean only: "false" as text would read as true.
+export const setCustomerReviewWaitScreenSchema = z.object({
+  showOnWaitScreen: z.boolean({ message: "showOnWaitScreen must be true or false" }),
+});
+
+
 // Every video, in the new order (copy of reorderTeamMembersSchema).
 export const reorderCustomerReviewsSchema = z.object({
   orderedIds: z
