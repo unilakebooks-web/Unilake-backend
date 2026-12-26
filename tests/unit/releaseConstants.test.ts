@@ -69,6 +69,9 @@ vi.mock("../../src/services/teamMail.service.js", () => ({
 vi.mock("../../src/services/runpodBalance.service.js", () => ({
   checkRunpodBalance: vi.fn().mockResolvedValue(0),
 }));
+vi.mock("../../src/services/runpodKeepAwake.service.js", () => ({
+  keepRunpodAwake: vi.fn().mockResolvedValue(0),
+}));
 // session.service.js is shared by the sweeps and the share service: one mock gives both what they import.
 vi.mock("../../src/services/refund.service.js", () => ({
   sweepRefunds: vi.fn().mockResolvedValue(0),
