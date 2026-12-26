@@ -1,7 +1,7 @@
 // After page jobs are queued the server sends itself a drain request (see generationDrainTrigger.ts). The caller
 // waits only until that request is written out, never for the drain, and is never broken by it; only one request is
-// in flight per process; a quick failure that may pass is tried again; and a drain that cannot be reached runs the
-// queue here for a short while without blocking the next request. A real local HTTP server plays the drain endpoint.
+// in flight per process while its drain takes jobs; a quick failure that may pass is tried again; a refused drain runs
+// the queue here for a short while without blocking the next request, and an unreachable one leaves it to the next request. A real local HTTP server plays the drain endpoint.
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -180,16 +180,52 @@ describe("drain trigger", () => {
     await vi.waitFor(() => expect(seen).toHaveLength(2));
   });
 
-  it("never throws, waits at most a few seconds when nothing answers, then runs the queue here", async () => {
+  it("never throws, waits at most a few seconds when nothing answers, and leaves the queue to the next request", async () => {
     holder.config.betterAuthUrl = "http://127.0.0.1:1/";
     const startedAt = Date.now();
     await expect(requestGenerationDrain()).resolves.toBeUndefined();
     expect(Date.now() - startedAt).toBeLessThan(3000);
-    // Three tries over about seven seconds, then the local run.
-    await vi.waitFor(() => expect(holder.localDrain).toHaveBeenCalledTimes(1), {
-      timeout: 10000,
-    });
+    // Three tries over about seven seconds, then nothing runs here: that would make pages without CPU.
+    await pause(9000);
+    expect(holder.localDrain).not.toHaveBeenCalled();
+    // The slot is free again, so the next queued page sends a request.
+    holder.config.betterAuthUrl = address;
+    await requestGenerationDrain();
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
   }, 15000);
+
+  it("asks again when the drain was stopped by a shutdown", async () => {
+    answers = [{ status: 200, afterMs: 0, data: { stoppedBy: "shutdown" } }];
+    await requestGenerationDrain();
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    await pause(150);
+    expect(seen).toHaveLength(2);
+  });
+
+  it("sends another request once the open one is older than the drain's intake limit", async () => {
+    const realNow = Date.now.bind(Date);
+    let offset = 0;
+    const clock = vi
+      .spyOn(Date, "now")
+      .mockImplementation(() => realNow() + offset);
+    try {
+      answers = [{ status: 200, afterMs: 1500, data: { stoppedBy: "limit" } }];
+      await requestGenerationDrain();
+      await vi.waitFor(() => expect(seen).toHaveLength(1));
+      // Still open and young: a call only notes that another request should follow.
+      await requestGenerationDrain();
+      await pause(100);
+      expect(seen).toHaveLength(1);
+      // Older than the intake limit: its drain may be finishing without taking jobs, so the call sends a request.
+      offset = 31 * 60 * 1000;
+      await requestGenerationDrain();
+      await vi.waitFor(() => expect(seen).toHaveLength(2));
+    } finally {
+      clock.mockRestore();
+      // Let both requests and the follow-up the "limit" answer asks for finish before the next test.
+      await pause(2500);
+    }
+  });
 
   it("asks again, without running the queue here, when a long drain is cut off", async () => {
     const realNow = Date.now.bind(Date);

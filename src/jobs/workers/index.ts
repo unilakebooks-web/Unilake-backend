@@ -6,6 +6,7 @@ import { pdfWorker } from "./pdfWorker.js";
 import { shiprocketWorker } from "./shiprocketWorker.js";
 import { generationWorker } from "./generationWorker.js";
 import { closeGenerationDrain } from "./generationDrain.js";
+import { requestGenerationDrainIfQueued } from "../generationDrainTrigger.js";
 import { sweepExpiredSessions } from "../../services/session.service.js";
 import { sweepStuckPageVersions } from "./stuckPageSweeper.js";
 import { sweepExpiredCoupons } from "../../services/coupon.service.js";
@@ -46,6 +47,8 @@ export const initJobs = () => {
   logger.info(`${listening} workers are actively listening to their respective queues.`);
   if (config.generationDrainOnly) {
     logger.info("Drain mode: page jobs run only inside drain requests, the page worker is not started");
+    // Pages left queued by the version this one replaces get a drain now, not at the next sweep.
+    void requestGenerationDrainIfQueued();
   }
 
   // First run fires after the interval, not on boot. Overlapping runs across instances are safe (updateMany no-ops duplicates), and each sweep also takes a Redis lock

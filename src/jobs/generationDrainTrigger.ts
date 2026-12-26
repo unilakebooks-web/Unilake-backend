@@ -11,7 +11,7 @@ import { config } from "../config/env.js";
 import { logger } from "../lib/logger.js";
 import { withinLimit } from "../utils/queueWait.js";
 import { sdGenerationQueue } from "./queues.js";
-import { GENERATION_DRAIN_REQUEST_TIMEOUT_MS } from "../config/generation.js";
+import { GENERATION_DRAIN_INTAKE_MS, GENERATION_DRAIN_REQUEST_TIMEOUT_MS } from "../config/generation.js";
 import type { DrainResult } from "./workers/generationDrain.js";
 
 // A drain request that fails after running at least this long reached a drain that was then cut off (its instance
@@ -22,14 +22,18 @@ const RETRY_DELAYS_MS = [2000, 5000];
 // How long the caller waits for the request to be written out. The caller is usually answering a customer, and once
 // that answer has gone the host may give this process too little CPU to send anything at all.
 const SEND_WAIT_MS = 2500;
-// A drain that cannot be reached at all (the route is missing on an older version during a deploy, or the secret is
-// refused) runs the queue in this process for this long instead, so the pages do not wait for nothing. Slow without a
-// request, and short so that the next queued page or sweep sends a real drain request again.
+// A drain that is refused (the route is missing on an older version during a deploy, or the secret is refused) runs
+// the queue in this process for this long instead, so the pages do not wait for nothing. Slow without a request, and
+// short so that the next queued page or sweep sends a real drain request again. Other failures do not do this: the
+// next queued page or the next sweep asks again, so no page is made without CPU only because the network blinked.
 const LOCAL_DRAIN_INTAKE_MS = 60 * 1000;
 
-// One drain request in flight per process: that drain takes every job queued while it runs. A call meanwhile only
-// notes that another request should follow, in case the running drain was already winding down.
-let inFlight = false;
+// One drain request at a time per process while its drain still takes jobs: that drain takes every job queued while it
+// runs. A call meanwhile only notes that another request should follow. Once the newest request is older than the
+// drain's intake limit, its drain may be finishing without taking new jobs (for up to its close limit), so a call then
+// sends another request and the new pages get a drain of their own.
+let inFlight = 0;
+let newestSentAt = 0;
 let again = false;
 
 /** The drain endpoint answered 401 or 404: trying again will not help. */
@@ -113,8 +117,8 @@ async function sendDrainRequest(onSent: () => void): Promise<void> {
       try {
         const outcome = await postDrain(onSent);
         logger.info({ outcome }, "[Generation drain] Drain request finished");
-        // Stopped at its intake limit with jobs possibly left: the next drain takes them.
-        if (outcome.stoppedBy === "limit") again = true;
+        // Stopped at its intake limit, or by a shutdown (a deploy), with jobs possibly left: the next drain takes them.
+        if (outcome.stoppedBy === "limit" || outcome.stoppedBy === "shutdown") again = true;
         return;
       } catch (err) {
         if (Date.now() - startedAt >= QUICK_FAILURE_MS) {
@@ -134,13 +138,22 @@ async function sendDrainRequest(onSent: () => void): Promise<void> {
           await sleep(delayMs);
           continue;
         }
+        if (!(err instanceof DrainRefusedError)) {
+          // Not refused, only unreachable for now: running the queue here would make pages without CPU. The next
+          // queued page or the next sweep (every 5 minutes) asks again.
+          logger.error(
+            { err },
+            "[Generation drain] No drain could be reached; the next queued page or sweep asks again"
+          );
+          return;
+        }
         logger.error(
           { err },
-          "[Generation drain] No drain could be reached, running the queue in this process for a short while"
+          "[Generation drain] Drain refused, running the queue in this process for a short while"
         );
         // Released first: a page queued meanwhile, or the next sweep, sends a real drain request.
         released = true;
-        inFlight = false;
+        inFlight--;
         again = false;
         onSent();
         await drainHere();
@@ -155,8 +168,8 @@ async function sendDrainRequest(onSent: () => void): Promise<void> {
   } finally {
     onSent();
     if (!released) {
-      inFlight = false;
-      if (again) void requestGenerationDrain();
+      inFlight--;
+      if (again && inFlight === 0) void requestGenerationDrain();
     }
   }
 }
@@ -167,11 +180,12 @@ async function sendDrainRequest(onSent: () => void): Promise<void> {
  */
 export function requestGenerationDrain(): Promise<void> {
   if (!config.generationDrainOnly) return Promise.resolve();
-  if (inFlight) {
+  if (inFlight > 0 && Date.now() - newestSentAt < GENERATION_DRAIN_INTAKE_MS) {
     again = true;
     return Promise.resolve();
   }
-  inFlight = true;
+  inFlight++;
+  newestSentAt = Date.now();
   again = false;
 
   let markSent: () => void = () => undefined;
