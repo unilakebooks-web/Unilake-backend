@@ -32,7 +32,7 @@ import {
   emitSessionPreviewReady,
   emitSessionPaidReady
 } from "../../websocket/event.js";
-import { stampTextOnPage } from "./sd/textStamp.js";
+import { downloadStampFiles, stampTextOnPage } from "./sd/textStamp.js";
 import { buildWorkflow } from "./sd/workflow.js";
 import { forgetFailedJob } from "./sd/forgetFailedJob.js";
 import { isSubmitOutcomeUnknown, resumableJobId, submitAndAwaitResult } from "./sd/runpodClient.js";
@@ -524,12 +524,16 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
         data: { status: "TEXT_STAMPING" },
       });
 
+      // The artwork and fonts are fetched before the turn, so the one CPU slot never waits on storage.
+      const stampFiles = await downloadStampFiles({ page, bubbles: page.bubbles });
+
       const stampedBuffer = await heavyStage(() =>
         stampTextOnPage({
           page,
           bubbles: page.bubbles,
           childName: orderSession.childName!, // guarded above
           pronounKey: orderSession.pronounKey!, // guarded above
+          files: stampFiles,
         })
       );
 

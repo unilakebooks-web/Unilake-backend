@@ -98,6 +98,14 @@ type StampTextParams = {
   bubbles: BubbleWithFont[];
   childName: string;
   pronounKey: PronounKey;
+  /** The files, when the caller fetched them already (see downloadStampFiles). Fetched here when absent. */
+  files?: StampFiles;
+};
+
+/** What a stamp reads from storage: the artwork, and every font file keyed by its fileUrl. */
+export type StampFiles = {
+  artworkBuffer: Buffer;
+  fontBuffers: Map<string, Buffer>;
 };
 
 /**
@@ -879,6 +887,40 @@ function resolveNameFill(bubble: BubbleWithFont): string | null {
 // ============================================================
 
 /**
+ * Fetch the artwork and every font the page's bubbles use, the fonts side by
+ * side, for stampTextOnPage to take as `files`.
+ *
+ * The page worker calls this before it waits for its turn at the CPU heavy
+ * work and passes the result in, so the one slot that stamps pages never sits
+ * waiting on storage. Stamping from these files gives exactly the same page.
+ */
+export async function downloadStampFiles(
+  params: Pick<StampTextParams, "page" | "bubbles">,
+): Promise<StampFiles> {
+  const { page, bubbles } = params;
+
+  if (!page.artworkUrl) {
+    throw new ValidationError(
+      `Page ${page.id} is missing artwork, cannot stamp text.`,
+    );
+  }
+
+  const fontKeys = [
+    ...new Set(bubbles.flatMap((bubble) => (bubble.font ? [bubble.font.fileUrl] : []))),
+  ];
+
+  const [artworkBuffer, fontFiles] = await Promise.all([
+    downloadFileToBuffer("public", getKeyFromPublicUrl(page.artworkUrl)),
+    Promise.all(fontKeys.map((key) => downloadFileToBuffer("private", key))),
+  ]);
+
+  return {
+    artworkBuffer,
+    fontBuffers: new Map(fontKeys.map((key, index) => [key, fontFiles[index]!])),
+  };
+}
+
+/**
  * Stamp personalized dialogue onto a page's artwork.
  *
  * Downloads the artwork and every font referenced by the page's bubbles,
@@ -904,7 +946,8 @@ export async function stampTextOnPage(params: StampTextParams): Promise<Buffer> 
 
   // --- Download artwork ---
   const artworkKey = getKeyFromPublicUrl(page.artworkUrl);
-  const artworkBuffer = await downloadFileToBuffer("public", artworkKey);
+  const artworkBuffer =
+    params.files?.artworkBuffer ?? (await downloadFileToBuffer("public", artworkKey));
 
   logger.debug(
     { pageId: page.id, bubbleCount: bubbles.length },
@@ -925,7 +968,9 @@ export async function stampTextOnPage(params: StampTextParams): Promise<Buffer> 
     if (!bubble.font) continue;
     if (fontCache.has(bubble.font.fileUrl)) continue;
 
-    const fontBuffer = await downloadFileToBuffer("private", bubble.font.fileUrl);
+    const fontBuffer =
+      params.files?.fontBuffers.get(bubble.font.fileUrl) ??
+      (await downloadFileToBuffer("private", bubble.font.fileUrl));
     const font = parseFont(fontBuffer, bubble.font.name, bubble.font.fileUrl);
 
     // Probe for shaper compatibility here, once, while we hold the font - not
