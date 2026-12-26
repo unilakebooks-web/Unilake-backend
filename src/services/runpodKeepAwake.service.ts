@@ -41,9 +41,10 @@ async function lastJobAt(): Promise<Date | null> {
       select: { value: true },
     }),
   ]);
-  const times = [page?.createdAt.getTime(), Date.parse(pinged?.value ?? "")].filter(
-    (t): t is number => typeof t === "number" && Number.isFinite(t)
-  );
+  const times = [
+    page?.createdAt.getTime(),
+    Date.parse(pinged?.value ?? ""),
+  ].filter((t): t is number => typeof t === "number" && Number.isFinite(t));
   return times.length > 0 ? new Date(Math.max(...times)) : null;
 }
 
@@ -101,7 +102,10 @@ async function pingWhenQuiet(now: Date): Promise<number> {
   let done = false;
   try {
     const last = await lastJobAt();
-    if (last && now.getTime() - last.getTime() < KEEP_AWAKE_AFTER_DAYS * DAY_MS) {
+    if (
+      last &&
+      now.getTime() - last.getTime() < KEEP_AWAKE_AFTER_DAYS * DAY_MS
+    ) {
       done = true;
       return 0;
     }
@@ -118,7 +122,10 @@ async function pingWhenQuiet(now: Date): Promise<number> {
     );
     return 1;
   } catch (err) {
-    logger.error({ err }, "[Runpod keep awake] could not send the keep-awake job, trying again at the next run");
+    logger.error(
+      { err },
+      "[Runpod keep awake] could not send the keep-awake job, trying again at the next run"
+    );
     return 0;
   } finally {
     if (!done) await giveBackDay(PING_CHECKED_KEY, today);
@@ -131,7 +138,10 @@ async function pingWhenQuiet(now: Date): Promise<number> {
  * mail that found no room is tried again by the next run.
  */
 async function checkMaxWorkers(now: Date): Promise<number> {
-  if ((config.teamAlertEmails ?? []).length === 0 || istHour(now) < TEAM_SUMMARY_HOUR) {
+  if (
+    (config.teamAlertEmails ?? []).length === 0 ||
+    istHour(now) < TEAM_SUMMARY_HOUR
+  ) {
     return 0;
   }
   const today = indiaDate(istDayStart(now));
@@ -143,7 +153,10 @@ async function checkMaxWorkers(now: Date): Promise<number> {
       max = await readMaxWorkers();
     } catch (err) {
       done = true;
-      logger.warn({ err }, "[Runpod keep awake] could not read the endpoint's max workers");
+      logger.warn(
+        { err },
+        "[Runpod keep awake] could not read the endpoint's max workers"
+      );
       return 0;
     }
     const expected = config.runpod.expectedMaxWorkers;
@@ -151,7 +164,10 @@ async function checkMaxWorkers(now: Date): Promise<number> {
       done = true;
       return 0;
     }
-    logger.warn({ max, expected }, "[Runpod keep awake] max workers is lower than expected");
+    logger.warn(
+      { max, expected },
+      "[Runpod keep awake] max workers is lower than expected"
+    );
     const sent = await notifyTeamRunpodWorkersLow(max, expected, now);
     if (sent > 0) done = true;
     return sent;
