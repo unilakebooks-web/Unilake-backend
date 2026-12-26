@@ -908,23 +908,41 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
   }
 }
 
-export const generationWorker = new Worker<GeneratePageJobData>(
-  "sd-generation",
-  processJob,
-  {
-    connection: redisClient,
-    concurrency: config.generationConcurrency,
-    lockDuration: GENERATION_LOCK_DURATION_MS,
-    lockRenewTime: GENERATION_LOCK_RENEW_MS,
-    stalledInterval: GENERATION_STALLED_CHECK_MS,
-    maxStalledCount: GENERATION_MAX_STALLED_COUNT,
-  }
-);
+/**
+ * A worker of the page queue with this file's settings and handlers. The always running one below is one; a drain
+ * request opens another for as long as it runs (see generationDrain.ts). `around` wraps every job, so the drain can
+ * tell how many of its jobs are still running.
+ */
+export function createGenerationWorker(
+  autorun: boolean,
+  around: (run: () => Promise<void>) => Promise<void> = (run) => run()
+): Worker<GeneratePageJobData> {
+  const worker = new Worker<GeneratePageJobData>(
+    "sd-generation",
+    (job) => around(() => processJob(job)),
+    {
+      connection: redisClient,
+      concurrency: config.generationConcurrency,
+      lockDuration: GENERATION_LOCK_DURATION_MS,
+      lockRenewTime: GENERATION_LOCK_RENEW_MS,
+      stalledInterval: GENERATION_STALLED_CHECK_MS,
+      maxStalledCount: GENERATION_MAX_STALLED_COUNT,
+      autorun,
+    }
+  );
 
-// A job whose lock lapsed is about to be run again; say so, so a starved process shows up in the log.
-generationWorker.on("stalled", (jobId) => {
-  logger.warn({ jobId }, "[SD Worker] Job stalled, it will be run again");
-});
+  // A job whose lock lapsed is about to be run again; say so, so a starved process shows up in the log.
+  worker.on("stalled", (jobId) => {
+    logger.warn({ jobId }, "[SD Worker] Job stalled, it will be run again");
+  });
+  worker.on("failed", handleFailedJob);
+
+  return worker;
+}
+
+// In drain mode page jobs run only inside drain requests: outside a request the host gives this process almost no
+// CPU, so a job this worker took would crawl. The worker is still made (initJobs closes it) but never started.
+export const generationWorker = createGenerationWorker(!config.generationDrainOnly);
 
 /**
  * Everything that follows a page giving up for good: mark the row FAILED,
@@ -1053,7 +1071,7 @@ export async function settleTerminalPageFailure(
   return { flipped };
 }
 
-generationWorker.on("failed", async (job, err) => {
+async function handleFailedJob(job: Job<GeneratePageJobData> | undefined, err: Error): Promise<void> {
   logger.error(
     { jobId: job?.id, pageVersionId: job?.data?.pageVersionId, err },
     "[SD Worker] Job failed"
@@ -1088,4 +1106,4 @@ generationWorker.on("failed", async (job, err) => {
       "[SD Worker] Terminal-failure handler crashed"
     );
   }
-});
+}

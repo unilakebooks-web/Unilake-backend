@@ -18,6 +18,7 @@ const sweeps = vi.hoisted(() => ({
   previewRefunds: vi.fn(),
   recovery: vi.fn(),
   balance: vi.fn(),
+  drain: vi.fn(),
 }));
 // The lock is covered in crossInstanceSafety.test.ts; here every sweep just runs.
 const held = vi.hoisted(() => new Set<string>());
@@ -82,6 +83,9 @@ vi.mock("../../src/services/broadcast.service.js", () => ({
 vi.mock("../../src/lib/logger.js", () => ({
   logger: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
 }));
+vi.mock("../../src/jobs/generationDrainTrigger.js", () => ({
+  requestGenerationDrainIfQueued: sweeps.drain,
+}));
 
 import { logger } from "../../src/lib/logger.js";
 import {
@@ -109,9 +113,19 @@ beforeEach(() => {
   sweeps.previewRefunds.mockReset().mockResolvedValue(0);
   sweeps.recovery.mockReset().mockResolvedValue(0);
   sweeps.balance.mockReset().mockResolvedValue(0);
+  sweeps.drain.mockReset().mockResolvedValue(undefined);
 });
 
 describe("runScheduledSweeps", () => {
+  it("asks for a page drain before the sweeps, without waiting for it", async () => {
+    sweeps.drain.mockReturnValue(new Promise(() => {}));
+    await runScheduledSweeps();
+    expect(sweeps.drain).toHaveBeenCalledTimes(1);
+    expect(sweeps.drain.mock.invocationCallOrder[0]).toBeLessThan(
+      sweeps.sessions.mock.invocationCallOrder[0]!
+    );
+  });
+
   it("reports a sweep another instance is running as skipped, not as an empty success", async () => {
     held.add("refunds");
     try {

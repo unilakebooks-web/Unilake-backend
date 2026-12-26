@@ -16,6 +16,7 @@ import { sweepPaidPreviews } from "./paidPreviewSweep.service.js";
 import { sweepPreviewRefunds } from "./paidPreviewRefund.service.js";
 import { sweepPaymentRecovery } from "./paymentRecovery.service.js";
 import { withSweepLock } from "../utils/sweepLock.js";
+import { requestGenerationDrainIfQueued } from "../jobs/generationDrainTrigger.js";
 import { config } from "../config/env.js";
 import { logger } from "../lib/logger.js";
 
@@ -101,6 +102,8 @@ export async function runScheduledSweeps(): Promise<{
     return { skipped: true, results: [] };
   }
   running = true;
+  // Page jobs that no drain request is running (one never arrived, or was cut off) get one now, before the sweeps.
+  void requestGenerationDrainIfQueued();
   try {
     const results: SweepResult[] = [];
     for (const sweep of SWEEPS) {
