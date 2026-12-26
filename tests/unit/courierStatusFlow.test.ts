@@ -274,6 +274,33 @@ describe("Shiprocket webhook for a returned parcel", () => {
   });
 });
 
+describe("Shiprocket webhook delivery time", () => {
+  it("stores the courier's India time as the delivery time", async () => {
+    prismaMock.order.findFirst.mockResolvedValue({
+      id: ORDER_ID,
+      status: "SHIPPED",
+      shippedAt: new Date(),
+      deliveredAt: null,
+    });
+    await processShiprocketStatusUpdate({
+      awb: "AWB1",
+      current_status: "DELIVERED",
+      current_timestamp: "05 11 2026 14:32:10",
+    });
+    expect(prismaMock.order.updateMany).toHaveBeenCalledWith({
+      where: {
+        id: ORDER_ID,
+        awbNumber: "AWB1",
+        status: { in: ["READY_TO_SHIP", "SHIPPED"] },
+      },
+      data: {
+        status: "DELIVERED",
+        deliveredAt: new Date("2026-11-05T09:02:10Z"),
+      },
+    });
+  });
+});
+
 describe("late scans on a parcel the courier ended", () => {
   it.each([
     ["IN TRANSIT", "CANCELED"],
