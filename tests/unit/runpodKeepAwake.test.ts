@@ -37,6 +37,7 @@ vi.mock("../../src/services/teamMail.service.js", () => ({
 }));
 
 import {
+  KeepAwakeNotSentError,
   keepRunpodAwake,
   readMaxWorkers,
   sendKeepAwakeJob,
@@ -105,9 +106,32 @@ describe("the requests", () => {
     expect(body.policy.executionTimeout).toBe(30000);
   });
 
-  it("throws on a refused job and on an answer without a job id", async () => {
+  it("tells a job that was certainly not queued (refused, or never left) from one that may have been", async () => {
     fetchMock.mockImplementationOnce(() => answer({ error: "no" }, 401));
-    await expect(sendKeepAwakeJob()).rejects.toThrow("HTTP 401");
+    await expect(sendKeepAwakeJob()).rejects.toBeInstanceOf(
+      KeepAwakeNotSentError
+    );
+    fetchMock.mockImplementationOnce(() =>
+      Promise.reject(
+        Object.assign(new TypeError("fetch failed"), {
+          cause: { code: "ECONNREFUSED" },
+        })
+      )
+    );
+    await expect(sendKeepAwakeJob()).rejects.toBeInstanceOf(
+      KeepAwakeNotSentError
+    );
+    // A 5xx, a timeout or an answer without an id may hide a queued job.
+    fetchMock.mockImplementationOnce(() => answer({ error: "busy" }, 503));
+    const busy = sendKeepAwakeJob();
+    await expect(busy).rejects.toThrow("HTTP 503");
+    await expect(busy).rejects.not.toBeInstanceOf(KeepAwakeNotSentError);
+    fetchMock.mockImplementationOnce(() =>
+      Promise.reject(new DOMException("timed out", "TimeoutError"))
+    );
+    await expect(sendKeepAwakeJob()).rejects.not.toBeInstanceOf(
+      KeepAwakeNotSentError
+    );
     fetchMock.mockImplementationOnce(() => answer({ status: "IN_QUEUE" }));
     await expect(sendKeepAwakeJob()).rejects.toThrow("without a job id");
   });
@@ -127,7 +151,7 @@ describe("the requests", () => {
 });
 
 describe("the keep-awake job", () => {
-  it("is sent when no page went to the endpoint for more than five days, and the time is kept", async () => {
+  it("is sent when no page went to the endpoint for more than four days, and the time is kept", async () => {
     expect(await keepRunpodAwake(ELEVEN)).toBe(1);
     expect(calls(RUN_URL)).toHaveLength(1);
     const kept = db.systemConfig.upsert.mock.calls.find(
@@ -136,8 +160,8 @@ describe("the keep-awake job", () => {
     expect(kept?.[0].update).toEqual({ value: ELEVEN.toISOString() });
   });
 
-  it("is not sent when a page went to the endpoint less than five days ago", async () => {
-    db.pageVersion.findFirst.mockResolvedValue({ createdAt: daysBefore(4.9) });
+  it("is not sent when a page went to the endpoint less than four days ago", async () => {
+    db.pageVersion.findFirst.mockResolvedValue({ createdAt: daysBefore(3.9) });
     expect(await keepRunpodAwake(ELEVEN)).toBe(0);
     expect(calls(RUN_URL)).toHaveLength(0);
     // Only pages that were sent to the endpoint count.
@@ -168,10 +192,10 @@ describe("the keep-awake job", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("gives the day back when the send fails, so the next run tries again, and never throws", async () => {
+  it("gives the day back when the job was refused, so the next run tries again, and logs it once a day", async () => {
     fetchMock.mockImplementation((url: string) =>
       url === RUN_URL
-        ? answer({ error: "busy" }, 503)
+        ? answer({ error: "no" }, 401)
         : answer({ workers: { max: 7 } })
     );
     expect(await keepRunpodAwake(ELEVEN)).toBe(0);
@@ -179,11 +203,59 @@ describe("the keep-awake job", () => {
     expect(db.systemConfig.deleteMany).toHaveBeenCalledWith({
       where: { key: "runpod_awake_checked_on", value: "2026-12-20" },
     });
+    // The next run finds the warning day taken: no second error.
+    db.systemConfig.updateMany.mockImplementation(
+      async ({ where }: { where: { key: string } }) => ({
+        count: where.key === "runpod_awake_warned_on" ? 0 : 1,
+      })
+    );
+    expect(await keepRunpodAwake(ELEVEN)).toBe(0);
+    expect(logError).toHaveBeenCalledTimes(1);
+    expect(calls(RUN_URL)).toHaveLength(2);
+  });
+
+  it("keeps the day when the job may have been queued, so an outage never sends one every run, and notes no send", async () => {
+    fetchMock.mockImplementation((url: string) =>
+      url === RUN_URL
+        ? answer({ error: "busy" }, 503)
+        : answer({ workers: { max: 7 } })
+    );
+    expect(await keepRunpodAwake(ELEVEN)).toBe(0);
+    expect(calls(RUN_URL)).toHaveLength(1);
+    expect(
+      db.systemConfig.deleteMany.mock.calls.some(
+        ([arg]) => arg.where.key === "runpod_awake_checked_on"
+      )
+    ).toBe(false);
+    // Not noted as sent: tomorrow's check sends again if still nothing went out.
     expect(
       db.systemConfig.upsert.mock.calls.some(
         ([arg]) => arg.where.key === "runpod_awake_pinged_at"
       )
     ).toBe(false);
+  });
+
+  it("keeps the day when the job went out but could not be noted", async () => {
+    db.systemConfig.upsert.mockRejectedValue(new Error("db down"));
+    expect(await keepRunpodAwake(ELEVEN)).toBe(1);
+    expect(calls(RUN_URL)).toHaveLength(1);
+    expect(
+      db.systemConfig.deleteMany.mock.calls.some(
+        ([arg]) => arg.where.key === "runpod_awake_checked_on"
+      )
+    ).toBe(false);
+  });
+
+  it("on a usual day the 10 am run reads max workers though the job check was done at midnight", async () => {
+    db.systemConfig.updateMany.mockImplementation(
+      async ({ where }: { where: { key: string } }) => ({
+        count: where.key === "runpod_awake_checked_on" ? 0 : 1,
+      })
+    );
+    maxWorkers = 2;
+    expect(await keepRunpodAwake(ELEVEN)).toBe(1);
+    expect(calls(RUN_URL)).toHaveLength(0);
+    expect(notify).toHaveBeenCalledWith(2, 7, ELEVEN);
   });
 
   it("is sent in the quiet hours and without team addresses too", async () => {
@@ -225,10 +297,14 @@ describe("the max workers check", () => {
     expect(notify).not.toHaveBeenCalled();
   });
 
-  it("logs a failed read once and keeps the day, so the key without the scope is not asked every run", async () => {
-    fetchMock.mockImplementation(() => answer({ title: "Forbidden" }, 403));
+  it("logs a failed read as one error and keeps the day, so the key without the scope is not asked every run", async () => {
+    fetchMock.mockImplementation((url: string) =>
+      url === RUN_URL
+        ? answer({ id: "job-1" })
+        : answer({ title: "Forbidden" }, 403)
+    );
     expect(await keepRunpodAwake(ELEVEN)).toBe(0);
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(logError).toHaveBeenCalledTimes(1);
     expect(notify).not.toHaveBeenCalled();
     expect(db.systemConfig.deleteMany).not.toHaveBeenCalled();
   });

@@ -322,13 +322,14 @@ export async function notifyTeamRunpodWorkersLow(
   return sendToTeam(
     "summary",
     now,
-    `The image generation service allows only ${maxWorkers} workers at once (expected ${expected}). Please raise max workers on the endpoint so pages are made quickly.`,
+    maxWorkers === 0
+      ? `The image generation service allows no workers (expected ${expected}), so no pages can be made. Please raise max workers on the endpoint.`
+      : `The image generation service allows only ${maxWorkers} workers at once (expected ${expected}). Please raise max workers on the endpoint so pages are made quickly.`,
     [
       ["Max workers now", String(maxWorkers)],
       ["Expected", String(expected)],
     ],
     "/admin/overview",
-    "Open the admin overview",
-    true
+    "Open the admin overview"
   );
 }

@@ -367,6 +367,13 @@ describe("image generation max workers lowered", () => {
     expect(html).toContain("Expected: <strong>7</strong>");
   });
 
+  it("says no pages can be made when no workers are allowed", async () => {
+    await notifyTeamRunpodWorkersLow(0, 7, MORNING);
+    expect(firstMail().subject).toBe(
+      "The image generation service allows no workers (expected 7), so no pages can be made. Please raise max workers on the endpoint."
+    );
+  });
+
   it("sends nothing without team addresses", async () => {
     settings.teamAlertEmails = [];
     expect(await notifyTeamRunpodWorkersLow(2, 7, MORNING)).toBe(0);

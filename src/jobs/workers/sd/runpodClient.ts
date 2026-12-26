@@ -129,7 +129,7 @@ function sleep(ms: number): Promise<void> {
 }
 
 // Network error codes that mean the request never reached RunPod, so no job can exist.
-const NOT_SENT_CODES = ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"];
+export const NOT_SENT_CODES = ["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED"];
 
 /**
  * True when a failed submit may still have started a job: it timed out, or the connection broke in a way that

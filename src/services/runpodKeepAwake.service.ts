@@ -14,9 +14,11 @@ import { istDayStart, istHour } from "../utils/reminderTime.js";
 import { indiaDate } from "./teamMailCount.service.js";
 import { notifyTeamRunpodWorkersLow } from "./teamMail.service.js";
 import { claimDay, giveBackDay } from "./runpodBalance.service.js";
+import { NOT_SENT_CODES } from "../jobs/workers/sd/runpodClient.js";
 
-// Checked once a day, so the longest gap between two jobs is about a day more than this: well inside the 7 days.
-export const KEEP_AWAKE_AFTER_DAYS = 5;
+// Checked once a day, so the longest gap between two jobs is about a day more than this, two days when a send's
+// outcome was unknown and it is sent again the next day: still inside the 7 days.
+export const KEEP_AWAKE_AFTER_DAYS = 4;
 export const KEEP_AWAKE_TIMEOUT_MS = 10_000;
 // The tiny job may run this long before the image service ends it (it normally ends at once).
 const KEEP_AWAKE_EXECUTION_TIMEOUT_MS = 30_000;
@@ -24,6 +26,7 @@ const KEEP_AWAKE_EXECUTION_TIMEOUT_MS = 30_000;
 const PING_CHECKED_KEY = "runpod_awake_checked_on";
 // When the last keep-awake job was sent, as an ISO time: it counts as a job like the pages do.
 const PINGED_KEY = "runpod_awake_pinged_at";
+const PING_WARNED_KEY = "runpod_awake_warned_on";
 const WORKERS_CHECKED_KEY = "runpod_workers_checked_on";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -48,23 +51,43 @@ async function lastJobAt(): Promise<Date | null> {
   return times.length > 0 ? new Date(Math.max(...times)) : null;
 }
 
-/** Sends the tiny job and returns its id. Throws on any failure. */
+/** The tiny job was certainly not queued: the request never left, or the image service refused it (4xx). */
+export class KeepAwakeNotSentError extends Error {}
+
+/**
+ * Sends the tiny job and returns its id. Throws KeepAwakeNotSentError when it was certainly not queued, and any other
+ * error (a timeout, a 5xx, an unreadable answer) when it may have been.
+ */
 export async function sendKeepAwakeJob(): Promise<string> {
-  const res = await fetch(
-    `https://api.runpod.ai/v2/${config.runpod.endpointId}/run`,
-    {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${config.runpod.apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        input: { keepAwake: true },
-        policy: { executionTimeout: KEEP_AWAKE_EXECUTION_TIMEOUT_MS },
-      }),
-      signal: AbortSignal.timeout(KEEP_AWAKE_TIMEOUT_MS),
+  let res: Response;
+  try {
+    res = await fetch(
+      `https://api.runpod.ai/v2/${config.runpod.endpointId}/run`,
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${config.runpod.apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          input: { keepAwake: true },
+          policy: { executionTimeout: KEEP_AWAKE_EXECUTION_TIMEOUT_MS },
+        }),
+        signal: AbortSignal.timeout(KEEP_AWAKE_TIMEOUT_MS),
+      }
+    );
+  } catch (err) {
+    const code = (err as { cause?: { code?: string } } | null)?.cause?.code;
+    if (err instanceof TypeError && !!code && NOT_SENT_CODES.includes(code)) {
+      throw new KeepAwakeNotSentError(`Keep-awake job not sent: ${code}`);
     }
-  );
+    throw err;
+  }
+  if (res.status >= 400 && res.status < 500) {
+    throw new KeepAwakeNotSentError(
+      `Keep-awake job answered HTTP ${res.status}`
+    );
+  }
   if (!res.ok) throw new Error(`Keep-awake job answered HTTP ${res.status}`);
   const body = (await res.json()) as { id?: unknown };
   if (typeof body.id !== "string" || body.id === "") {
@@ -95,7 +118,11 @@ export async function readMaxWorkers(): Promise<number> {
   return max;
 }
 
-/** Once an India day: the tiny job, when no job was sent for KEEP_AWAKE_AFTER_DAYS. A failure is tried again by the next run. */
+/**
+ * Once an India day: the tiny job, when no job was sent for KEEP_AWAKE_AFTER_DAYS. A job certainly not queued is tried
+ * again by the next run (logged once a day); one that may have been queued is not sent again that day, so an outage of
+ * the image service never makes it send a job every run, and tried again the next day if still nothing was sent.
+ */
 async function pingWhenQuiet(now: Date): Promise<number> {
   const today = indiaDate(istDayStart(now));
   if (!(await claimDay(PING_CHECKED_KEY, today))) return 0;
@@ -109,24 +136,44 @@ async function pingWhenQuiet(now: Date): Promise<number> {
       done = true;
       return 0;
     }
-    const jobId = await sendKeepAwakeJob();
+    let jobId: string;
+    try {
+      jobId = await sendKeepAwakeJob();
+    } catch (err) {
+      if (err instanceof KeepAwakeNotSentError) {
+        if (await claimDay(PING_WARNED_KEY, today)) {
+          logger.error(
+            { err },
+            "[Runpod keep awake] could not send the keep-awake job, trying again at the next run"
+          );
+        }
+        return 0;
+      }
+      done = true;
+      logger.warn(
+        { err },
+        "[Runpod keep awake] the keep-awake job may not have been queued, trying again tomorrow"
+      );
+      return 0;
+    }
     done = true;
-    await prisma.systemConfig.upsert({
-      where: { key: PINGED_KEY },
-      create: { key: PINGED_KEY, value: now.toISOString() },
-      update: { value: now.toISOString() },
-    });
     logger.info(
       { jobId, lastJobAt: last?.toISOString() ?? null },
       "[Runpod keep awake] no job for days, sent a keep-awake job"
     );
+    try {
+      await prisma.systemConfig.upsert({
+        where: { key: PINGED_KEY },
+        create: { key: PINGED_KEY, value: now.toISOString() },
+        update: { value: now.toISOString() },
+      });
+    } catch (err) {
+      logger.warn(
+        { err },
+        "[Runpod keep awake] sent the keep-awake job but could not note it; tomorrow's check may send one more"
+      );
+    }
     return 1;
-  } catch (err) {
-    logger.error(
-      { err },
-      "[Runpod keep awake] could not send the keep-awake job, trying again at the next run"
-    );
-    return 0;
   } finally {
     if (!done) await giveBackDay(PING_CHECKED_KEY, today);
   }
@@ -153,7 +200,8 @@ async function checkMaxWorkers(now: Date): Promise<number> {
       max = await readMaxWorkers();
     } catch (err) {
       done = true;
-      logger.warn(
+      // An error, once a day, so an alert on errors shows that this check is not working.
+      logger.error(
         { err },
         "[Runpod keep awake] could not read the endpoint's max workers"
       );
