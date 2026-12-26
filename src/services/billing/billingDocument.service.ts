@@ -28,7 +28,6 @@ import type { BillingDocType, BillingPdfInput } from "./billingTypes.js";
 import { buildBillingFilename, type BillingCoverType } from "./filenames.js";
 import { fyLabel } from "./fyLabel.js";
 import { issueSerial } from "./issueSerial.js";
-import { renderBillingPdf } from "./pdf/renderBillingPdf.js";
 import { recordRazorpayFee } from "./razorpayFee.service.js";
 
 /** What the caller gives for a new document. The serial, the issue date and the type are added here. */
@@ -238,6 +237,9 @@ export async function renderAndStoreDocument(
   if (claim.count !== 1) return "busy";
 
   try {
+    // The PDF code and its font libraries take long to load, so they are loaded at the first document, not when the
+    // server starts. Inside the try, so a failed load gives the claim back like a failed draw.
+    const { renderBillingPdf } = await import("./pdf/renderBillingPdf.js");
     const bytes = Buffer.from(await renderBillingPdf(thawInput(doc.pdfInput)));
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     // A draw that took so long that the sweep may already have given its claim back must not put its bytes in the
