@@ -28,6 +28,7 @@ import {
 } from "../config/shipping.js";
 import type { CoverType, OrderStatus, Prisma } from "../generated/prisma/client.js";
 import { isCancelLocked } from "../utils/refundState.js";
+import { parseShiprocketWebhookTimestamp } from "../utils/shiprocketTime.js";
 import { notifyAwbGenerated, notifyOrderDelivered } from "./notification.service.js";
 import {
   courierEndedShipment,
@@ -809,33 +810,6 @@ const WEBHOOK_ALLOWED_TRANSITIONS: Partial<Record<OrderStatus, OrderStatus[]>> =
     DELIVERED: ["READY_TO_SHIP", "SHIPPED"],
     SHIPROCKET_FAILED: ["READY_TO_SHIP", "SHIPPED"],
   };
-
-/**
- * Parses Shiprocket's inconsistent webhook timestamp formats.
- * Handles both "yyyy-mm-dd HH:mm:ss" and "dd mm yyyy HH:mm:ss".
- * Returns null on unparseable input (caller falls back to now()).
- */
-function parseShiprocketWebhookTimestamp(s: unknown): Date | null {
-  if (typeof s !== "string" || s.trim().length === 0) return null;
-  const trimmed = s.trim();
-
-  // Format A: "2021-07-02 16:41:59" (yyyy-mm-dd starts with 4 digits + dash)
-  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
-    const iso = trimmed.replace(" ", "T") + "Z";
-    const d = new Date(iso);
-    return Number.isFinite(d.getTime()) ? d : null;
-  }
-
-  // Format B: "23 05 2023 11:43:52" (dd mm yyyy space-separated)
-  const m = trimmed.match(/^(\d{2}) (\d{2}) (\d{4}) (\d{2}:\d{2}:\d{2})$/);
-  if (m) {
-    const iso = `${m[3]}-${m[2]}-${m[1]}T${m[4]}Z`;
-    const d = new Date(iso);
-    return Number.isFinite(d.getTime()) ? d : null;
-  }
-
-  return null;
-}
 
 // ============================================================
 // COURIER CHANGE

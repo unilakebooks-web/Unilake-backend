@@ -1,6 +1,7 @@
 import { config } from "../config/env.js";
 import { logger } from "./logger.js";
 import { AppError, ValidationError } from "../utils/errors.js";
+import { parseShiprocketDate } from "../utils/shiprocketTime.js";
 import { getSystemConfig, setSystemConfig } from "./systemConfig.js";
 
 // ============================================================
@@ -873,24 +874,6 @@ export type AssignAwbResult = {
    */
   pickupScheduledDate: Date | null;
 };
-
-/**
- * Parses Shiprocket's non-ISO datetime strings ("yyyy-MM-dd HH:mm:ss[.SSS]")
- * into a Date. Returns null on malformed input rather than a NaN Date.
- *
- * Shiprocket sends these as Asia/Kolkata local time WITHOUT any offset marker.
- * We interpret them as UTC to avoid the server's local timezone leaking in,
- * which means the resulting Date is off by 5h30m from what the label shows.
- * That's fine for our use - we compare/store these timestamps, we don't
- * display them back to users. If UI ever surfaces them, format as IST.
- */
-function parseShiprocketDate(s: string | undefined | null): Date | null {
-  if (!s || typeof s !== "string") return null;
-  // Turn "2022-11-25 14:00:00" into "2022-11-25T14:00:00Z" for Date parsing.
-  const iso = s.replace(" ", "T").replace(/\.\d+$/, "") + "Z";
-  const d = new Date(iso);
-  return Number.isFinite(d.getTime()) ? d : null;
-}
 
 /**
  * Assigns an AWB to an existing Shiprocket shipment via

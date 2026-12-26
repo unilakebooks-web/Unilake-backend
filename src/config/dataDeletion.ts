@@ -39,7 +39,10 @@ export const PAYMENT_IN_FLIGHT_MS = HOUR_MS;
 export const PHOTO_DELETION_DAYS = 3;
 /** R3 and R4: the pages and the PDF of a delivered book (the client's "1.5 months", D-078). */
 export const BOOK_DELETION_DAYS = 45;
-/** `deliveredAt` may be this far ahead of now (Shiprocket's IST times are read as UTC and err late). */
+/**
+ * `deliveredAt` may be this far ahead of now. Shiprocket's India times were once read as UTC, so delivery times
+ * stored before that fix are 5.5 hours late; keep this until those rows are past the book deletion window.
+ */
 export const DELIVERED_FUTURE_TOLERANCE_MS = 6 * HOUR_MS;
 /** A comic that was unpublished can be deleted or retired after this many days. */
 export const COMIC_DELETE_AFTER_DAYS = 30;

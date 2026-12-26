@@ -256,7 +256,8 @@ describe("late scans after two courier changes", () => {
       event({ awb_assigned_date: "2026-12-11 10:00:00" })
     );
     expect(row.awbNumber).toBe("NEW");
-    expect(row.awbGeneratedAt).toEqual(new Date("2026-12-11T10:00:00Z"));
+    // Shiprocket's times are India time.
+    expect(row.awbGeneratedAt).toEqual(new Date("2026-12-11T10:00:00+05:30"));
   });
 
   it("lets Refresh return to an AWB marked as replaced", async () => {
