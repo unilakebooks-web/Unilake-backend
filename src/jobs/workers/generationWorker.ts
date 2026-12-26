@@ -61,6 +61,19 @@ const MAX_ERROR_MESSAGE_LENGTH = 500;
 // limited.
 const heavyStage = createConcurrencyLimit(config.generationHeavyStageLimit);
 
+/** The three RunPod inputs as JPEG: the stamped page, the mask, the child photo. Why JPEG: see 5c.5 in processJob. */
+async function toRunpodJpegs(
+  stampedBuffer: Buffer,
+  maskBuffer: Buffer,
+  childPhotoBuffer: Buffer
+): Promise<[Buffer, Buffer, Buffer]> {
+  return [
+    await sharp(stampedBuffer).jpeg({ quality: 88 }).toBuffer(),
+    await sharp(maskBuffer).jpeg({ quality: 88 }).toBuffer(),
+    await decodeChildPhoto(childPhotoBuffer).jpeg({ quality: 88 }).toBuffer(),
+  ];
+}
+
 /**
  * Keeps the id of the RunPod job as soon as it exists, so a run of this page that starts again (see
  * GENERATION_LOCK_DURATION_MS) waits for that job instead of paying for another. Never throws: the job is already
@@ -513,6 +526,28 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
     // gives every session its own copy under sessions/{id}/.
     let textStampedUrl = pageVersion.textStampedUrl;
 
+    // Face pages fetch the mask and the child photo first, before any turn in heavyStage, so a page stamped by
+    // this run can make its JPEG copies for RunPod in the same turn as the stamp (see below).
+    // Photo cache is acquired here; must be released in finally block below.
+    let maskBuffer: Buffer | null = null;
+    let childPhotoBuffer: Buffer | null = null;
+    // The JPEG copies made in the stamp's turn; null when the stamp was kept from an earlier run.
+    let stampTurnJpegs: [Buffer, Buffer, Buffer] | null = null;
+
+    if (page.hasFace) {
+      maskBuffer = await downloadFileToBuffer(
+        "public",
+        getKeyFromPublicUrl(page.maskUrl!) // guarded above
+      );
+
+      childPhotoBuffer = await acquirePhoto(
+        sessionId,
+        orderSession.bestPhotoUrl! // guarded above
+      );
+      photoAcquired = true;
+      acquiredPhotoKey = orderSession.bestPhotoUrl!;
+    }
+
     if (textStampedUrl) {
       logger.info(
         { pageVersionId, textStampedUrl },
@@ -527,15 +562,23 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       // The artwork and fonts are fetched before the turn, so the one CPU slot never waits on storage.
       const stampFiles = await downloadStampFiles({ page, bubbles: page.bubbles });
 
-      const stampedBuffer = await heavyStage(() =>
-        stampTextOnPage({
+      // A face page also makes its JPEG copies for RunPod in this turn, from the stamp still in memory. In a turn
+      // of their own they queued behind the stamps of every other page of a burst, so no page reached RunPod
+      // until the whole burst was stamped; now the first page goes after one stamp.
+      const { stampedBuffer, jpegs } = await heavyStage(async () => {
+        const stamped = await stampTextOnPage({
           page,
           bubbles: page.bubbles,
           childName: orderSession.childName!, // guarded above
           pronounKey: orderSession.pronounKey!, // guarded above
           files: stampFiles,
-        })
-      );
+        });
+        return {
+          stampedBuffer: stamped,
+          jpegs: page.hasFace ? await toRunpodJpegs(stamped, maskBuffer!, childPhotoBuffer!) : null,
+        };
+      });
+      stampTurnJpegs = jpegs;
 
       const stampedKey = `sessions/${sessionId}/stamped/${fileName}.png`;
       await uploadFile("public", stampedKey, stampedBuffer, "image/png");
@@ -593,23 +636,15 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       );
     } else {
       // === 5a. GATHER INPUTS FOR COMFYUI ===
-      const stampedBufferForComfy = await downloadFileToBuffer(
-        "public",
-        getKeyFromPublicUrl(textStampedUrl)
-      );
-
-      const maskBuffer = await downloadFileToBuffer(
-        "public",
-        getKeyFromPublicUrl(page.maskUrl!) // guarded above
-      );
-
-      // Photo cache is acquired here; must be released in finally block below.
-      const childPhotoBuffer = await acquirePhoto(
-        sessionId,
-        orderSession.bestPhotoUrl! // guarded above
-      );
-      photoAcquired = true;
-      acquiredPhotoKey = orderSession.bestPhotoUrl!;
+      //
+      // The mask and the child photo were fetched in section 4. Only a stamp kept from an earlier run is read
+      // back from storage; one made by this run is already converted.
+      const stampedBufferForComfy = stampTurnJpegs
+        ? null
+        : await downloadFileToBuffer(
+            "public",
+            getKeyFromPublicUrl(textStampedUrl)
+          );
 
       // === 5b. BUILD THE PATCHED WORKFLOW ===
       //
@@ -658,11 +693,10 @@ async function processJob(job: Job<GeneratePageJobData>): Promise<void> {
       // slightly blur those edges. If face-swap boundaries look soft in
       // testing, revert the mask to PNG (see loose ends in CURRENT_STATE).
       const [stampedJpegBuffer, maskJpegBuffer, childPhotoJpegBuffer] =
-        await heavyStage(async () => [
-          await sharp(stampedBufferForComfy).jpeg({ quality: 88 }).toBuffer(),
-          await sharp(maskBuffer).jpeg({ quality: 88 }).toBuffer(),
-          await decodeChildPhoto(childPhotoBuffer).jpeg({ quality: 88 }).toBuffer(),
-        ]);
+        stampTurnJpegs ??
+        (await heavyStage(() =>
+          toRunpodJpegs(stampedBufferForComfy!, maskBuffer!, childPhotoBuffer!)
+        ));
 
       logger.debug(
         {
