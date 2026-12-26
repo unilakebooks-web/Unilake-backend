@@ -182,6 +182,31 @@ export async function toggleGoogleReviewStatus(id: string) {
   return updated;
 }
 
+// Whether the review may show on the wait screen while a free preview is made. The
+// value is set, not flipped, so a repeated request cannot undo the admin's choice.
+// The other lists of the site are not affected.
+export async function setGoogleReviewWaitScreen(id: string, showOnWaitScreen: boolean) {
+  try {
+    const updated = await prisma.googleReview.update({
+      where: { id },
+      data: { showOnWaitScreen },
+    });
+
+    logger.info(
+      { reviewId: id, showOnWaitScreen },
+      "Google review wait screen choice set"
+    );
+
+    return updated;
+  } catch (err) {
+    // P2025: no review with this id (never existed or deleted meanwhile).
+    if ((err as { code?: string }).code === "P2025") {
+      throw new NotFoundError("Google review not found");
+    }
+    throw err;
+  }
+}
+
 export async function deleteGoogleReview(id: string) {
   const existing = await prisma.googleReview.findUnique({ where: { id } });
 

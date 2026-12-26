@@ -9,6 +9,7 @@ import {
   getAllGoogleReviews,
   getGoogleReviewUploadUrl,
   reorderGoogleReviews,
+  setGoogleReviewWaitScreen,
   toggleGoogleReviewStatus,
   updateGoogleReview,
 } from "../services/googleReview.service.js";
@@ -47,6 +48,14 @@ export const toggleGoogleReviewStatusHandler = asyncHandler(
   async (req: Request, res: Response) => {
     const { id } = req.params;
     const review = await toggleGoogleReviewStatus(id as string);
+    sendSuccess(res, 200, review);
+  }
+);
+
+export const setGoogleReviewWaitScreenHandler = asyncHandler(
+  async (req: Request, res: Response) => {
+    const { id } = req.params;
+    const review = await setGoogleReviewWaitScreen(id as string, req.body.showOnWaitScreen);
     sendSuccess(res, 200, review);
   }
 );

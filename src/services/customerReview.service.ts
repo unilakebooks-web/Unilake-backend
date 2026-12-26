@@ -74,6 +74,28 @@ export async function toggleCustomerReviewStatus(id: string) {
   return updated;
 }
 
+// Whether the video may show on the wait screen while a free preview is made. The
+// value is set, not flipped, so a repeated request cannot undo the admin's choice.
+// The other lists of the site are not affected.
+export async function setCustomerReviewWaitScreen(id: string, showOnWaitScreen: boolean) {
+  try {
+    const updated = await prisma.customerReview.update({
+      where: { id },
+      data: { showOnWaitScreen },
+    });
+
+    logger.info({ reviewId: id, showOnWaitScreen }, "Customer review wait screen choice set");
+
+    return updated;
+  } catch (err) {
+    // P2025: no video with this id (never existed or deleted meanwhile).
+    if ((err as { code?: string }).code === "P2025") {
+      throw new NotFoundError("Customer review not found");
+    }
+    throw err;
+  }
+}
+
 export async function deleteCustomerReview(id: string) {
   const existing = await prisma.customerReview.findUnique({ where: { id } });
 

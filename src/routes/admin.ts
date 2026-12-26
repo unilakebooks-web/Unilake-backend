@@ -121,6 +121,7 @@ import {
   createCustomerReviewSchema,
   getCustomerReviewUploadUrlSchema,
   reorderCustomerReviewsSchema,
+  setCustomerReviewWaitScreenSchema,
 } from "../validators/customerReview.schema.js";
 import {
   createCustomerReviewHandler,
@@ -128,6 +129,7 @@ import {
   getAllCustomerReviewsHandler,
   getCustomerReviewUploadUrlHandler,
   reorderCustomerReviewsHandler,
+  setCustomerReviewWaitScreenHandler,
   toggleCustomerReviewStatusHandler,
 } from "../controllers/customerReview.controller.js";
 import {
@@ -295,6 +297,7 @@ import {
   getAllGoogleReviewsHandler,
   getGoogleReviewUploadUrlHandler,
   reorderGoogleReviewsHandler,
+  setGoogleReviewWaitScreenHandler,
   toggleGoogleReviewStatusHandler,
   updateGoogleReviewHandler,
 } from "../controllers/googleReview.controller.js";
@@ -302,6 +305,7 @@ import {
   createGoogleReviewSchema,
   getGoogleReviewUploadUrlSchema,
   reorderGoogleReviewsSchema,
+  setGoogleReviewWaitScreenSchema,
   updateGoogleReviewSchema,
 } from "../validators/googleReview.schema.js";
 import {
@@ -630,6 +634,11 @@ router.patch(
   reorderCustomerReviewsHandler
 );
 router.patch("/customer-reviews/:id/status", toggleCustomerReviewStatusHandler);
+router.patch(
+  "/customer-reviews/:id/wait-screen",
+  validateBody(setCustomerReviewWaitScreenSchema),
+  setCustomerReviewWaitScreenHandler
+); // on or off for the free preview wait screen
 router.delete("/customer-reviews/:id", deleteCustomerReviewHandler);
 router.get("/customer-reviews", getAllCustomerReviewsHandler);
 
@@ -659,6 +668,11 @@ router.patch(
   updateGoogleReviewHandler
 );
 router.patch("/google-reviews/:id/status", toggleGoogleReviewStatusHandler);
+router.patch(
+  "/google-reviews/:id/wait-screen",
+  validateBody(setGoogleReviewWaitScreenSchema),
+  setGoogleReviewWaitScreenHandler
+); // on or off for the free preview wait screen
 router.delete("/google-reviews/:id", deleteGoogleReviewHandler);
 
 // team member's
