@@ -14,7 +14,6 @@ import { downloadFileToBuffer } from "../../lib/r2.js";
 import { ConflictError } from "../../utils/errors.js";
 import { SELLER_STATE_CODE } from "../../config/billing.js";
 import { thawInput } from "./billingDocument.service.js";
-import { renderBillingPdf } from "./pdf/renderBillingPdf.js";
 import type { BillingPdfInput } from "./billingTypes.js";
 
 type Db = Prisma.TransactionClient | typeof prisma;
@@ -246,6 +245,8 @@ export async function loadBillingPdf(
   const input = doc.pdfInput
     ? thawInput(doc.pdfInput)
     : await buildPdfInputFromRow(doc, db);
+  // Loaded here, not when the server starts: the PDF code and its font libraries take long to load.
+  const { renderBillingPdf } = await import("./pdf/renderBillingPdf.js");
   const bytes = await renderBillingPdf(input);
   return { bytes, fileName, source: "rendered" };
 }

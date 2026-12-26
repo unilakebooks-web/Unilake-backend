@@ -12,7 +12,7 @@
 // written as numbers with two decimals. Only issued documents count as sales; the register and the ledger
 // show cancelled ones too, marked as such, because a serial is never dropped.
 
-import ExcelJS from "exceljs";
+import type ExcelJS from "exceljs";
 import type { Writable } from "node:stream";
 import { Prisma } from "../../generated/prisma/client.js";
 import { config } from "../../config/env.js";
@@ -558,6 +558,8 @@ export async function writeGstPack(
   output: Writable
 ): Promise<void> {
   const data = await readGstPackData(db, month);
+  // exceljs takes long to load and only this download uses it, so it is loaded here, not when the server starts.
+  const { default: ExcelJS } = await import("exceljs");
   const workbook = new ExcelJS.stream.xlsx.WorkbookWriter({
     stream: output,
     useStyles: true,
