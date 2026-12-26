@@ -113,7 +113,7 @@ describe("the migration", () => {
     const sql = readFileSync(
       join(
         process.cwd(),
-        "prisma/migrations/20261226150000_add_wait_screen_review_choice/migration.sql"
+        "prisma/migrations/20261227000000_add_wait_screen_review_choice/migration.sql"
       ),
       "utf8"
     );
