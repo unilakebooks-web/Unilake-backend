@@ -18,6 +18,7 @@ const sweeps = vi.hoisted(() => ({
   previewRefunds: vi.fn(),
   recovery: vi.fn(),
   balance: vi.fn(),
+  awake: vi.fn(),
   drain: vi.fn(),
 }));
 // The lock is covered in crossInstanceSafety.test.ts; here every sweep just runs.
@@ -43,6 +44,9 @@ vi.mock("../../src/services/teamMail.service.js", () => ({
 }));
 vi.mock("../../src/services/runpodBalance.service.js", () => ({
   checkRunpodBalance: sweeps.balance,
+}));
+vi.mock("../../src/services/runpodKeepAwake.service.js", () => ({
+  keepRunpodAwake: sweeps.awake,
 }));
 vi.mock("../../src/services/refund.service.js", () => ({
   sweepRefunds: sweeps.refunds,
@@ -113,6 +117,7 @@ beforeEach(() => {
   sweeps.previewRefunds.mockReset().mockResolvedValue(0);
   sweeps.recovery.mockReset().mockResolvedValue(0);
   sweeps.balance.mockReset().mockResolvedValue(0);
+  sweeps.awake.mockReset().mockResolvedValue(0);
   sweeps.drain.mockReset().mockResolvedValue(undefined);
 });
 
@@ -169,6 +174,7 @@ describe("runScheduledSweeps", () => {
       ["payment messages", 0, null],
       ["team summary", 0, null],
       ["runpod balance", 0, null],
+      ["runpod keep awake", 0, null],
       ["reminder emails", 4, null],
       ["broadcast emails", 5, null],
       ["data erasure", 0, null],
@@ -193,7 +199,7 @@ describe("runScheduledSweeps", () => {
     expect(sweeps.samples).toHaveBeenCalledTimes(1);
     expect(sweeps.deletion).toHaveBeenCalledTimes(1);
     const before = out.results.filter((r) => r.name !== "reminder emails" && r.name !== "broadcast emails");
-    expect(before).toHaveLength(15);
+    expect(before).toHaveLength(16);
     expect(before.every((r) => r.error === null)).toBe(true);
     expect(out.results.find((r) => r.name === "reminder emails")).toMatchObject({ count: null, error: "failed" });
     expect(JSON.stringify(out)).not.toContain("resend is down");
@@ -279,6 +285,7 @@ describe("runScheduledSweeps", () => {
         ["payment messages", null],
         ["team summary", null],
         ["runpod balance", null],
+        ["runpod keep awake", null],
         ["reminder emails", null],
         ["broadcast emails", null],
       ["data erasure", null],

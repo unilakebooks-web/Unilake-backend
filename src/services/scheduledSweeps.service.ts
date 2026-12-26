@@ -10,6 +10,7 @@ import { purgePaymentMessages } from "./paymentMessagePurge.service.js";
 import { recheckErasedFolders, sweepDataErasure } from "./dataErasure.service.js";
 import { sendDailyTeamSummary } from "./teamMail.service.js";
 import { checkRunpodBalance } from "./runpodBalance.service.js";
+import { keepRunpodAwake } from "./runpodKeepAwake.service.js";
 import { sweepRefunds } from "./refund.service.js";
 import { sweepExtraPaymentRefunds } from "./extraPayment.service.js";
 import { sweepPaidPreviews } from "./paidPreviewSweep.service.js";
@@ -60,6 +61,8 @@ const SWEEPS: { name: string; run: () => Promise<number> }[] = [
   { name: "team summary", run: () => sendDailyTeamSummary() },
   // Right after the summary on purpose: its one mail shares the same team limits. Reads once a day and never throws.
   { name: "runpod balance", run: () => checkRunpodBalance() },
+  // Keeps the image service from lowering the endpoint's max workers after a quiet week. Never throws.
+  { name: "runpod keep awake", run: () => keepRunpodAwake() },
   // After the quick sweeps on purpose: it and the broadcast sweep can take the longest, and the others must never wait for them.
   { name: "reminder emails", run: sweepReminders },
   // After the reminders on purpose: they claim the day's budget first, a broadcast takes what is left.
