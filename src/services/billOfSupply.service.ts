@@ -16,7 +16,6 @@ import { fileURLToPath } from "node:url";
 // generators but does not bundle their runtime, so laying out Hindi text
 // throws "regeneratorRuntime is not defined" without this global install.
 import "regenerator-runtime/runtime.js";
-import fontkit from "@pdf-lib/fontkit";
 import { PDFDocument, rgb, type PDFFont, type PDFPage } from "pdf-lib";
 import { prisma } from "../lib/prisma.js";
 import { ConflictError, NotFoundError } from "../utils/errors.js";
@@ -426,6 +425,8 @@ const billTitle = (data: BillData) =>
 
 /** Draws the bill from already-loaded data. Pure - no DB access. */
 export async function renderBillOfSupplyPdf(data: BillData): Promise<Uint8Array> {
+  // fontkit takes long to load and only drawing a bill needs it, so it is loaded here, not when the server starts.
+  const { default: fontkit } = await import("@pdf-lib/fontkit");
   const pdf = await PDFDocument.create();
   pdf.registerFontkit(fontkit);
   pdf.setTitle(`Bill of Supply ${data.billNumber}`);
@@ -880,6 +881,8 @@ export function previewPlaceOfSupply(buyerState: string | null): string {
 }
 
 export async function renderPreviewInvoicePdf(data: PreviewInvoiceData): Promise<Uint8Array> {
+  // Loaded here, not when the server starts (see renderBillOfSupplyPdf).
+  const { default: fontkit } = await import("@pdf-lib/fontkit");
   const pdf = await PDFDocument.create();
   pdf.registerFontkit(fontkit);
   const { title, seller, amounts } = previewInvoiceLines(data);
