@@ -137,7 +137,7 @@ describe("the scheduled sweeps", () => {
     for (const fn of Object.values(sweeps)) fn.mockReset().mockResolvedValue(0);
   });
 
-  it("run in the order the privacy promise and the email budget need: seventeen sweeps, deletion before the emails, broadcasts after reminders, erasure last", async () => {
+  it("run in the order the privacy promise and the email budget need: eighteen sweeps, deletion before the emails, broadcasts after reminders, erasure last", async () => {
     const { results } = await runScheduledSweeps();
     expect(results.map((r) => r.name)).toEqual([
       "expired sessions",
@@ -154,11 +154,12 @@ describe("the scheduled sweeps", () => {
       "payment messages",
       "team summary",
       "runpod balance",
+      "runpod keep awake",
       "reminder emails",
       "broadcast emails",
       "data erasure",
     ]);
-    expect(results).toHaveLength(17);
+    expect(results).toHaveLength(18);
   });
 });
 
